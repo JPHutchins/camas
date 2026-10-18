@@ -329,7 +329,7 @@ class UnstartableCommandError(Exception): ...
 def command_argv(cmd: str | tuple[str, ...]) -> tuple[str, ...]:
 	"""
 	Raises:
-		UnstartableCommandError: for a command with no program, or one ``shlex`` cannot split.
+		UnstartableCommandError: for a command with no program, or one `shlex` cannot split.
 
 	>>> command_argv('echo "hi there"')
 	('echo', 'hi there')
@@ -797,8 +797,8 @@ async def run(
 ) -> RunResult:
 	"""
 	Raises:
-		ValueError: on a non-positive ``jobs``, mismatched ``identities``, or an ``agent_only`` Pipe
-			without ``whole_agent_only_pipes``.
+		ValueError: on a non-positive `jobs`, mismatched `identities`, or an `agent_only` Pipe
+			without `whole_agent_only_pipes`.
 		BaseExceptionGroup: errors raised by Effects.
 
 	>>> import asyncio
