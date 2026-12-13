@@ -11,6 +11,7 @@ lint_fix = Task("uv run ruff check --fix {paths}", mutates=True, paths=".")
 readme_inputs = ("docs", "src/camas", "tests/fixtures", "README.md")
 readme = Task("uv run python -m docs.readme", mutates=True, when=readme_inputs)
 readme_check = Task("uv run python -m docs.readme --check", when=readme_inputs)
+readme_test = Task("uv run pytest --markdown-docs docs/README.in.md", when=readme_inputs)
 fix = lint_fix + format + readme
 actionlint = Task("uv run actionlint")
 mypy = Task("uv run mypy .")
@@ -34,8 +35,8 @@ release = Sequential(
 	help="assert clean synced main, bump VERSION, commit, tag, and push release",
 )
 
-all = Sequential(fix, actionlint | typecheck | coverage)
-check = format_check | lint | actionlint | typecheck | test | readme_check
+all = Sequential(fix, actionlint | typecheck | coverage | readme_test)
+check = format_check | lint | actionlint | typecheck | test | readme_check | readme_test
 gate = (check - test) | coverage
 
 matrix = Sequential(
