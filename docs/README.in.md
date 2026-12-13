@@ -14,6 +14,8 @@ A task runner with parallel execution, matrix expansion, MCP, and pluggable outp
 
 ![demo](https://raw.githubusercontent.com/JPHutchins/camas/gh-storage/demos/demo-latest.gif)
 
+> camas is in beta on unstable 0.x.y versions. Lock your camas version per project to avoid surprises.
+
 <details><summary>Table Of Contents</summary>
 
 <!-- GENERATED: toc -->

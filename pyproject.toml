@@ -23,7 +23,7 @@ keywords = [
 "MCP",
 ]
 classifiers = [
-"Development Status :: 3 - Alpha",
+"Development Status :: 4 - Beta",
 "Intended Audience :: Developers",
 "Programming Language :: Python :: 3",
 "Programming Language :: Python :: 3.10",
@@ -229,24 +229,28 @@ exclude = ["tests/fixtures/**", "examples/**"]
 exclude = ["tests/fixtures/", "examples/", "build/", "setup.py"]
 
 [tool.pyrefly]
-project-includes = [
-"src/**/*.py*",
-"tests/**/*.py*",
-"docs/**/*.py*",
-]
-project-excludes = [
-"tests/fixtures/**",
-]
+project-includes = ["src/**/*.py*", "tests/**/*.py*", "docs/**/*.py*"]
+project-excludes = ["tests/fixtures/**"]
 search-path = ["src", "."]
 
 [tool.coverage.run]
 source = ["camas", "tests", "docs"]
 branch = true
-omit = ["tests/test_demos.py", "tests/claude_code/*", "src/camas/__main__.py", "docs/conftest.py"]
+omit = [
+"tests/test_demos.py",
+"tests/claude_code/*",
+"src/camas/__main__.py",
+"docs/conftest.py",
+]
 
 [tool.coverage.report]
 fail_under = 100
-partial_branches = ["pragma: no branch", "case LeafInfo", "case Waiting", "case Errored"]
+partial_branches = [
+"pragma: no branch",
+"case LeafInfo",
+"case Waiting",
+"case Errored",
+]
 exclude_also = ["async for .* in proc\\.stdout"]
 exclude_lines = [
 "@overload",
