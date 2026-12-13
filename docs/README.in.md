@@ -90,7 +90,7 @@ nix run github:JPHutchins/camas
 
 Or manage camas with your dependency tooling of choice.
 
-### Your first `tasks.py`
+### Your first task file
 
 > Tasks definitions are Python files (`tasks.py`), but camas supports all programming languages and development environments, as well as Python.
 
@@ -116,17 +116,15 @@ The `--init` option also creates a gitignored `.camas/` directory. It is optiona
 
 ### Running tasks
 
-Typical usage is to run `camas`, which will run the default task for the environment. For example, as a programmer at your desk, running `camas` will run the `Config.default_task` whereas an agent or continuous integration environment may have [their own defaults](#the-default-task).
+Typical usage is to run `camas`, which will run the default task for the environment. For example, as a programmer at your desk, running `camas` will run the `Config.default_task`, whereas an agent or continuous integration environment may have [their own defaults](#the-default-task).
 
 > `camas --help` is the best place to find information about builtin options and your custom tasks.
 
-Specifying a task node by name as the first argument, `camas <name>`, runs the tree from that task node.
+Specify a task node by name as the first argument, `camas <name>`, to run the tree from that task node. Task nodes also provide help: `camas <name> --help`.
 
-Task nodes also provide help: `camas <name> --help`.
+Arguments can be passed through to a `Task` be placing them after the pass-through symbol, `--`: `camas test -- -v`.
 
-Arguments can be passed through to a `Task` be placing them after `--`: `camas test -- -v`.
-
-`camas` controls the realtime output -- to terminal, network, filesystem, etc. -- through a concurrent "effects" system. The default effect for a programmer at their terminal is the builtin `TermTree` (TODO: link), and the effects can be selected at runtime using the `--effects` (TODO: link) CLI option.
+`camas` controls the realtime output -- to terminal, network, filesystem, etc. -- through a concurrent "effects" system (TODO: link). The default effect for a programmer at their terminal is the builtin `TermTree` (TODO: link), and the effects can be selected at runtime using the `--effects` (TODO: link) CLI option.
 
 <!-- GENERATED: example camas hello -->
 
@@ -365,13 +363,13 @@ If your runtime has [`ty`](https://docs.astral.sh/ty/) available, or if you've a
 
 ### Typed CLI expressions
 
-Arguments to the CLI are well-defined statically typed expressions parsed by `camas` as an Abstract Syntax Tree. This means the making definitions at the CLI or in code is 1:1. For example, a traditional CLI may support an effects option like this:
+Arguments to the CLI are well-defined statically typed expressions parsed by `camas` as an Abstract Syntax Tree. Definitions at the CLI or in code are 1:1. For example, a traditional CLI may support an effects option like this:
 
 ```
 --effects=status --status-output-mode=errors
 ```
 
-The problem with this is that `--status-output-mode` is only valid when `--effects` includes `status` -- there is no way to avoid invalid configurations structurally. camas solves this be taking the statically typed expression instead. `--effects` takes a `tuple[Effect, ...]`:
+The problem is that `--status-output-mode` is only valid when `--effects` includes `status` -- there is no way to avoid invalid configurations structurally. camas solves this be taking the statically typed expression instead. `--effects` takes a `tuple[Effect, ...]`:
 
 ```
 --effects='(Status(output_mode="errors"),)'
@@ -706,13 +704,34 @@ Every other run, human or agent, runs `cargo clippy` alone.
 
 ### Monorepos
 
-In order to compose subprojects that contain their own tasks file, camas provides [`Project`](#project). Binding a `Project` imports the child `tasks.py` as a task node and mounts the child's tasks under the binding name.
+In order to compose subprojects that contain their own tasks file, camas provides [`Project`](#project). Imagine this monorepo layout where `libs/` contains many libraries, like `search` and `database`, and `services/` only has a single folder, for now, `api/`:
+
+```
+libs/
+  search/
+    tasks.py
+    ...
+  database/
+    tasks.py
+    ...
+  tasks.py
+  ...
+services/
+  api/
+    tasks.py
+    ...
+  ...
+tasks.py
+```
+
+Binding a `Project` imports the child `tasks.py` as a task node and mounts the child's tasks under the binding name.
 
 ```python
 from camas import Claude, Config, Parallel, Project
 
 libs = Project("libs")
-# camas libs, camas libs.search.lint, ...
+# camas libs, inherits subprojects like
+# camas.libs.search & camas.libs.database
 
 api  = Project("services/api")
 # name the handle whatever you like
@@ -869,67 +888,19 @@ There's no `Config` in this form, so a bare `camas` prints help instead of runni
 
 ## Output and effects
 
-### Choosing output
+camas uses an effect system for displaying information to the user and generating reports. Generally, effects can run in parallel, assuming that they do not use the same output channel. For example, you probably don't want two terminal effects to print to a shared console. Custom effects can be added by writing your own implementation of the `Effect` protocol. (TODO: link)
 
-- ✚ One table of the defaults: the live `Termtree` locally, `Status(output_mode="github")` under GitHub Actions, `Status` under an agent; `Config(default_effects=...)` (and `default_github_effects`) overrides all of them.
-- `--effects` takes a *tuple* of any length, so several effects run in one go: `--effects=(Summary(), Loud())` gives both the post-run report and the streaming lines
-- `Summary(show_passing=True)` prints every passing task's output after the run
+### Choosing output at runtime
+
+The `--effects` option takes a *tuple* of any length so that effects can run concurrently, each with their own unique options.
 
 ### Built-in effects
 
-- `Termtree` (the default for programmers at their terminal): a live task tree in the terminal
-- `Status`: line-oriented status output (the default under GitHub Actions and agents using the CLI)
-- `Summary`: the final task tree, rendered once after the run
-- `Ctrf`: a CTRF JSON test report (see [Reports](#reports-ctrf))
-- `GitHubChecks`: per-leaf check runs on the GitHub Checks API (see [Per-leaf checks](#per-leaf-checks-githubchecks))
-- `Timings`: each leaf's observed duration, recorded for later runs
-
-### Per-leaf checks (`GitHubChecks`)
-
-- `GitHubChecks` gives per-leaf visibility in the PR Checks panel:
-  - add it alongside `Status`; it's in the opt-in extra `camas[github_checks]`
-  - each leaf becomes its own check run, so reviewers see `lint` / `mypy` / `pytest` pass or fail individually instead of one monolithic log
-
-```yaml
-- run: |
-    uv run --extra github_checks camas matrix --effects='(
-      Status(output_mode="github"),
-      GitHubChecks(sha="${{ github.event.pull_request.head.sha || github.sha }}"),
-    )'
-  env:
-    GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-```
-
-- What the example needs:
-  - the job needs `permissions: checks: write`
-  - the defaults read `GITHUB_TOKEN`, `GITHUB_REPOSITORY`, and `GITHUB_SHA` from the Actions environment
-  - the `pull_request.head.sha` override attaches checks to the PR head rather than the synthetic merge commit
-  - the [`github-checks-demo` job](https://github.com/JPHutchins/camas/blob/main/.github/workflows/ci.yaml) is a working example
-  - ⚠️ `github_checks.py`'s public module docstring states the extra, the permission, the env defaults, and the head-SHA override. A `module` directive could generate this list.
-- **When to use it:**
-  - SSOT between local dev and CI: the `camas matrix` terminal view and the PR Checks panel show the same per-leaf shape (`lint [PY=3.10]`, `mypy [PY=3.14]`, …). The matrix is defined once, in `tasks.py`; CI doesn't re-encode it in YAML.
-  - One runner instead of N: camas's parallel matrix on one runner gives the same per-`(cell, leaf)` granularity a GHA matrix gets across N runners, at 1/N the minutes, and camas's parallelism keeps that runner close to 100% utilization. It's worth it on paid-runner budgets.
-  - Downside: fork PRs get a read-only `GITHUB_TOKEN` and can't write checks. That's usually a non-issue for Enterprise teams, whose contributors can push to the org repo.
-- **When not to bother:**
-  - OSS gets free runners, so GHA-matrix them in parallel for faster wall-clock time
-  - the cost is giving up either SSOT (the matrix moves into YAML) or per-leaf UI granularity (one check per runner instead of per leaf); pick one
-  - fork PRs are the deal-breaker for OSS: external contributors' PRs get 403 from the Checks API, so the per-leaf entries silently don't appear
-  - the `github-checks-demo` job is `continue-on-error` for that reason; `GitHubChecks` isn't a workable OSS solution
-- Full constructor: [`GitHubChecks`](#githubchecks).
-
-### Reports (`Ctrf`)
-
-- For a CI artifact or an AI code review's input, add the `Ctrf` effect (opt-in extra: `camas[ctrf]`).
-- It writes the run as a [CTRF](https://ctrf.io) JSON report: each leaf is a test with status, duration, output, command, and exit code.
-- `path=` writes a file; the default is stdout.
-
-```sh
-uv run --extra ctrf camas check --effects='(Status(output_mode="errors"), Ctrf(path="ctrf-report.json"))'
-```
-
-- Full constructor: [`Ctrf`](#ctrf).
+TODO: links to code modules - is this testable? Or can we import something from code - seems perilous to write prose.
 
 ### Color in leaf output (`leaf_color`)
+
+TODO: approved this section for an agent writeup in a details block with a succinct and approved visible intro.
 
 - camas runs every leaf on a pipe, so a tool that probes for a terminal drops its color, and the tree and any ANSI-rendering CI log lose it.
 - So camas forces color on in the leaf environment (`FORCE_COLOR=1`, `CLICOLOR_FORCE=1`). That's why `camas lint` stays colored where a bare `lint | cat` wouldn't.
@@ -947,15 +918,13 @@ check = Task("cargo test -p mycli", env={"NO_COLOR": "1"}) # or just this leaf
 
 ### Writing an effect
 
-- Define an `Effect` in your `tasks.py` and it's discovered automatically: usable by name from `--effects`, and listed under `camas --effects`.
-- a custom `Effect` defined inline in `tasks.py` is discovered automatically: `camas --help` lists it under *Available Effects* beside the built-ins (so an agent reading `--help` sees the plugin), and `camas --effects` with no value prints the effects-only listing
-- The [effect-plugin fixture](https://github.com/JPHutchins/camas/tree/main/tests/fixtures/effect-plugin) has a typed `Tail` effect that streams each task's output as it arrives.
-- ⚠️ The old link text said `examples/effect-plugin/`, but it points at `tests/fixtures/effect-plugin`. The example below is `__init__.py`'s inline `Loud` effect; the fixture could also be embedded with a `file` directive.
-- An effect author reads the event stream and the per-leaf states: see the [Effect API](#effect-api).
+TODO: can't we just link or something?
 
 <!-- GENERATED: example camas Loud -->
 
 ## Versioning
+
+TODO: approved for agent rewrite with a simple summary and then a details block
 
 - The public API is published through **versioned namespaces**: [`camas.v0`](https://github.com/JPHutchins/camas/tree/main/src/camas/v0) today, `camas.v1` and beyond later.
 - Import from a generation to pin the API shape: a name a generation exports is never removed or changed within that generation.
@@ -979,35 +948,41 @@ check = Task("cargo test -p mycli", env={"NO_COLOR": "1"}) # or just this leaf
 
 #### `Task`
 
-- ✍️ `Task`: what it's for and how it's used
+Turn any shell command into a camas task node.
 
 <!-- GENERATED: fields camas.v0.task.Task -->
 
 #### `AgentFormat`
 
-- ✍️ `AgentFormat`: what it's for and how it's used
+TODO: I don't love the location of this? It's a detail, whereas task, sequential, and parallel are bread and butter.
+
+Provide a machine readable output when agents are using camas.
 
 <!-- GENERATED: fields camas.v0.task.AgentFormat -->
 
 #### `OutputKind`
 
+The type of the machine readable output.
+
+TODO: isn't this a suboption of agentformat, can we get some hierarcy and nesting here?
+
 <!-- GENERATED: alias camas.v0.task.OutputKind -->
 
 #### `Sequential`
 
-- ✍️ `Sequential`: what it's for and how it's used
+Compose a sequenced group of tasks. If any task fails, the tasks that follow will not be run.
 
 <!-- GENERATED: fields camas.v0.task.Sequential -->
 
 #### `Parallel`
 
-- ✍️ `Parallel`: what it's for and how it's used
+Compose a concurrent group of tasks. Tasks may fail without impacting others in the group.
 
 <!-- GENERATED: fields camas.v0.task.Parallel -->
 
 #### `Pipe`
 
-- ✍️ `Pipe`: what it's for and how it's used
+Pipe the stdout of one task into the stdin of the next.
 
 <!-- GENERATED: fields camas.v0.task.Pipe -->
 
@@ -1031,13 +1006,15 @@ check = Task("cargo test -p mycli", env={"NO_COLOR": "1"}) # or just this leaf
 
 #### `Config`
 
-- ✍️ `Config`: what it's for and how it's used
+Configure default nodes per environment and agent options.
 
 <!-- GENERATED: fields camas.v0.config.Config -->
 
 #### `Claude`
 
-- ✍️ `Claude`: what it's for and how it's used
+Configure the Claude Code (TODO tm symbol) options.
+
+TODO: again, hierachical?
 
 <!-- GENERATED: fields camas.v0.config.Claude -->
 
@@ -1049,6 +1026,8 @@ check = Task("cargo test -p mycli", env={"NO_COLOR": "1"}) # or just this leaf
 
 #### `Clean`
 
+A task node that fails if the task mutates the repository. Useful for checking code and docs generators, for example.
+
 <!-- GENERATED: function camas.v0.task.Clean -->
 
 #### `GIT_PORCELAIN`
@@ -1056,6 +1035,8 @@ check = Task("cargo test -p mycli", env={"NO_COLOR": "1"}) # or just this leaf
 <!-- GENERATED: function camas.v0.task.GIT_PORCELAIN -->
 
 #### `Project`
+
+Compose multiple camas tasks.py files into a monorepo tree.
 
 <!-- GENERATED: function camas.v0.task.Project -->
 
@@ -1079,23 +1060,19 @@ check = Task("cargo test -p mycli", env={"NO_COLOR": "1"}) # or just this leaf
 
 #### `TaskEvent`
 
+TODO: hierarchy!
+
 <!-- GENERATED: alias camas.v0.task_event.TaskEvent -->
 
 #### `StartedEvent`
-
-- ✍️ `StartedEvent`: what it's for and how it's used
 
 <!-- GENERATED: fields camas.v0.task_event.StartedEvent -->
 
 #### `OutputEvent`
 
-- ✍️ `OutputEvent`: what it's for and how it's used
-
 <!-- GENERATED: fields camas.v0.task_event.OutputEvent -->
 
 #### `CompletedEvent`
-
-- ✍️ `CompletedEvent`: what it's for and how it's used
 
 <!-- GENERATED: fields camas.v0.task_event.CompletedEvent -->
 
@@ -1105,25 +1082,17 @@ check = Task("cargo test -p mycli", env={"NO_COLOR": "1"}) # or just this leaf
 
 #### `Waiting`
 
-- ✍️ `Waiting`: what it's for and how it's used
-
 <!-- GENERATED: fields camas.v0.leaf_state.Waiting -->
 
 #### `Running`
-
-- ✍️ `Running`: what it's for and how it's used
 
 <!-- GENERATED: fields camas.v0.leaf_state.Running -->
 
 #### `Interrupting`
 
-- ✍️ `Interrupting`: what it's for and how it's used
-
 <!-- GENERATED: fields camas.v0.leaf_state.Interrupting -->
 
 #### `Completed`
-
-- ✍️ `Completed`: what it's for and how it's used
 
 <!-- GENERATED: fields camas.v0.leaf_state.Completed -->
 
@@ -1133,25 +1102,17 @@ check = Task("cargo test -p mycli", env={"NO_COLOR": "1"}) # or just this leaf
 
 #### `Finished`
 
-- ✍️ `Finished`: what it's for and how it's used
-
 <!-- GENERATED: fields camas.v0.completion.Finished -->
 
 #### `Skipped`
-
-- ✍️ `Skipped`: what it's for and how it's used
 
 <!-- GENERATED: fields camas.v0.completion.Skipped -->
 
 #### `Stopped`
 
-- ✍️ `Stopped`: what it's for and how it's used
-
 <!-- GENERATED: fields camas.v0.completion.Stopped -->
 
 #### `Errored`
-
-- ✍️ `Errored`: what it's for and how it's used
 
 <!-- GENERATED: fields camas.v0.completion.Errored -->
 
@@ -1159,13 +1120,13 @@ check = Task("cargo test -p mycli", env={"NO_COLOR": "1"}) # or just this leaf
 
 #### `Termtree`
 
-- ✍️ `Termtree`: what it's for and how it's used
+The default builtin terminal effect, intended for programmers at their terminal. Displays a live "TUI-style" view of the camas task tree.
 
 <!-- GENERATED: fields camas.effect.termtree.Termtree -->
 
 #### `Status`
 
-- ✍️ `Status`: what it's for and how it's used
+A builtin effect intended for places where animations are not desired, like agents at the CLI (though they should use the MCP) or continuous integration.
 
 <!-- GENERATED: fields camas.effect.status.Status -->
 
@@ -1175,7 +1136,7 @@ check = Task("cargo test -p mycli", env={"NO_COLOR": "1"}) # or just this leaf
 
 #### `Summary`
 
-- ✍️ `Summary`: what it's for and how it's used
+Like termtree, but no output until complete.
 
 <!-- GENERATED: fields camas.effect.summary.Summary -->
 
@@ -1185,25 +1146,25 @@ check = Task("cargo test -p mycli", env={"NO_COLOR": "1"}) # or just this leaf
 
 #### `Fixed`
 
-- ✍️ `Fixed`: what it's for and how it's used
+TODO: hierarchy! A lot in this section eh?
 
 <!-- GENERATED: fields camas.effect.summary.Fixed -->
 
 #### `Ctrf`
 
-- ✍️ `Ctrf`: what it's for and how it's used
+TODO: agent approved to writeup
 
 <!-- GENERATED: fields camas.effect.ctrf.Ctrf -->
 
 #### `GitHubChecks`
 
-- ✍️ `GitHubChecks`: what it's for and how it's used
+TODO: agent approved to writeup
 
 <!-- GENERATED: fields camas.effect.github_checks.GitHubChecks -->
 
 #### `Timings`
 
-- ✍️ `Timings`: what it's for and how it's used
+TODO: agent approved to writeup
 
 <!-- GENERATED: fields camas.effect.timings.Timings -->
 
@@ -1231,11 +1192,15 @@ check = Task("cargo test -p mycli", env={"NO_COLOR": "1"}) # or just this leaf
 
 - ✚ `CLAUDECODE` and `CAMAS_AGENT` (agent detection), `CAMAS_NO_MCP_HINT` (the agent banner), `CAMAS_JOBS` (`--jobs`), `GITHUB_ACTIONS` (CI detection), `NO_COLOR`; the leaf environment's `FORCE_COLOR` and `CLICOLOR_FORCE`.
 
+TODO: agent approved to writeup the above list
+
 ### MCP tools
 
 <!-- GENERATED: mcp-tools -->
 
 ## Walkthrough
+
+TODO: agent approved to check and reword this walkthrough for comprehensiveness and clarity.
 
 - The animated tree at the top is generated from this `tasks.py`: Rust, TypeScript, and Python in one tree.
 

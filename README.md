@@ -23,7 +23,7 @@ A task runner with parallel execution, matrix expansion, MCP, and pluggable outp
 - [Getting started](#getting-started)
   - [Install](#install)
   - [As a Development Environment Dependency](#as-a-development-environment-dependency)
-  - [Your first `tasks.py`](#your-first-taskspy)
+  - [Your first task file](#your-first-task-file)
   - [Running tasks](#running-tasks)
 - [Defining tasks](#defining-tasks)
   - [Tasks and groups](#tasks-and-groups)
@@ -144,7 +144,7 @@ nix run github:JPHutchins/camas
 
 Or manage camas with your dependency tooling of choice.
 
-### Your first `tasks.py`
+### Your first task file
 
 > Tasks definitions are Python files (`tasks.py`), but camas supports all programming languages and development environments, as well as Python.
 
@@ -238,17 +238,15 @@ The `--init` option also creates a gitignored `.camas/` directory. It is optiona
 
 ### Running tasks
 
-Typical usage is to run `camas`, which will run the default task for the environment. For example, as a programmer at your desk, running `camas` will run the `Config.default_task` whereas an agent or continuous integration environment may have [their own defaults](#the-default-task).
+Typical usage is to run `camas`, which will run the default task for the environment. For example, as a programmer at your desk, running `camas` will run the `Config.default_task`, whereas an agent or continuous integration environment may have [their own defaults](#the-default-task).
 
 > `camas --help` is the best place to find information about builtin options and your custom tasks.
 
-Specifying a task node by name as the first argument, `camas <name>`, runs the tree from that task node.
+Specify a task node by name as the first argument, `camas <name>`, to run the tree from that task node. Task nodes also provide help: `camas <name> --help`.
 
-Task nodes also provide help: `camas <name> --help`.
+Arguments can be passed through to a `Task` be placing them after the pass-through symbol, `--`: `camas test -- -v`.
 
-Arguments can be passed through to a `Task` be placing them after `--`: `camas test -- -v`.
-
-`camas` controls the realtime output -- to terminal, network, filesystem, etc. -- through a concurrent "effects" system. The default effect for a programmer at their terminal is the builtin `TermTree` (TODO: link), and the effects can be selected at runtime using the `--effects` (TODO: link) CLI option.
+`camas` controls the realtime output -- to terminal, network, filesystem, etc. -- through a concurrent "effects" system (TODO: link). The default effect for a programmer at their terminal is the builtin `TermTree` (TODO: link), and the effects can be selected at runtime using the `--effects` (TODO: link) CLI option.
 
 ```python
 from camas import Task
@@ -600,13 +598,13 @@ If your runtime has [`ty`](https://docs.astral.sh/ty/) available, or if you've a
 
 ### Typed CLI expressions
 
-Arguments to the CLI are well-defined statically typed expressions parsed by `camas` as an Abstract Syntax Tree. This means the making definitions at the CLI or in code is 1:1. For example, a traditional CLI may support an effects option like this:
+Arguments to the CLI are well-defined statically typed expressions parsed by `camas` as an Abstract Syntax Tree. Definitions at the CLI or in code are 1:1. For example, a traditional CLI may support an effects option like this:
 
 ```
 --effects=status --status-output-mode=errors
 ```
 
-The problem with this is that `--status-output-mode` is only valid when `--effects` includes `status` -- there is no way to avoid invalid configurations structurally. camas solves this be taking the statically typed expression instead. `--effects` takes a `tuple[Effect, ...]`:
+The problem is that `--status-output-mode` is only valid when `--effects` includes `status` -- there is no way to avoid invalid configurations structurally. camas solves this be taking the statically typed expression instead. `--effects` takes a `tuple[Effect, ...]`:
 
 ```
 --effects='(Status(output_mode="errors"),)'
@@ -941,13 +939,34 @@ Every other run, human or agent, runs `cargo clippy` alone.
 
 ### Monorepos
 
-In order to compose subprojects that contain their own tasks file, camas provides [`Project`](#project). Binding a `Project` imports the child `tasks.py` as a task node and mounts the child's tasks under the binding name.
+In order to compose subprojects that contain their own tasks file, camas provides [`Project`](#project). Imagine this monorepo layout where `libs/` contains many libraries, like `search` and `database`, and `services/` only has a single folder, for now, `api/`:
+
+```
+libs/
+  search/
+    tasks.py
+    ...
+  database/
+    tasks.py
+    ...
+  tasks.py
+  ...
+services/
+  api/
+    tasks.py
+    ...
+  ...
+tasks.py
+```
+
+Binding a `Project` imports the child `tasks.py` as a task node and mounts the child's tasks under the binding name.
 
 ```python
 from camas import Claude, Config, Parallel, Project
 
 libs = Project("libs")
-# camas libs, camas libs.search.lint, ...
+# camas libs, inherits subprojects like
+# camas.libs.search & camas.libs.database
 
 api  = Project("services/api")
 # name the handle whatever you like
@@ -1104,6 +1123,8 @@ There's no `Config` in this form, so a bare `camas` prints help instead of runni
 
 ## Output and effects
 
+camas uses an effect system for displaying information to the user and generating reports. Generally, effects can run in parallel, assuming that they do not use the same output channel. For example, you probably don't want two terminal effects to print to a shared console. Custom effects can be added by writing your own implementation of the `Effect` protocol. (TODO: link)
+
 ### Choosing output
 
 - ✚ One table of the defaults: the live `Termtree` locally, `Status(output_mode="github")` under GitHub Actions, `Status` under an agent; `Config(default_effects=...)` (and `default_github_effects`) overrides all of them.
@@ -1111,6 +1132,8 @@ There's no `Config` in this form, so a bare `camas` prints help instead of runni
 - `Summary(show_passing=True)` prints every passing task's output after the run
 
 ### Built-in effects
+
+TODO: links to code modules - is this testable?
 
 - `Termtree` (the default for programmers at their terminal): a live task tree in the terminal
 - `Status`: line-oriented status output (the default under GitHub Actions and agents using the CLI)
