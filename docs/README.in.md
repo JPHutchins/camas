@@ -172,10 +172,10 @@ A `Pipe` chains tasks so that each one's stdout is routed to the next one's stdi
 
 | Operation | In | Out |
 | --       | --   | --      |
-| `a \| b`     | `Task \| Parallel \| Sequential` | `Parallel(a, b)` |
-| `a + b`      | `Task \| Parallel \| Sequential` | `Sequential(a, b)` |
-| `a - b`      | `Parallel \| Sequential` | `a` with its direct child `b` removed |
-| `a > b`      | `Task` | `Pipe(a, b)` |
+| `a \| b`     | `Task \| Parallel \| Sequential \| Pipe \| Project` | `Parallel(a, b)` |
+| `a + b`      | `Task \| Parallel \| Sequential \| Pipe \| Project` | `Sequential(a, b)` |
+| `a - b`      | `Parallel \| Sequential \| Pipe` | `a` with its direct child `b` removed |
+| `a > b`      | `Task \| Pipe` | `Pipe(a, b)` |
 
 > Note: `a > b > c` is a Python comparison chain, not a pipe; write `(a > b) > c`.
 
