@@ -2,25 +2,25 @@
 # requires-python = ">=3.10"
 # dependencies = ["camas"]
 # ///
-"""Project tasks — run with ``camas``.
+"""Project tasks — run with `camas`.
 
-Every task below is a cross-platform placeholder (``python -c ...``);
+Every task below is a cross-platform placeholder (`python -c ...`);
 replace the placeholders with your real commands:
 
 	lint = Task("ruff check .")
 	test = Task("cargo test", cwd=Path("rust"))
 	build = Task("npm run build")
 
-The ``# /// script`` block above is optional PEP 723 inline metadata. With
-it (plus the ``__main__`` block at the bottom), PEP 723-aware tools can run
-this file standalone — ``uv run tasks.py``, ``pipx run tasks.py`` — building
+The `# /// script` block above is optional PEP 723 inline metadata. With
+it (plus the `__main__` block at the bottom), PEP 723-aware tools can run
+this file standalone — `uv run tasks.py`, `pipx run tasks.py` — building
 a throwaway env with camas installed; handy for non-Python projects. It is
-also where camas gets version-pinned (``dependencies = ["camas>=X.Y"]``).
-Both are inert under plain ``camas``; delete them if you don't want the
+also where camas gets version-pinned (`dependencies = ["camas>=X.Y"]`).
+Both are inert under plain `camas`; delete them if you don't want the
 standalone path.
 """
 
-from camas import Claude, Config, Parallel, Sequential, Task, run_cli
+from camas import Claude, Config, Parallel, Task, run_cli
 
 # A leaf is any shell command, shlex-split (so quote the -c payload). A bare
 # string inside Sequential/Parallel coerces to an anonymous Task; tuple form
@@ -37,29 +37,28 @@ greet = Parallel(
 	help="say hello to everyone at once",
 )
 
-# Sequential runs in order, short-circuiting on the first failure; Parallel
-# runs concurrently. They nest freely. The binding name is the task name
-# (this defines `ci`); pass name= only to rename or to name a nested,
-# anonymous group like the Parallel below.
-ci = Sequential(
-	hello,
-	Parallel(greet, "python --version"),
-)
+# `+` chains tasks into a Sequential, which runs them in order and stops at the
+# first failure; `|` gathers them into a Parallel, which runs them concurrently.
+# They nest freely (`+` binds tighter than `|`, so parenthesize), and
+# Sequential(...) / Parallel(...) spell the same trees out. The binding name is
+# the task name (this defines `ci`); pass name= only to rename, or to name a
+# nested, anonymous group.
+ci = hello + (greet | "python --version")
 
 # Your deterministic, behavior-preserving auto-fixers, with {paths} so a run scopes to the
 # changed files. Register the node (named anything) to Config.agent.fix below; the camas_gate
 # tool settles it over the changed files before checking, and the Claude Code Stop hook runs it at
 # every turn end, for free. Replace the placeholder with your real fixers, e.g.:
-#   autofix = Task("ruff check --fix {paths}", mutates=True, paths=".")
-#   autofix = Sequential(Task("ruff check --fix {paths}", mutates=True), Task("ruff format {paths}", mutates=True), paths=".")
-autofix = Task('python -c "" {paths}', name="autofix", mutates=True, paths=".")
+#   fix = Task("ruff check --fix {paths}", mutates=True, paths=".")
+#   fix = Sequential(Task("ruff check --fix {paths}", mutates=True), Task("ruff format {paths}", mutates=True), paths=".")
+fix = Task('python -c "" {paths}', mutates=True, paths=".")
 
 # Config is discovered by type, under any binding name (here `_`): bare `camas` runs
 # default_task — or github_task under GitHub Actions, falling back to default_task when unset.
-# agent= wires the Claude Code plugin: agent.fix is the registered autofix node above; the gate
+# agent= wires the Claude Code plugin: agent.fix is the registered fix node above; the gate
 # checks default_task (override with Claude(fix=..., check=...)). A checking
 # leaf can add agent_format=("--output-format sarif", "sarif") for machine-readable gate output.
-_ = Config(default_task=ci, agent=Claude(fix=autofix))
+_ = Config(default_task=ci, agent=Claude(fix=fix))
 
 # The PEP 723 standalone flow (see the docstring): running this file directly
 # (`uv run tasks.py <task>`) dispatches through camas. Inert when the `camas`

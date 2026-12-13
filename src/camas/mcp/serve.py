@@ -513,12 +513,12 @@ def tools(task_names: tuple[str, ...], compat: Compat) -> Tools:
 			name=ToolName.DOCS.value,
 			description=textwrap.dedent("""\
 				How to author or edit THIS project's tasks.py. Returns camas's own installed
-				source path and its authoring tutorial — served live from the package, so it
-				never drifts: the Task / Sequential / Parallel / Pipe / Config API, matrix expansion,
-				per-leaf cwd and env, and custom output Effects, with worked examples. Read this
+				source path and where its README is, with every heading's line number, served
+				live from the package so it never drifts: the Task / Sequential / Parallel / Pipe
+				/ Config API, matrix expansion, per-leaf cwd and env, and custom output Effects,
+				with worked examples and the full API reference. Read the sections you need
 				before writing tasks.py, then validate your work with camas_check. The cited
-				source path is the API source of truth — read it for exact signatures and the
-				examples directory.
+				source path is the API source of truth — read it for exact signatures.
 			""").strip(),
 			input_schema=NO_ARGS_SCHEMA,
 			output_model=wire.DocsResponse,
@@ -529,15 +529,15 @@ def tools(task_names: tuple[str, ...], compat: Compat) -> Tools:
 			compat,
 			name=ToolName.GATE.value,
 			description=textwrap.dedent("""\
-				The SA-delegation gate: first run the project's registered deterministic autofix
+				The SA-delegation gate: first run the project's registered deterministic fix
 				(Config.agent.fix — formatters, --fix linters) over the files just changed, then scope
 				THIS project's checks to them, run them, and return a binary verdict, so a residual is
-				never one the autofix settles. Re-read a file before editing it after a gate: the autofix
+				never one the fix settles. Re-read a file before editing it after a gate: the fix
 				may have rewritten it. residual_class is
 				'green' (decision 'continue') when the checks pass, or 'needs_reasoning' (decision
 				'block') when a check still fails — then diagnostics carries the failing leaves and pipes. Pass
 				paths=[…] (the changed files) to scope; omit to gate the whole check node, which also
-				runs the autofix over the whole tree. under=<seconds>
+				runs the fix over the whole tree. under=<seconds>
 				time-boxes the checks: leaves measured to exceed it are skipped (except the over-budget
 				stages of a pipe kept whole for its untimed siblings), untimed leaves run.
 			""").strip(),
@@ -550,19 +550,19 @@ def tools(task_names: tuple[str, ...], compat: Compat) -> Tools:
 			compat,
 			name=ToolName.FIX.value,
 			description=textwrap.dedent("""\
-				Run the project's registered deterministic autofix node (``Config.agent.fix``)
+				Run the project's registered deterministic fix node (`Config.agent.fix`)
 				scoped to the changed paths — mutating, behavior-preserving formatters and
-				``--fix`` linters. It does not reason; it only fixes. Pass paths=[…] (the changed
-				files) to scope; omit to run the whole fix node un-scoped. Each ``{paths}`` command
-				is injected with the files it covers; a command without ``{paths}`` always runs
-				unless its ``when=`` excludes the changed set.
-				A no-op (exit 0, no leaves) when no fix node is registered (``Config.agent.fix`` is
-				``None``).
+				`--fix` linters. It does not reason; it only fixes. Pass paths=[…] (the changed
+				files) to scope; omit to run the whole fix node un-scoped. Each `{paths}` command
+				is injected with the files it covers; a command without `{paths}` always runs
+				unless its `when=` excludes the changed set.
+				A no-op (exit 0, no leaves) when no fix node is registered (`Config.agent.fix` is
+				`None`).
 			""").strip()
-			+ f" ``jobs`` caps concurrently running leaves ({JOBS_UNIT}).",
+			+ f" `jobs` caps concurrently running leaves ({JOBS_UNIT}).",
 			input_schema=wire.fix_input_schema(task_names),
 			output_model=wire.RunResponse,
-			title="Run deterministic autofix",
+			title="Run deterministic fix",
 			annotations=FIX_ANNOTATIONS,
 		),
 		init=tool_def(
@@ -1167,8 +1167,8 @@ def docs_text(resp: wire.DocsResponse) -> str:
 	return (
 		"camas authoring guide. The API source of truth is the installed camas package at:\n"
 		f"  {resp.source}\n"
-		"Read its v0/ submodules for exact Task/Sequential/Parallel/Pipe/Config signatures and the "
-		"examples/ directory for full project layouts; validate your tasks.py with camas_check."
+		"Read its v0/ submodules for exact Task/Sequential/Parallel/Pipe/Config signatures; "
+		"validate your tasks.py with camas_check."
 		f"\n\n{resp.tutorial}"
 	)
 
@@ -1382,7 +1382,7 @@ def settle_note(settled: RunResult | None) -> str:
 	if not failures:
 		return ""
 	return (
-		f"\n\nThe autofix (Config.agent.fix) failed before the checks ran — {', '.join(failures)} —"
+		f"\n\nThe fix (Config.agent.fix) failed before the checks ran — {', '.join(failures)} —"
 		" so some of its fixes may not have applied; camas_gate settles it again."
 	)
 
@@ -1558,7 +1558,7 @@ def gate_text(resp: wire.GateResponse) -> str:
 			[
 				"",
 				f"Re-gate this scope: {rerun_command(resp.rerun)} (read-only; camas_gate settles"
-				" the autofix first)",
+				" the fix first)",
 			]
 		)
 	return "\n".join(lines)

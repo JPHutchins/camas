@@ -2,22 +2,22 @@
 # requires-python = ">=3.10"
 # dependencies = ["camas"]
 # ///
-"""Project tasks — run with ``camas``. Kitchen-sink edition: every Task / Sequential /
+"""Project tasks — run with `camas`. Kitchen-sink edition: every Task / Sequential /
 Parallel / Config option, worked and explained, in one file — scaffolded by
-``camas --init --verbose`` (the MCP ``camas_init`` defaults to this template; the plain
-``camas --init`` writes the short one instead).
+`camas --init --verbose` (the MCP `camas_init` defaults to this template; the plain
+`camas --init` writes the short one instead).
 
 Read this top to bottom once, then delete everything you don't need — it is a reference,
 not a project skeleton. Every command below is a cross-platform placeholder
-(``python -c ...``); replace them with your real ones, same as the short starter:
+(`python -c ...`); replace them with your real ones, same as the short starter:
 
 	lint = Task("ruff check .")
 	test = Task("cargo test", cwd=Path("rust"))
 	build = Task("npm run build")
 
-The ``# /// script`` block above is optional PEP 723 inline metadata; see the short
-starter's docstring (``camas --init``, no ``--verbose``) for what it buys you. Both it and
-the ``__main__`` block at the bottom are inert under plain ``camas``; delete them if you
+The `# /// script` block above is optional PEP 723 inline metadata; see the short
+starter's docstring (`camas --init`, no `--verbose`) for what it buys you. Both it and
+the `__main__` block at the bottom are inert under plain `camas`; delete them if you
 don't want the standalone path.
 """
 
@@ -76,7 +76,7 @@ flake = Task("python -c \"print('flake check')\"", when="flake.nix")
 
 
 def touches_docs(changed: tuple[str, ...]) -> bool:
-	"""A ``when=`` callable — the general form behind the prefix-string/tuple shorthand above:
+	"""A `when=` callable — the general form behind the prefix-string/tuple shorthand above:
 	receives the changed set (never called for a full run) and decides whether this leaf
 	applies.
 	"""
@@ -87,9 +87,9 @@ docs_build = Task("python -c \"print('build docs')\"", name="docs", when=touches
 
 
 def web_paths(changed: tuple[str, ...]) -> tuple[str, ...]:
-	"""A hand-written ``paths=`` callable — the shape ``by_suffix`` builds for you below: map
+	"""A hand-written `paths=` callable — the shape `by_suffix` builds for you below: map
 	the changed set to the args {paths} injects, and return a default target — never () —
-	when ``changed`` is empty (a full run), so a formatter reading stdin on no args never
+	when `changed` is empty (a full run), so a formatter reading stdin on no args never
 	hangs.
 	"""
 	return tuple(c for c in changed if c.endswith((".ts", ".tsx"))) if changed else ("web",)
@@ -127,7 +127,7 @@ generators = Clean(
 # still a failure, and every stage still runs to completion (a dying stage feeds EOF downstream).
 # agent_only=True runs the full pipeline only in the gate's checks (camas_gate, camas mcp gate)
 # and collapses to the first stage alone on every other run, human or agent (the CLI, camas_run,
-# the autofix) — the gate's checks get the piped structured output, every other run the plain
+# the fix) — the gate's checks get the piped structured output, every other run the plain
 # human-readable output, the same split as agent_format's args. Stages also compose with `>`:
 # clippy > "sarif" is a Pipe — parenthesize a chain of more than two ((a > b) > c), since Python
 # chains `>` comparisons. The placeholders below are inert (nothing writes); a real pipeline
@@ -222,13 +222,22 @@ frontend = Sequential(
 	help="cwd=/env=/paths= here are inherited by both children, which set none of their own",
 )
 
+# The operators build the same groups without the constructors: `+` chains into a Sequential and
+# `|` gathers into a Parallel (`+` binds tighter than `|`, so parenthesize), and `-` removes a
+# direct child (raising if it isn't one). A left operand with fields of its own (frontend's
+# cwd=/env= above) or of another group kind nests whole instead of being extended, so an operator
+# never moves a task into or out of a field's scope: quick is Sequential(Parallel(lint,
+# typed_lint), checked).
+quick = (lint | typed_lint) + checked
+narrow = quick - checked
+
 
 def python_versions_from(version_file: Path) -> tuple[str, ...]:
-	"""An authoring idiom the engine can't enforce, straight from camas's own ``tasks.py``:
+	"""An authoring idiom the engine can't enforce, straight from camas's own `tasks.py`:
 	source a matrix axis from your project's single source of truth instead of hardcoding a
-	list that drifts out from under it. This one reads a ``.python-version`` file — the same
-	recipe reads a ``rust-toolchain.toml``, an ``.nvmrc``, whatever your project's SSOT is;
-	``tasks.py`` is real Python, so read it. The missing-file fallback exists only so this
+	list that drifts out from under it. This one reads a `.python-version` file — the same
+	recipe reads a `rust-toolchain.toml`, an `.nvmrc`, whatever your project's SSOT is;
+	`tasks.py` is real Python, so read it. The missing-file fallback exists only so this
 	template keeps loading in a brand-new project; a real project usually deletes it and lets
 	a missing SSOT raise.
 	"""
@@ -251,11 +260,11 @@ versions = Parallel(
 
 
 class Announce(Effect[None]):
-	"""A custom output renderer, discovered automatically from this file: ``camas --effects``
-	lists it beside the built-ins and ``camas --effects='(Announce(),)'`` activates it. These
+	"""A custom output renderer, discovered automatically from this file: `camas --effects`
+	lists it beside the built-ins and `camas --effects='(Announce(),)'` activates it. These
 	three methods are the whole Effect protocol; the generic parameter is a per-leaf context
-	this stateless example doesn't need (``None``). Import the event/state types from the
-	versioned namespace (``camas.v0.…``, at the top) to pin the API generation your plugin is
+	this stateless example doesn't need (`None`). Import the event/state types from the
+	versioned namespace (`camas.v0.…`, at the top) to pin the API generation your plugin is
 	written against.
 	"""
 
@@ -287,7 +296,6 @@ ci = Sequential(
 	# name= on a *nested*, anonymous group (no binding of its own) is the other half of the
 	# lesson at the top: it has no dispatch key at all, only this display label.
 	Sequential(fmt, lint, typed_lint, web_lint, checked, subproject, name="checks"),
-	name="ci",
 )
 
 # Config is discovered by type, under any binding name (here `_`): bare `camas` runs
@@ -305,7 +313,7 @@ ci = Sequential(
 # One leaf opts out on its own with env={"NO_COLOR": "1"}, which wins either way.
 #
 # agent= takes an Agent — today that union is just Claude, wiring the Claude Code plugin: fix
-# is the registered autofix node (fmt, above) that camas_gate and the turn-end Stop hook run;
+# is the registered fix node (fmt, above) that camas_gate and the turn-end Stop hook run;
 # check is what the gate validates (None would defer to default_task/github_task, scoped by
 # --paths and time-boxed by --under);
 # default is what a no-task `camas_run` runs (None would defer to check, then

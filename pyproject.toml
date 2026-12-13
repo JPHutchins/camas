@@ -95,6 +95,7 @@ dev = [
 "taskgroup>=0.2",
 "tomli>=2",
 "types-jsonschema; python_version < '3.15'",
+"pytest-markdown-docs>=0.9,<1",
 ]
 # actionlint-py is sdist-only and downloads the actionlint binary from GitHub releases at build
 # time; kept in its own default group so the egress-locked harness job can drop it with
@@ -105,7 +106,7 @@ lint = ["actionlint-py>=1.7,<2"]
 default-groups = ["dev", "lint"]
 
 [tool.pytest.ini_options]
-testpaths = ["src", "tests"]
+testpaths = ["src", "tests", "docs"]
 norecursedirs = ["fixtures", "examples", ".hypothesis"]
 markers = ["slow: visual demo tests with real delays"]
 asyncio_mode = "auto"
@@ -221,7 +222,7 @@ exclude = ["tests/fixtures/", "examples/", "build/", "setup.py"]
 
 [tool.pyright]
 typeCheckingMode = "strict"
-include = ["src", "tests"]
+include = ["src", "tests", "docs"]
 exclude = ["tests/fixtures/**", "examples/**"]
 
 [tool.ty.src]
@@ -231,15 +232,17 @@ exclude = ["tests/fixtures/", "examples/", "build/", "setup.py"]
 project-includes = [
 "src/**/*.py*",
 "tests/**/*.py*",
+"docs/**/*.py*",
 ]
 project-excludes = [
 "tests/fixtures/**",
 ]
+search-path = ["src", "."]
 
 [tool.coverage.run]
-source = ["camas", "tests"]
+source = ["camas", "tests", "docs"]
 branch = true
-omit = ["tests/test_demos.py", "tests/claude_code/*", "src/camas/__main__.py"]
+omit = ["tests/test_demos.py", "tests/claude_code/*", "src/camas/__main__.py", "docs/conftest.py"]
 
 [tool.coverage.report]
 fail_under = 100
