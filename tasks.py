@@ -18,7 +18,7 @@ mypy = Task("uv run mypy .")
 ty = Task("uv run ty check")
 zuban = Task("uv run zuban check src tests docs --exclude tests.fixtures")
 pyrefly = Task("uv run pyrefly check")
-pyright = Task("uv run pyright src tests")
+pyright = Task("uv run pyright src tests docs")
 
 typecheck = mypy | pyright | ty | zuban | pyrefly
 test = Task("uv run pytest --doctest-modules -v -m 'not slow'")

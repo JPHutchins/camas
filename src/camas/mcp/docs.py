@@ -18,18 +18,29 @@ HEADING: Final = re.compile(r"#{1,6}\s")
 
 def to_docs_response() -> wire.DocsResponse:
 	source = camas_package_dir()
-	return wire.DocsResponse(source=str(source), tutorial=outline(readme_path(source)))
+	readme = readme_path(source)
+	if readme is None:
+		raise FileNotFoundError(
+			f"no README for the camas at {source}: no checkout README.md, and no camas "
+			"dist-info METADATA"
+		)
+	return wire.DocsResponse(source=str(source), tutorial=outline(readme))
 
 
-def readme_path(source: Path) -> Path:
+def readme_path(source: Path) -> Path | None:
 	checkout = source.parent.parent / "README.md"
 	if source.parent.name == "src" and checkout.is_file():
 		return checkout
 	return next(
-		Path(file.locate())
-		for found in distributions(name="camas")
-		for file in found.files or ()
-		if file.name == "METADATA" and file.parent.name.endswith(".dist-info")
+		(
+			located
+			for found in distributions(name="camas")
+			for file in found.files or ()
+			if file.name == "METADATA" and file.parent.name.endswith(".dist-info")
+			for located in (Path(file.locate()),)
+			if located.is_file()
+		),
+		None,
 	)
 
 

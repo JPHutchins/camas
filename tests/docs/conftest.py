@@ -190,6 +190,7 @@ def project(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
 	(demo / "shapes.py").write_text(SHAPES, encoding="utf-8")
 	(demo / "callables.py").write_text(CALLABLES, encoding="utf-8")
 	(demo / "examples.py").write_text(EXAMPLES, encoding="utf-8")
+	(demo / "empty.py").write_text("", encoding="utf-8")
 	(demo / "api.py").write_text(
 		"import typing\nfrom .shapes import Options as Options, Leaf\nfrom . import Thing as Thing\n"
 		"if typing.TYPE_CHECKING:\n\tfrom .callables import bare as bare\n",

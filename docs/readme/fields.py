@@ -4,6 +4,7 @@
 from __future__ import annotations
 
 import ast
+import itertools
 from typing import NamedTuple
 
 from .docstring import documented, paragraphs
@@ -159,7 +160,7 @@ def attribute_docs(cls: ast.ClassDef, source: str) -> dict[str, Attribute]:
 			segment(source, statement.value) if statement.value is not None else None,
 			string_constant(following),
 		)
-		for statement, following in zip(cls.body, (*cls.body[1:], None), strict=True)
+		for statement, following in itertools.zip_longest(cls.body, cls.body[1:])
 		if isinstance(statement, ast.AnnAssign)
 		and isinstance(statement.target, ast.Name)
 		and not statement.target.id.startswith("_")

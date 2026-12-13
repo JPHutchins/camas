@@ -153,6 +153,10 @@ def test_check_fails_without_a_readme_and_write_creates_it(
 			"docs/README.in.md:1: no alias 'Missing' in",
 		),
 		(
+			"<!-- GENERATED: alias demo.empty.Missing -->\n",
+			"docs/README.in.md:1: no alias 'Missing' in",
+		),
+		(
 			"<!-- GENERATED: file nope/tasks.py -->\n",
 			"docs/README.in.md:1: no file 'nope/tasks.py'",
 		),

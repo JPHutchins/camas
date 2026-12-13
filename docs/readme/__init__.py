@@ -12,7 +12,7 @@ from pathlib import Path
 from typing import Final, NamedTuple
 
 from .source import SOURCE
-from .template import render
+from .template import referenced, render
 
 if sys.version_info >= (3, 11):
 	from typing import assert_never
@@ -48,7 +48,11 @@ def main(argv: list[str]) -> int:
 
 
 def watch() -> int:
-	print(f"watching {TEMPLATE.as_posix()} and {SOURCE.as_posix()}/; Ctrl-C stops", file=sys.stderr)
+	print(
+		f"watching {TEMPLATE.as_posix()}, {SOURCE.as_posix()}/, and the files its directives read;"
+		" Ctrl-C stops",
+		file=sys.stderr,
+	)
 	seen: frozenset[tuple[Path, int]] = frozenset()
 	try:
 		while True:
@@ -64,7 +68,11 @@ def watch() -> int:
 def inputs() -> frozenset[tuple[Path, int]]:
 	return frozenset(
 		(path, path.stat().st_mtime_ns)
-		for path in (TEMPLATE, *SOURCE.rglob("*.py"))
+		for path in (
+			TEMPLATE,
+			*SOURCE.rglob("*.py"),
+			*(referenced(TEMPLATE.read_text(encoding="utf-8")) if TEMPLATE.is_file() else ()),
+		)
 		if path.is_file()
 	)
 

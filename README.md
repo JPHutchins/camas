@@ -504,12 +504,12 @@ Matrix axis values can be overridden at the CLI by passing `--name=value(s)`, e.
 A matrix can be used to require an axis argument from the CLI by specifying the axis as empty in the tasks file:
 ```python
 required = Sequential(
-  "release {VERSION}",
-  matrix={"VERSION": ()},
+  "release {TAG}",
+  matrix={"TAG": ()},
 )
 ```
 
-An empty axis has no `--VERSION` flag; supply it with `--matrix VERSION=1.2.3`.
+camas refuses to run `required` until the axis is given: `camas required --TAG=v1.2.3`.
 
 > While camas is not intended as a tool for writing CLIs, this string interpolation is a powerful tool for composing common routines that require runtime arguments.
 
@@ -684,7 +684,7 @@ tidy = Task(
 
 ### Time budget
 
-The `--under=<DURATION>` option skips the task leaves whose recorded duration exceeds the given duration; a leaf with no recording yet still runs, and is measured for next time. Any node, including the default node, may be provided, and the duration accepts standard units (defaults to seconds).
+The `--under=<DURATION>` option skips the task leaves whose recorded duration exceeds the given duration; a leaf with no recording yet still runs, and is measured for next time. A pipe with an unmeasured stage runs whole, over-budget stages included. Any node, including the default node, may be provided, and the duration accepts standard units (defaults to seconds).
 
 ```
 # Skip any leaf estimated to
@@ -2287,7 +2287,7 @@ Options:
 | `CAMAS_JOBS` | A positive integer, the default for `--jobs`. |
 | `GITHUB_ACTIONS` | `true` selects `Status(output_mode="github")` and [`Config.github_task`](#github-actions). |
 | `NO_COLOR` | Any non-empty value uncolors `--help`, `--list`, and `--dry-run`, and stops camas from forcing color in leaves. |
-| `FORCE_COLOR`, `CLICOLOR_FORCE` | camas sets both to `1` in every leaf's environment; see [Color in leaf output](#color-in-leaf-output-leaf_color). |
+| `FORCE_COLOR`, `CLICOLOR_FORCE` | camas sets both to `1` in every leaf's environment, unless `NO_COLOR` is set or `leaf_color=False`; see [Color in leaf output](#color-in-leaf-output-leaf_color). |
 
 ### MCP tools
 
@@ -2474,7 +2474,7 @@ _ = Config(default_task=all)
 
 Each command below runs from the fixture's directory, `tests/fixtures/tauri-app`.
 
-**List the tasks.** `--list` prints each task's command, marks the default, and summarizes any matrix:
+**List the tasks.** `--list` prints each task's help, or its command when it has none, marks the default, and summarizes any matrix:
 
 <hr>
 <details>
@@ -2525,7 +2525,7 @@ all ∥
 </details>
 <hr>
 
-**Discover a task's matrix.** A task's `--help` shows its help text, its tree, and an override flag for each matrix axis:
+**Discover a task's matrix.** A task's `--help` shows its help text, its tree, and its matrix axes with their override flags:
 
 <hr>
 <details>

@@ -215,7 +215,7 @@ class CheckResponse(BaseModel):
 
 
 class DocsResponse(BaseModel):
-	"""The camas authoring guide: the installed source path plus its tutorial, served live."""
+	"""Where the camas authoring guide is."""
 
 	source: str
 	"""Absolute path to the installed camas package — the API source of truth."""

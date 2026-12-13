@@ -5,6 +5,7 @@ from __future__ import annotations
 
 import ast
 import inspect
+import itertools
 
 from .source import Unresolved, resolve, segment, string_constant
 
@@ -17,7 +18,7 @@ def alias_section(dotted: str) -> tuple[str, ...] | Unresolved:
 	found = next(
 		(
 			(value, following)
-			for statement, following in zip(body, (*body[1:], None), strict=True)
+			for statement, following in itertools.zip_longest(body, body[1:])
 			if isinstance(statement, ast.AnnAssign)
 			and isinstance(statement.target, ast.Name)
 			and statement.target.id == target.name

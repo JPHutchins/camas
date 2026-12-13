@@ -5,6 +5,7 @@ from __future__ import annotations
 
 import re
 import shlex
+from pathlib import Path
 from typing import Final, NamedTuple
 
 from .alias import alias_section
@@ -91,6 +92,25 @@ def generate(directive: str) -> tuple[str, ...] | Unresolved:
 			return example_section(dotted, binding)
 		case _:
 			return Unresolved(f"unknown directive {directive!r}")
+
+
+def referenced(template: str) -> tuple[Path, ...]:
+	return tuple(
+		path
+		for line in template.split("\n")
+		if (directive := DIRECTIVE.fullmatch(line.strip())) is not None
+		for path in read_by(tokens(directive["directive"]))
+	)
+
+
+def read_by(words: tuple[str, ...] | Unresolved) -> tuple[Path, ...]:
+	match words:
+		case ("file", name):
+			return (Path(name),)
+		case ("cli", directory, *_) if directory != "-":
+			return (Path(directory) / "tasks.py",)
+		case _:
+			return ()
 
 
 def tokens(directive: str) -> tuple[str, ...] | Unresolved:
