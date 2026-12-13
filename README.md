@@ -1,5 +1,4 @@
 <!-- Generated from docs/README.in.md by `python -m docs.readme`; edit that file. -->
-<!-- DRAFT for JP: each bullet list outlines README.md.old's prose for rewriting; ⚠️ bullets are proofreading notes; ✍️ bullets mark where your prose on each type goes, right above its generated section; ✚ bullets mark topics with no prose yet. Code examples and tables are kept verbatim. The `example` sections show the doctests' commands as written, including the `--effects=(Summary(show_passing=True),)` they use to check output. -->
 <img align="right" width="150" src="https://raw.githubusercontent.com/JPHutchins/camas/main/resources/artwork/camas-451x1023.png" alt="camas-sketch-by-jph">
 
 # Camas
@@ -55,10 +54,8 @@ A task runner with parallel execution, matrix expansion, MCP, and pluggable outp
   - [Standalone `tasks.py` (PEP 723)](#standalone-taskspy-pep-723)
   - [Python projects](#python-projects)
 - [Output and effects](#output-and-effects)
-  - [Choosing output](#choosing-output)
+  - [Choosing output at runtime](#choosing-output-at-runtime)
   - [Built-in effects](#built-in-effects)
-  - [Per-leaf checks (`GitHubChecks`)](#per-leaf-checks-githubchecks)
-  - [Reports (`Ctrf`)](#reports-ctrf)
   - [Color in leaf output (`leaf_color`)](#color-in-leaf-output-leaf_color)
   - [Writing an effect](#writing-an-effect)
 - [Versioning](#versioning)
@@ -87,14 +84,14 @@ from camas import Parallel, Sequential
 ci = Sequential(
   Parallel(
     "ruff format . --check",
-    "npx prettier ."
+    "npx prettier .",
   ),
   Parallel(
     "ruff check .",
     "mypy .",
     "npx eslint src/",
     "pytest",
-    "npx tsc --noEmit"
+    "npx tsc --noEmit",
   ),
 )
 ```
@@ -115,30 +112,35 @@ pipx install camas
 uv tool install camas
 ```
 
-<details><summary>Optional Features (PEP 621):</summary>
+<hr>
+<details><summary>Optional Features (PEP 621)</summary>
 
 - `github_checks`: httpx, for the `GitHubChecks` effect
 - `ctrf`: msgspec, for the `Ctrf` effect
 - `check`: ty, for `camas --check`
 - `mcp`: the MCP server (`camas mcp`); includes `check`
 - `all`: every extra above
-- ⚠️ This list is copied by hand from `pyproject.toml`'s `[project.optional-dependencies]`. An `extras` directive could generate it.
+- Source of truth: [`pyproject.toml`](https://github.com/JPHutchins/camas/blob/main/pyproject.toml)'s `[project.optional-dependencies]`
 
 </details>
+<hr>
 
 #### Nix
 ```
 nix run github:JPHutchins/camas
 ```
 
+<hr>
 <details><summary>Nix Optional Features</summary>
 
 - `#default`: no extras
 - `#with-github-checks`, `#with-ctrf`, `#with-check`, `#with-mcp`: one package per extra (`with-<extra>`, `_` → `-`)
 - `#all`: every extra
-- ⚠️ This list is copied by hand from `flake.nix`.
+- `#interpreted`: no extras, without the mypyc-compiled modules
+- Source of truth: [`flake.nix`](https://github.com/JPHutchins/camas/blob/main/flake.nix), which reads the extras from `pyproject.toml`
 
 </details>
+<hr>
 
 ### As a Development Environment Dependency
 
@@ -146,7 +148,7 @@ Or manage camas with your dependency tooling of choice.
 
 ### Your first task file
 
-> Tasks definitions are Python files (`tasks.py`), but camas supports all programming languages and development environments, as well as Python.
+> Task definitions are Python files (`tasks.py`), but camas supports all programming languages and development environments, as well as Python.
 
 Scaffold a starter `tasks.py` in your project root:
 
@@ -244,9 +246,9 @@ Typical usage is to run `camas`, which will run the default task for the environ
 
 Specify a task node by name as the first argument, `camas <name>`, to run the tree from that task node. Task nodes also provide help: `camas <name> --help`.
 
-Arguments can be passed through to a `Task` be placing them after the pass-through symbol, `--`: `camas test -- -v`.
+Arguments can be passed through to a `Task` by placing them after the pass-through symbol, `--`: `camas test -- -v`.
 
-`camas` controls the realtime output -- to terminal, network, filesystem, etc. -- through a concurrent "effects" system (TODO: link). The default effect for a programmer at their terminal is the builtin `TermTree` (TODO: link), and the effects can be selected at runtime using the `--effects` (TODO: link) CLI option.
+`camas` controls the realtime output -- to terminal, network, filesystem, etc. -- through a concurrent ["effects" system](#output-and-effects). The default effect for a programmer at their terminal is the builtin [`Termtree`](#termtree), and the effects can be selected at runtime using the [`--effects`](#choosing-output-at-runtime) CLI option.
 
 ```python
 from camas import Task
@@ -278,10 +280,11 @@ Tasks may be composed into [`Sequential`s](#sequential) and [`Parallel`s](#paral
 
 Internally, camas refers to the executed shell command -- the tip of the task tree, the leaf node -- as a _leaf_. [Task options](#task), like `cwd` (current working directory) and `env` (environment variable map), are scoped to the leaf task node on which they are defined, and inherited by child nodes until overridden by greater specificity.
 
-Importantly, a task that mutates the filesystem _should_ be marked with `mutates=True` so that camas can validate task tree construction to avoid conflicts (mutating nodes should usually be run in series, not parallel).
+Importantly, a task that mutates the filesystem _should_ be marked with `mutates=True` so that camas can order it ahead of its read-only siblings when it [budgets a run](#time-budget) (mutating nodes should usually be run in series, not parallel).
 
-See [`Task`](#task), [`Sequential`](#sequential), and [`Parallel`](#parallel),
+See [`Task`](#task), [`Sequential`](#sequential), and [`Parallel`](#parallel).
 
+<hr>
 <details><summary>Worked examples</summary>
 
 ```python
@@ -325,11 +328,13 @@ $ camas '--effects=(Summary(),)' pipeline
 ```
 
 </details>
+<hr>
 
 ### Pipes
 
-A `Pipe` wraps a task leaf so that its' stdout is routed to the next task's stdin. See [`Pipe`](#pipe) and `Pipe(agent_only=True)` at [Structured diagnostics](#structured-diagnostics).
+A `Pipe` wraps a task leaf so that its stdout is routed to the next task's stdin. See [`Pipe`](#pipe) and `Pipe(agent_only=True)` at [Structured diagnostics](#structured-diagnostics).
 
+<hr>
 <details><summary>Worked examples</summary>
 
 ```python
@@ -345,6 +350,7 @@ $ camas '--effects=(Summary(show_passing=True),)' whisper
 ```
 
 </details>
+<hr>
 
 ### Operators
 
@@ -359,28 +365,28 @@ $ camas '--effects=(Summary(show_passing=True),)' whisper
 
 #### Special Rules
 
-The `|` operator on a `Parallel` _extends_ the `Parallel` rather than _wrapping_ it. For example:
+The `|` operator on a plain `Parallel`, one with no fields set besides its tasks, _extends_ the `Parallel` rather than _wrapping_ it. For example:
 
-<!--TODO: get under doctests w/ fixtures-->
-```python
-(a | b) | c == Parallel(a, b, c)
-(a | b) | c != Parallel(Parallel(a, b), c)
+```python fixture:a fixture:b fixture:c
+assert (a | b) | c == Parallel(a, b, c)
+assert (a | b) | c != Parallel(Parallel(a, b), c)
 ```
 
 Likewise, the `+` operator on a `Sequential` returns a new sequence with the right side of the operator _added_ to the end:
 
-```python
-(a + b) + c == Sequential(a, b, c)
-(a + b) + c != Sequential(Sequential(a, b), c)
+```python fixture:a fixture:b fixture:c
+assert (a + b) + c == Sequential(a, b, c)
+assert (a + b) + c != Sequential(Sequential(a, b), c)
 ```
 
 `-` returns a new group with the right-hand-side (RHS) removed from the group on the left-hand-side (LHS).
 
-```python
-(a + b + c) - c == Sequential(a, b)
+```python fixture:a fixture:b fixture:c
+assert (a + b + c) - c == Sequential(a, b)
 ```
 
-<details><summary>Worked example</summary> 
+<hr>
+<details><summary>Worked example</summary>
 
 ```python
 from camas import Task
@@ -399,10 +405,11 @@ $ camas '--effects=(Summary(show_passing=True),)' ci
 ```
 
 </details>
+<hr>
 
 ### Matrices and variants
 
-As part of its' promise to eliminate the need for ill-suited configuration file languages like YAML, TOML, and JSON, `camas` has builtin syntax for expressing common matrix permutations and variant lists. Of course, a `tasks.py` file can run, and even import, arbitrary Python, so it is always possible to fall back on procedural code to meet your unique requirements.
+As part of its promise to eliminate the need for ill-suited configuration file languages like YAML, TOML, and JSON, `camas` has builtin syntax for expressing common matrix permutations and variant lists. Of course, a `tasks.py` file can run, and even import, arbitrary Python, so it is always possible to fall back on procedural code to meet your unique requirements.
 
 A `matrix` is typed as a map of _axis name_ string to _variant_ strings: `dict[str, tuple[str, ...]]`. For example, the `sliced` shell command takes a variable `FRUIT`, marked as a variable for string substitution with the surrounding curly braces, `{FRUIT}`, and the matrix map supplies the `FRUIT` variants of `(orange, apple, pear)`.
 
@@ -410,8 +417,8 @@ A `matrix` is typed as a map of _axis name_ string to _variant_ strings: `dict[s
 sliced = Sequential(
   Task("slice {FRUIT}"),
   matrix={
-    "FRUIT": ("orange", "apple", "pear")
-  }
+    "FRUIT": ("orange", "apple", "pear"),
+  },
 )
 ```
 The `sliced` node will be run three times, in parallel:
@@ -422,9 +429,12 @@ slice pear
 ```
 
 > Note: A matrix always runs its cells in parallel. The group type -- `Sequential` or `Parallel` -- only decides how the trees are run inside each cell. Generating your own sequential matrix can be done with Python syntax:
-> 
+>
 > ```python
-> sliced = Sequential(*(f"slice {fruit}" for fruit in fruits))
+> fruits = ("orange", "apple", "pear")
+> sliced = Sequential(
+>   *(f"slice {fruit}" for fruit in fruits),
+> )
 > ```
 
 Considering that `matrix` is a map, it can map as many names as needed:
@@ -434,7 +444,7 @@ paired = Sequential(
   matrix={
     "FRUIT": ("orange", "apple", "pear"),
     "CHEESE": ("gruyere", "roquefort"),
-  }
+  },
 )
 ```
 The `paired` node will be run six times (MxN, 3x2), in parallel:
@@ -457,13 +467,14 @@ firmware = Sequential(
   Task("cmake --build build/{TOOLCHAIN}-{CONFIG}"),
   env={"CMAKE_TOOLCHAIN_FILE": "cmake/{TOOLCHAIN}.cmake"},
   matrix={
-    "TOOLCHAIN": ("gcc", "arm-none-eabi"), 
-    "CONFIG": ("Debug", "Release")
+    "TOOLCHAIN": ("gcc", "arm-none-eabi"),
+    "CONFIG": ("Debug", "Release"),
   },
 )
 ```
 The `firmware` node will be run 4 times in parallel (2x2), with the `CMAKE_TOOLCHAIN_FILE` environment variable matching the value of `TOOLCHAIN`.
 
+<hr>
 <details><summary>Firmware node matrix expanded</summary>
 
 ```
@@ -482,6 +493,7 @@ CMAKE_TOOLCHAIN_FILE=cmake/arm-none-eabi.cmake \
 ```
 
 </details>
+<hr>
 
 Matrix axis values can be overridden at the CLI by passing `--name=value(s)`, e.g. `--FRUIT=apple`, or passing multiple values for the axis, even ones not named in the tasks file: `--FRUIT=mango,banana`.
 
@@ -497,6 +509,7 @@ required = Sequential(
 
 A complement to the `matrix=` field is `variants=`. Like a matrix, it allows expressing string substitutions, but instead of doing so along the product, it is used to list tightly coupled bundles of options.
 
+<hr>
 <details><summary>Worked examples</summary>
 
 ```python
@@ -551,6 +564,7 @@ $ camas port --github-matrix
 ```
 
 </details>
+<hr>
 
 <details><summary>Reference</summary>
 
@@ -564,11 +578,12 @@ $ camas port --github-matrix
 - [GitHub Actions: running variations of jobs](https://docs.github.com/en/actions/how-tos/write-workflows/choose-what-workflows-do/run-job-variations): GHA's `matrix`, and `include:`, the counterpart of `variants=`
 
 </details>
+<hr>
 
 
 ### The default task
 
-`camas` provides the [`Config`](#config) type for configuring the tasks file. To define a `Config`, bind an instance in your tasks.py file (the name doesn't matter, and `_ = Config()` is convention)
+`camas` provides the [`Config`](#config) type for configuring the tasks file. To define a `Config`, bind an instance in your tasks.py file (the name doesn't matter, and `_ = Config()` is convention).
 
 When that `Config` specifies a `default_task`, then that is the task that a bare `camas` runs for the programmer at their terminal.
 
@@ -588,7 +603,7 @@ The config can also be used to define context-aware defaults for continuous inte
 
 ### Typed definitions
 
-Your tasks file, `tasks.py`, is a statically typed python file checkable by mypy, pyright, ty, and other checkers and their LSPs.
+Your tasks file, `tasks.py`, is a statically typed Python file checkable by mypy, pyright, ty, and other checkers and their LSPs.
 
 ### Checking definitions (`camas --check`)
 
@@ -604,7 +619,7 @@ Arguments to the CLI are well-defined statically typed expressions parsed by `ca
 --effects=status --status-output-mode=errors
 ```
 
-The problem is that `--status-output-mode` is only valid when `--effects` includes `status` -- there is no way to avoid invalid configurations structurally. camas solves this be taking the statically typed expression instead. `--effects` takes a `tuple[Effect, ...]`:
+The problem is that `--status-output-mode` is only valid when `--effects` includes `status` -- there is no way to avoid invalid configurations structurally. camas solves this by taking the statically typed expression instead. `--effects` takes a `tuple[Effect, ...]`:
 
 ```
 --effects='(Status(output_mode="errors"),)'
@@ -612,11 +627,13 @@ The problem is that `--status-output-mode` is only valid when `--effects` includ
 
 > Note: the outer single quote is required to allow encoding spaces inside the expression.
 
+The task argument is an expression as well: `camas '(lint, test)'` runs the named tasks as a `Sequential`, and `camas '{lint, test}'` as a `Parallel`.
+
 ## Optimizations
 
 ### Path scoping
 
-Task nodes that provide `{paths}` interpolation along with their default `paths=` argument can override the value of `{paths}` at runtime using the `--paths` argument. While a programmer can utilize this, it is a sophisticated feature more intended for agents, particularly the included "fixer" Claude Code agents included with the camas MCP. Agents use this option to speed up their static analysis iteration loops by only checking the file trees that they are working on rather than the entire tree.
+Task nodes that provide `{paths}` interpolation along with their default `paths=` argument can override the value of `{paths}` at runtime using the `--paths` argument. While a programmer can utilize this, it is a sophisticated feature more intended for agents, particularly the "fixer" Claude Code agents included with the camas MCP. Agents use this option to speed up their static analysis iteration loops by only checking the file trees that they are working on rather than the entire tree.
 
 For shell commands that cannot take file arguments, a broader `when=` alternative may be utilized. When `--paths` is provided, these nodes will only run when the files with the `when` argument have been changed.
 
@@ -629,7 +646,7 @@ check = Parallel(
 )
 ```
 
-The argument to `paths` and `when` is not just a list of file tree roots; it can also be callable in order to scope by predicate. camas provides builtin's `by_suffix` and `by_glob` for common `{paths}` use cases:
+The argument to `paths` and `when` is not just a list of file tree roots; it can also be a callable in order to scope by predicate. camas provides the builtins `by_suffix` and `by_glob` for common `{paths}` use cases:
 
 ```python
 tidy = Task(
@@ -637,10 +654,11 @@ tidy = Task(
   paths=by_suffix(
     (".c", ".h"),
     default=("src",),
-  )
+  ),
 )
 ```
 
+<hr>
 <details><summary>Reference</summary>
 
 - [`Task`](#task): the `paths=` and `when=` fields
@@ -655,6 +673,7 @@ tidy = Task(
 - [CLI](#cli): `--paths PATH[,PATH...]`
 
 </details>
+<hr>
 
 
 ### Time budget
@@ -674,6 +693,7 @@ This option is intended for developer facing features like git-hooks or an agent
 
 > Note: duration calculation requires the existence of the `.camas` cache folder, provided by `camas mcp init [options]`
 
+<hr>
 <details><summary>Reference</summary>
 
 - [`Task`](#task): the `mutates=` field
@@ -686,6 +706,7 @@ This option is intended for developer facing features like git-hooks or an agent
 - [CLI](#cli): `--under DURATION`
 
 </details>
+<hr>
 
 ### When `Parallel` doesn't help
 
@@ -693,6 +714,7 @@ camas's parallel execution is a powerful speed-up for most development tasks. Ho
 
 camas is a great way to make sure that your CI runners are constantly pinned to 100% CPU usage, but a wide fan-out can also oversubscribe the machine's CPU, memory, or disk, so it can be capped with `--jobs=N` (env: `CAMAS_JOBS`), or even spread across CI runners with `--github-matrix`.
 
+<hr>
 <details><summary>Reference</summary>
 
 - [`Task`](#task): the `mutates=` field
@@ -702,12 +724,13 @@ camas is a great way to make sure that your CI runners are constantly pinned to 
 - [CLI](#cli) and [Environment variables](#environment-variables): `--jobs N` and `CAMAS_JOBS`
 
 </details>
+<hr>
 
 ## Continuous integration
 
 ### GitHub Actions
 
-camas detects being run in the GitHub Actions environment and switches its effect `Status(output_mode="github")`, whose logs fold into collapsible groups by task leaf.
+camas detects being run in the GitHub Actions environment and switches its effect to `Status(output_mode="github")`, whose logs fold into collapsible groups by task leaf.
 
 ```yaml
 - run: uvx camas check
@@ -719,24 +742,26 @@ camas detects being run in the GitHub Actions environment and switches its effec
 - run: uvx camas
 ```
 
-Tour tasks file is the Single Source of Truth (SSOT) for continuous integration and local development. Your checks can evolve over time without any need to modify your GitHub Actions file(s) or worry about desyncronization.
+Your tasks file is the Single Source of Truth (SSOT) for continuous integration and local development. Your checks can evolve over time without any need to modify your GitHub Actions file(s) or worry about desynchronization.
 
+<hr>
 <details><summary>Reference</summary>
 
 - [`Config`](#config): `github_task`, `default_task`, and `default_github_effects`
 - [The default task](#the-default-task): what a bare `camas` runs locally
-- [Choosing output](#choosing-output): the defaults locally, in CI, and under agents, and how `Config` overrides them
+- [Choosing output at runtime](#choosing-output-at-runtime): the `--effects` option
 - [`Status`](#status) and [`OutputMode`](#outputmode): every output mode
 - [Pre-push hook](#pre-push-hook): run `github_task` before you push
 - [`status-modes-demo`](https://github.com/JPHutchins/camas/blob/main/.github/workflows/ci.yaml): one CI run per output mode, for comparison
 
 </details>
+<hr>
 
 ### GitHub Actions matrix (`--github-matrix`)
 
-camas provides the SSOT for your GitHub matrix fan-out as well. A developer on local can run the matrix parallelized across there cores while in CI the jobs will parallelize across runners. Again, this provides powerful Python syntax to express complex configurations, avoiding the fight with YAML.
+camas provides the SSOT for your GitHub matrix fan-out as well. A developer on local can run the matrix parallelized across their cores while in CI the jobs will parallelize across runners. Again, this provides powerful Python syntax to express complex configurations, avoiding the fight with YAML.
 
-You may can freely matrix across compiler versions, runtime environments, build configurations -- there are no limits -- with minimal YAML surface area.
+You can freely matrix across compiler versions, runtime environments, build configurations -- there are no limits -- with minimal YAML surface area.
 
 #### Recipe
 
@@ -776,24 +801,26 @@ The matrix and variants options meet different job distribution requirements. ca
 | `variants=({...}, {...})` | `{"include": [{...}, {...}]}` | the same, one flag per key |
 | a `Parallel` of named tasks | `{"task": ["build", "lint", "test"]}` | `camas ${{ matrix.task }}` |
 
-Running your task trees through camas reduces the number of nodes presented in the GitHub Actions UX down to the count of root nodes that you choose to run -- potentially just one. If you'd like to get back that granular UX while still benefitting from camas SSOT, take a look at [Per-leaf checks (`Git.HubChecks`)](#per-leaf-checks-githubchecks)
+Running your task trees through camas reduces the number of nodes presented in the GitHub Actions UX down to the count of root nodes that you choose to run -- potentially just one. If you'd like to get back that granular UX while still benefiting from camas SSOT, take a look at [`GitHubChecks`](#githubchecks).
 
+<hr>
 <details><summary>Reference</summary>
 
 - [Matrices and variants](#matrices-and-variants): the `matrix=` and `variants=` that become `axes` and `variants`
 - [`Parallel`](#parallel): the `tasks` shape, one job per child
 - [GitHub Actions](#github-actions): `github_task`, for a step that's just `camas`
-- [Per-leaf checks (`GitHubChecks`)](#per-leaf-checks-githubchecks): the alternative, one runner with a check per leaf
+- [`GitHubChecks`](#githubchecks): the alternative, one runner with a check per leaf
 - [Python projects](#python-projects): matrix cells below camas's own Python floor
 - [CLI](#cli) and [MCP tools](#mcp-tools): `--github-matrix[=SHAPE]` and `camas_github_matrix`
 - [camas's own CI](https://github.com/JPHutchins/camas/blob/main/.github/workflows/ci.yaml): the `discover`, `check`, and `per-task` jobs
 - [GitHub Actions: running variations of jobs](https://docs.github.com/en/actions/how-tos/write-workflows/choose-what-workflows-do/run-job-variations)
 
 </details>
+<hr>
 
 ### Drift gate (`Clean`)
 
-`Clean` (TODO: link) is a wrapper around a task that mutates files that are under VCS and fails if the work tree changes after the wrapped task was run.
+[`Clean`](#clean) is a wrapper around a task that mutates files that are under VCS and fails if the work tree changes after the wrapped task was run.
 
 ```python
 openapi = Clean(Task("make update-openapi", mutates=True))
@@ -806,6 +833,7 @@ The clean check runs three operations in sequence:
 
 camas provides git-centric defaults -- using git porcelain for the working tree checks -- but the checks themselves can be provided to work with other VCS.
 
+<hr>
 <details><summary>Reference</summary>
 
 - [`Clean`](#clean) and [`GIT_PORCELAIN`](#git_porcelain): the full signature and the default check
@@ -814,6 +842,7 @@ camas provides git-centric defaults -- using git porcelain for the working tree 
 - [When `Parallel` doesn't help](#when-parallel-doesnt-help): mutating leaves and shared state
 
 </details>
+<hr>
 
 ### Pre-push hook
 
@@ -831,10 +860,11 @@ echo 'exec camas check' > .git/hooks/pre-push && chmod +x .git/hooks/pre-push
 
 > Enable the MCP by adding the `mcp` extra, e.g. `camas[mcp]`.
 
-To initialize the camas mcp, use `camas mcp init`, which will write the `.mcp.json`. `camas mcp init --claude` will setup Claude Code hooks and skills.
+To initialize the camas mcp, use `camas mcp init`, which will write the `.mcp.json`. `camas mcp init --claude` will set up Claude Code hooks and skills.
 
-The MCP client starts the MCP server with the `camas mcp` entrypoint and refreshes your tasks file to keep it up to date as the agent adds and edit tasks for its internal validation loop.
+The MCP client starts the MCP server with the `camas mcp` entrypoint and refreshes your tasks file to keep it up to date as the agent adds and edits tasks for its internal validation loop.
 
+<hr>
 <details><summary>Reference</summary>
 
 - [MCP tools](#mcp-tools): every tool and its description, generated from the server
@@ -844,6 +874,7 @@ The MCP client starts the MCP server with the `camas mcp` entrypoint and refresh
 - [Claude Code: MCP](https://code.claude.com/docs/en/mcp)
 
 </details>
+<hr>
 
 ### Claude Code setup
 
@@ -851,6 +882,7 @@ camas enhances Claude Code by enabling agent-driven static analysis loops. `cama
 
 Your agent's defaults can differ from your own by configuring them: `_ = Config(agent=Claude(fix=..., check=..., default=...))`
 
+<hr>
 <details><summary>Reference</summary>
 
 - [Fix and gate hooks](#fix-and-gate-hooks): what the two hooks do
@@ -859,15 +891,17 @@ Your agent's defaults can differ from your own by configuring them: `_ = Config(
 - Claude Code: [hooks](https://code.claude.com/docs/en/hooks), [subagents](https://code.claude.com/docs/en/sub-agents), [skills](https://code.claude.com/docs/en/skills)
 
 </details>
+<hr>
 
 ### Fix and gate hooks
 
 Think of the fix hook as "format and fix on save" for your agent. This applies your deterministic formatters and lint fixers so that your agent never needs to think about it.
 
-camas also initializes an async "nudge". It runs `camas mcp gate --under 5s nudge` which may reveal static analysis reports that could not be resolved automatically. The agent may choose to deploy fixer subagents scoped `--paths` slices of the file tree, or reason about the reports itself.
+camas also initializes an async "nudge". It runs `camas mcp gate --under 5s nudge` which may reveal static analysis reports that could not be resolved automatically. The agent may choose to deploy fixer subagents scoped to `--paths` slices of the file tree, or reason about the reports itself.
 
 In this way, the agent is supercharged by a tight static analysis loop as it works, rather than needing to fix everything at the end, or worse, after CI fails!
 
+<hr>
 <details><summary>Reference</summary>
 
 - [`Claude`](#claude): `fix`, `check`, and `default`
@@ -877,18 +911,21 @@ In this way, the agent is supercharged by a tight static analysis loop as it wor
 - [Claude Code: hooks](https://code.claude.com/docs/en/hooks): `Stop`, `async`, and `asyncRewake`
 
 </details>
+<hr>
 
 ### Agents on the CLI
 
 camas detects an agent (`CLAUDECODE=1` or `CAMAS_AGENT=1`) and prints line-oriented `Status` output instead of the user-facing live tree default. It's preferred to enable the MCP for optimized formatting and well-typed schemas rather than using the CLI.
 
+<hr>
 <details><summary>Reference</summary>
 
-- [Choosing output](#choosing-output): the defaults locally, in CI, and under agents
+- [Choosing output at runtime](#choosing-output-at-runtime): the `--effects` option
 - [`Status`](#status) and [`Termtree`](#termtree)
 - [Environment variables](#environment-variables)
 
 </details>
+<hr>
 
 ### Structured diagnostics
 
@@ -927,6 +964,7 @@ clippy = Pipe(
 
 Every other run, human or agent, runs `cargo clippy` alone.
 
+<hr>
 <details><summary>Reference</summary>
 
 - [`AgentFormat`](#agentformat) and [`OutputKind`](#outputkind): the fields and the supported kinds
@@ -934,6 +972,7 @@ Every other run, human or agent, runs `cargo clippy` alone.
 - Formats: [SARIF 2.1.0](https://docs.oasis-open.org/sarif/sarif/v2.1.0/sarif-v2.1.0.html), [rdjson](https://github.com/reviewdog/reviewdog/tree/master/proto/rdf), [LSP diagnostics](https://microsoft.github.io/language-server-protocol/specifications/lsp/3.17/specification/#diagnostic), [TAP](https://testanything.org/)
 
 </details>
+<hr>
 
 ## Project layout
 
@@ -968,20 +1007,20 @@ libs = Project("libs")
 # camas libs, inherits subprojects like
 # camas.libs.search & camas.libs.database
 
-api  = Project("services/api")
+api = Project("services/api")
 # name the handle whatever you like
 
 _ = Config(
   default_task=Parallel(libs, api, name="all"),
   # each child's default_task, in parallel
-  
+
   github_task=Parallel(libs, api, name="ci"),
   # each child's github_task
-  
+
   agent=Claude(
     fix=Parallel(libs, api, name="fix"),
     # each child's fix node
-    
+
     check=Parallel(libs, api, name="check"),
     # each child's check node
   ),
@@ -992,8 +1031,9 @@ A reference composes the child's _matching fields_. For example, instead of need
 
 When running a subproject from the root, e.g. `camas libs`, it is environment aware, just like the root camas tasks file. From a terminal, it will run `libs`'s default task, in CI it would run `libs`'s GitHub task, and for an agent it will follow `libs`'s agent configuration.
 
-A subproject's `cwd`, `paths=`, and `when=`, stay relative to its own tasks file. This way, a scoped run (via `--path`, or the agent gate) runs only the subprojects whose files changed.
+A subproject's `cwd`, `paths=`, and `when=`, stay relative to its own tasks file. This way, a scoped run (via `--paths`, or the agent gate) runs only the subprojects whose files changed.
 
+<hr>
 <details><summary>Reference</summary>
 
 - [`Project`](#project)
@@ -1005,6 +1045,7 @@ A subproject's `cwd`, `paths=`, and `when=`, stay relative to its own tasks file
 - [Monorepo fixture](https://github.com/JPHutchins/camas/tree/main/tests/fixtures/monorepo): every permutation, including the nested `libs.search`
 
 </details>
+<hr>
 
 ### Standalone `tasks.py` (PEP 723)
 
@@ -1032,6 +1073,7 @@ uv run tasks.py check
 pipx run tasks.py --list
 ```
 
+<hr>
 <details><summary>Reference</summary>
 
 - `camas` reads the file the same way with or without the header, so the rest of this README applies unchanged.
@@ -1043,11 +1085,13 @@ pipx run tasks.py --list
 - [PEP 723](https://peps.python.org/pep-0723/), [uv: running scripts](https://docs.astral.sh/uv/guides/scripts/), [pipx](https://pipx.pypa.io/stable/)
 
 </details>
+<hr>
 
 ### Python projects
 
 There are a few special considerations when camas is used to manage the tasks of a Python project.
 
+<hr>
 <details><summary>Supporting Python older than 3.10</summary>
 
 camas requires Python 3.10 or newer, so in a project whose `requires-python` reaches lower (say `">=3.8"`), a plain `uv add camas` fails to resolve. Either guard the dependency with an environment marker:
@@ -1059,12 +1103,13 @@ uv add --dev "camas ; python_version >= '3.10'"
 or keep camas out of the project environment and run it with `uvx camas`; `camas mcp init --launcher uvx` sets up the MCP server the same way. Either way camas runs on its own interpreter and still drives tasks on the older versions.
 
 </details>
+<hr>
 
 <details><summary>A Python version matrix</summary>
 
 `tasks.py` is plain Python, so a version matrix can come straight from `.python-version`. Each cell gets its own environment with `UV_PROJECT_ENVIRONMENT` and its own interpreter with `UV_PYTHON`:
 
-```python
+```python notest
 from pathlib import Path
 
 from camas import Sequential, Task
@@ -1082,6 +1127,7 @@ matrix = Sequential(
 Keep the environments in `.camas/`, which is already gitignored. In the project root, a later formatter or linter that scans `.` descends into `.venv-3.13/`, and a default `.venv` exclude often doesn't match the suffix.
 
 </details>
+<hr>
 
 <details><summary>CI cells older than 3.10</summary>
 
@@ -1095,6 +1141,7 @@ A cell testing 3.8 can't install camas, and `uvx camas` fails as well if the job
 camas runs on its own interpreter, and each leaf runs on the cell's.
 
 </details>
+<hr>
 
 <details><summary>Tasks in <code>pyproject.toml</code></summary>
 
@@ -1110,6 +1157,7 @@ check = "{lint, test}"
 There's no `Config` in this form, so a bare `camas` prints help instead of running a default task. A `tasks.py` in the same directory takes precedence.
 
 </details>
+<hr>
 
 <details><summary>Reference</summary>
 
@@ -1120,141 +1168,70 @@ There's no `Config` in this form, so a bare `camas` prints help instead of runni
 - [Environment markers](https://packaging.python.org/en/latest/specifications/dependency-specifiers/#environment-markers), uv's [`UV_PROJECT_ENVIRONMENT`](https://docs.astral.sh/uv/reference/environment/#uv_project_environment) and [`UV_PYTHON`](https://docs.astral.sh/uv/reference/environment/#uv_python), [setup-uv](https://github.com/astral-sh/setup-uv)
 
 </details>
+<hr>
 
 ## Output and effects
 
-camas uses an effect system for displaying information to the user and generating reports. Generally, effects can run in parallel, assuming that they do not use the same output channel. For example, you probably don't want two terminal effects to print to a shared console. Custom effects can be added by writing your own implementation of the `Effect` protocol. (TODO: link)
+camas uses an effect system for displaying information to the user and generating reports. Generally, effects can run in parallel, assuming that they do not use the same output channel. For example, you probably don't want two terminal effects to print to a shared console. Custom effects can be added by writing your own implementation of the [`Effect`](#effect) protocol.
 
-### Choosing output
+### Choosing output at runtime
 
-- ✚ One table of the defaults: the live `Termtree` locally, `Status(output_mode="github")` under GitHub Actions, `Status` under an agent; `Config(default_effects=...)` (and `default_github_effects`) overrides all of them.
-- `--effects` takes a *tuple* of any length, so several effects run in one go: `--effects=(Summary(), Loud())` gives both the post-run report and the streaming lines
-- `Summary(show_passing=True)` prints every passing task's output after the run
+The `--effects` option takes a *tuple* of any length so that effects can run concurrently, each with their own unique options.
 
 ### Built-in effects
 
-TODO: links to code modules - is this testable?
-
-- `Termtree` (the default for programmers at their terminal): a live task tree in the terminal
-- `Status`: line-oriented status output (the default under GitHub Actions and agents using the CLI)
-- `Summary`: the final task tree, rendered once after the run
-- `Ctrf`: a CTRF JSON test report (see [Reports](#reports-ctrf))
-- `GitHubChecks`: per-leaf check runs on the GitHub Checks API (see [Per-leaf checks](#per-leaf-checks-githubchecks))
-- `Timings`: each leaf's observed duration, recorded for later runs
-
-### Per-leaf checks (`GitHubChecks`)
-
-- `GitHubChecks` gives per-leaf visibility in the PR Checks panel:
-  - add it alongside `Status`; it's in the opt-in extra `camas[github_checks]`
-  - each leaf becomes its own check run, so reviewers see `lint` / `mypy` / `pytest` pass or fail individually instead of one monolithic log
-
-```yaml
-- run: |
-    uv run --extra github_checks camas matrix --effects='(
-      Status(output_mode="github"),
-      GitHubChecks(sha="${{ github.event.pull_request.head.sha || github.sha }}"),
-    )'
-  env:
-    GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-```
-
-- What the example needs:
-  - the job needs `permissions: checks: write`
-  - the defaults read `GITHUB_TOKEN`, `GITHUB_REPOSITORY`, and `GITHUB_SHA` from the Actions environment
-  - the `pull_request.head.sha` override attaches checks to the PR head rather than the synthetic merge commit
-  - the [`github-checks-demo` job](https://github.com/JPHutchins/camas/blob/main/.github/workflows/ci.yaml) is a working example
-  - ⚠️ `github_checks.py`'s public module docstring states the extra, the permission, the env defaults, and the head-SHA override. A `module` directive could generate this list.
-- **When to use it:**
-  - SSOT between local dev and CI: the `camas matrix` terminal view and the PR Checks panel show the same per-leaf shape (`lint [PY=3.10]`, `mypy [PY=3.14]`, …). The matrix is defined once, in `tasks.py`; CI doesn't re-encode it in YAML.
-  - One runner instead of N: camas's parallel matrix on one runner gives the same per-`(cell, leaf)` granularity a GHA matrix gets across N runners, at 1/N the minutes, and camas's parallelism keeps that runner close to 100% utilization. It's worth it on paid-runner budgets.
-  - Downside: fork PRs get a read-only `GITHUB_TOKEN` and can't write checks. That's usually a non-issue for Enterprise teams, whose contributors can push to the org repo.
-- **When not to bother:**
-  - OSS gets free runners, so GHA-matrix them in parallel for faster wall-clock time
-  - the cost is giving up either SSOT (the matrix moves into YAML) or per-leaf UI granularity (one check per runner instead of per leaf); pick one
-  - fork PRs are the deal-breaker for OSS: external contributors' PRs get 403 from the Checks API, so the per-leaf entries silently don't appear
-  - the `github-checks-demo` job is `continue-on-error` for that reason; `GitHubChecks` isn't a workable OSS solution
-- Full constructor: [`GitHubChecks`](#githubchecks).
-
-### Reports (`Ctrf`)
-
-- For a CI artifact or an AI code review's input, add the `Ctrf` effect (opt-in extra: `camas[ctrf]`).
-- It writes the run as a [CTRF](https://ctrf.io) JSON report: each leaf is a test with status, duration, output, command, and exit code.
-- `path=` writes a file; the default is stdout.
-
-```sh
-uv run --extra ctrf camas check --effects='(Status(output_mode="errors"), Ctrf(path="ctrf-report.json"))'
-```
-
-- Full constructor: [`Ctrf`](#ctrf).
+[`Termtree`](#termtree), [`Status`](#status), [`Summary`](#summary), [`Ctrf`](#ctrf), [`GitHubChecks`](#githubchecks), and [`Timings`](#timings). `camas --effects` lists them with their constructors.
 
 ### Color in leaf output (`leaf_color`)
 
-- camas runs every leaf on a pipe, so a tool that probes for a terminal drops its color, and the tree and any ANSI-rendering CI log lose it.
-- So camas forces color on in the leaf environment (`FORCE_COLOR=1`, `CLICOLOR_FORCE=1`). That's why `camas lint` stays colored where a bare `lint | cat` wouldn't.
-- That environment is inherited, so it also reaches commands a leaf spawns itself, including one whose output the leaf *captures and asserts on*:
-  - a test checking that a CLI prints `Passes: 1, failures: 1` passes by hand and fails under camas, because the string arrives wrapped in ANSI
-  - when a leaf's output is data rather than display, turn the forcing off, project-wide or per leaf:
+camas forces color on in every leaf, so your tools stay colored even though camas runs them on a pipe. When a leaf's output is data rather than display, turn the forced color off with `Config(leaf_color=False)`, or with `env={"NO_COLOR": "1"}` on that leaf.
+
+<hr>
+<details><summary>Why camas forces color, and how to turn it off</summary>
+
+camas runs every leaf on a pipe, so a tool that probes for a terminal would drop its color, and the tree and any ANSI-rendering CI log would lose it. Instead, camas sets `FORCE_COLOR=1` and `CLICOLOR_FORCE=1` in the leaf environment. That's why `camas lint` stays colored where a bare `lint | cat` wouldn't.
+
+That environment is inherited, so it also reaches commands a leaf spawns itself, including one whose output the leaf captures and asserts on. A test checking that a CLI prints `Passes: 1, failures: 1` passes by hand and fails under camas, because the string arrives wrapped in ANSI escapes. Turn the forcing off project-wide, or for just that leaf:
 
 ```python
-_ = Config(leaf_color=False) # project-wide
-check = Task("cargo test -p mycli", env={"NO_COLOR": "1"}) # or just this leaf
+# project-wide
+_ = Config(leaf_color=False)
+
+# or just this leaf
+check = Task(
+  "cargo test -p mycli",
+  env={"NO_COLOR": "1"},
+)
 ```
 
 - `NO_COLOR` wins over both, per [no-color.org](https://no-color.org).
 - `leaf_color=False` only stops camas from forcing; a leaf that asks for color itself (`env={"FORCE_COLOR": "1"}`, or an exported one) still gets it.
 
+</details>
+<hr>
+
 ### Writing an effect
 
-- Define an `Effect` in your `tasks.py` and it's discovered automatically: usable by name from `--effects`, and listed under `camas --effects`.
-- a custom `Effect` defined inline in `tasks.py` is discovered automatically: `camas --help` lists it under *Available Effects* beside the built-ins (so an agent reading `--help` sees the plugin), and `camas --effects` with no value prints the effects-only listing
-- The [effect-plugin fixture](https://github.com/JPHutchins/camas/tree/main/tests/fixtures/effect-plugin) has a typed `Tail` effect that streams each task's output as it arrives.
-- ⚠️ The old link text said `examples/effect-plugin/`, but it points at `tests/fixtures/effect-plugin`. The example below is `__init__.py`'s inline `Loud` effect; the fixture could also be embedded with a `file` directive.
-- An effect author reads the event stream and the per-leaf states: see the [Effect API](#effect-api).
-
-```python
-from collections.abc import Sequence
-from camas.v0.effect import Effect
-from camas.v0.leaf_state import LeafState
-from camas.v0.task import Parallel, Task, TaskNode
-from camas.v0.task_event import OutputEvent, TaskEvent
-
-class Loud(Effect[None]):
-    async def setup(self, task: TaskNode) -> None: ...
-    async def on_event(
-        self, event: TaskEvent, states: Sequence[LeafState], ctx: None,
-    ) -> None:
-        if isinstance(event, OutputEvent):
-            print(f"!! {event.task.name}: {event.line.decode().strip()}")
-    async def teardown(self, ctxs: tuple[None, ...]) -> None: ...
-
-build = Parallel(
-    Task(("python", "-c", "print('built {STAGE}')")),
-    matrix={"STAGE": ("compile", "link")},
-    name="build",
-)
-```
-
-```console
-$ camas --help
-$ camas --list
-$ camas --effects
-$ camas build --help
-$ camas '--effects=(Loud(),)' build
-$ camas '--effects=(Summary(), Loud())' build
-```
+Implement the [`Effect`](#effect) protocol in your `tasks.py`, and camas discovers it: `--effects` accepts it by name, and `camas --help` lists it beside the built-ins. The [effect-plugin fixture](https://github.com/JPHutchins/camas/tree/main/tests/fixtures/effect-plugin) has a typed `Tail` effect that streams each task's output as it arrives.
 
 ## Versioning
 
-- The public API is published through **versioned namespaces**: [`camas.v0`](https://github.com/JPHutchins/camas/tree/main/src/camas/v0) today, `camas.v1` and beyond later.
-- Import from a generation to pin the API shape: a name a generation exports is never removed or changed within that generation.
-- The scheme tracks semver:
-  - `v0` pairs with camas 0.x and is as loose as semver says 0.x is: the surface prefers to grow, and breaking changes stay possible until 1.0, made deliberately and noted in releases
-  - at 1.0 a generation freezes: a breaking change forces the next `camas.vN`, and published generations keep shipping, so a `tasks.py` or effect plugin pinned to one keeps working across upgrades
-- The top-level `camas` namespace is the unversioned alias for the latest generation, kept **1:1** with its package surface (see [Exports](#exports)):
-  - ⚠️ The old text said `camas` re-exports "five headline definers" (`Task, Sequential, Parallel, Effect, Config`). It re-exports 14 names plus `run_cli`; the generated lists under Exports are the source of truth.
-- The rest of a generation's public API (`TaskNode`, the `TaskEvent` stream, `LeafState`, `Completion`) lives in that generation's submodules, e.g. `from camas.v0.task_event import TaskEvent`.
-- Everything under `camas.core` / `camas.main` is internal: it consumes whatever generations are installed and carries no stability promise.
-- To pin a minimum camas *feature* level, use your dependency declaration (`camas>=0.x` in `pyproject.toml`, or PEP 723 inline metadata). The import path covers API shape; the package pin covers feature availability.
+Import from a versioned namespace, `camas.v0` today, to pin the shape of the API. The top-level `camas` namespace is an alias for the latest generation.
+
+<hr>
+<details><summary>How the generations work</summary>
+
+The public API is published through versioned namespaces: [`camas.v0`](https://github.com/JPHutchins/camas/tree/main/src/camas/v0) today, and `camas.v1` and beyond later. The scheme tracks semver:
+
+- `v0` pairs with camas 0.x, and is as loose as semver says 0.x is: the surface prefers to grow, and breaking changes stay possible until 1.0, made deliberately and noted in releases.
+- At 1.0 a generation freezes: a name it exports is never removed or changed, so a breaking change forces the next `camas.vN`. Published generations keep shipping, so a `tasks.py` or effect plugin pinned to one keeps working across upgrades.
+
+The top-level `camas` namespace exports exactly the latest generation's names; see [Exports](#exports). The rest of a generation's public API (`TaskNode`, the `TaskEvent` stream, `LeafState`, `Completion`) lives in its submodules, e.g. `from camas.v0.task_event import TaskEvent`. Everything under `camas.core` and `camas.main` is internal: it consumes whatever generations are installed, and carries no stability promise.
+
+To require a minimum camas feature level, pin the package in your dependency declaration (`camas>=0.x` in `pyproject.toml`, or in a PEP 723 header). The import path pins the shape of the API; the package pin decides which features are available.
+
+</details>
+<hr>
 
 ## Reference
 
@@ -1267,7 +1244,7 @@ $ camas '--effects=(Summary(), Loud())' build
 
 #### `Task`
 
-- ✍️ `Task`: what it's for and how it's used
+Turn any shell command into a camas task node.
 
 A leaf that runs one command.
 
@@ -1283,6 +1260,7 @@ A leaf that runs one command.
 | `when` | `str \| Path \| tuple[str \| Path, ...] \| WhenPredicate \| None` → `str \| tuple[str, ...] \| WhenPredicate \| None` | `None` | Which changes keep the leaf in a scoped run. |
 | `agent_format` | `AgentFormat \| tuple[str, OutputKind] \| None` → `AgentFormat \| None` | `None` | The structured-output variant of the command that gate runs use. |
 
+<hr>
 <details><summary><code>Task</code> examples</summary>
 
 ```pycon
@@ -1317,41 +1295,11 @@ True
 ```
 
 </details>
-
-#### `AgentFormat`
-
-- ✍️ `AgentFormat`: what it's for and how it's used
-
-A leaf's agent-only structured-output variant.
-
-| `AgentFormat` | Type | Default | |
-|---|---|---|---|
-| `args` | `str` | required | Appended to the command on gate runs; a literal `{report}` names the file the gate reads. |
-| `kind` | `OutputKind` | required | The format of the diagnostics `args` produces. |
-| `limit` | `int` | `8_000` | Characters of a structured payload or report file the gate inlines. |
-
-<details><summary><code>AgentFormat</code> examples</summary>
-
-```pycon
->>> AgentFormat("--output-format sarif", "sarif")
-AgentFormat(args='--output-format sarif', kind='sarif', limit=8000)
->>> AgentFormat("--junitxml {report}", "junit").args
-'--junitxml {report}'
-```
-
-</details>
-
-#### `OutputKind`
-
-```python
-OutputKind: TypeAlias = Literal["sarif", "rdjson", "lsp", "junit", "tap", "raw"]
-```
-
-The format a leaf's diagnostics are in.
+<hr>
 
 #### `Sequential`
 
-- ✍️ `Sequential`: what it's for and how it's used
+Compose a sequenced group of tasks. If any task fails, the tasks that follow will not be run.
 
 A group of tasks that run one after another, short-circuiting on failure.
 
@@ -1367,6 +1315,7 @@ A group of tasks that run one after another, short-circuiting on failure.
 | `paths` | `str \| PathScope \| None` | `None` | A default `{paths}` scope for the group's leaves. |
 | `when` | `str \| Path \| tuple[str \| Path, ...] \| WhenPredicate \| None` → `str \| tuple[str, ...] \| WhenPredicate \| None` | `None` | A default `when` for the group's leaves. |
 
+<hr>
 <details><summary><code>Sequential</code> examples</summary>
 
 ```pycon
@@ -1375,10 +1324,11 @@ A group of tasks that run one after another, short-circuiting on failure.
 ```
 
 </details>
+<hr>
 
 #### `Parallel`
 
-- ✍️ `Parallel`: what it's for and how it's used
+Compose a concurrent group of tasks. Tasks may fail without impacting others in the group.
 
 A group of tasks that run concurrently.
 
@@ -1394,6 +1344,7 @@ A group of tasks that run concurrently.
 | `paths` | `str \| PathScope \| None` | `None` | A default `{paths}` scope for the group's leaves. |
 | `when` | `str \| Path \| tuple[str \| Path, ...] \| WhenPredicate \| None` → `str \| tuple[str, ...] \| WhenPredicate \| None` | `None` | A default `when` for the group's leaves. |
 
+<hr>
 <details><summary><code>Parallel</code> examples</summary>
 
 ```pycon
@@ -1402,10 +1353,11 @@ A group of tasks that run concurrently.
 ```
 
 </details>
+<hr>
 
 #### `Pipe`
 
-- ✍️ `Pipe`: what it's for and how it's used
+Pipe the stdout of one task into the stdin of the next.
 
 Leaf stages piped stdout to stdin, each its own argv, with no shell.
 
@@ -1422,6 +1374,7 @@ Leaf stages piped stdout to stdin, each its own argv, with no shell.
 | `paths` | `str \| PathScope \| None` | `None` | A default `{paths}` scope for the group's leaves. |
 | `when` | `str \| Path \| tuple[str \| Path, ...] \| WhenPredicate \| None` → `str \| tuple[str, ...] \| WhenPredicate \| None` | `None` | A default `when` for the group's leaves. |
 
+<hr>
 <details><summary><code>Pipe</code> examples</summary>
 
 ```pycon
@@ -1442,6 +1395,7 @@ ValueError: Pipe stages must be Tasks — a nested group would mean several comm
 ```
 
 </details>
+<hr>
 
 #### `TaskNode`
 
@@ -1476,11 +1430,46 @@ WhenPredicate: TypeAlias = Callable[[tuple[str, ...]], bool]
 
 Whether a leaf runs for the changed paths; never called on a full run.
 
+#### `AgentFormat`
+
+Provide a machine readable output when agents are using camas.
+
+A leaf's agent-only structured-output variant.
+
+| `AgentFormat` | Type | Default | |
+|---|---|---|---|
+| `args` | `str` | required | Appended to the command on gate runs; a literal `{report}` names the file the gate reads. |
+| `kind` | `OutputKind` | required | The format of the diagnostics `args` produces. |
+| `limit` | `int` | `8_000` | Characters of a structured payload or report file the gate inlines. |
+
+<hr>
+<details><summary><code>AgentFormat</code> examples</summary>
+
+```pycon
+>>> AgentFormat("--output-format sarif", "sarif")
+AgentFormat(args='--output-format sarif', kind='sarif', limit=8000)
+>>> AgentFormat("--junitxml {report}", "junit").args
+'--junitxml {report}'
+```
+
+</details>
+<hr>
+
+##### `OutputKind`
+
+The type of the machine readable output.
+
+```python
+OutputKind: TypeAlias = Literal["sarif", "rdjson", "lsp", "junit", "tap", "raw"]
+```
+
+The format a leaf's diagnostics are in.
+
 ### Configuration
 
 #### `Config`
 
-- ✍️ `Config`: what it's for and how it's used
+Configure default nodes per environment and agent options.
 
 Project configuration for a `tasks.py`.
 
@@ -1494,9 +1483,9 @@ Project configuration for a `tasks.py`.
 | `agent` | `Agent \| None` | `None` | The nodes the agent gate and MCP tools run. |
 | `leaf_color` | `bool` | `True` | Whether camas forces color on in leaf subprocesses. |
 
-#### `Claude`
+##### `Claude`
 
-- ✍️ `Claude`: what it's for and how it's used
+Configure the Claude Code™ options.
 
 The Claude Code agent integration.
 
@@ -1506,7 +1495,7 @@ The Claude Code agent integration.
 | `check` | `TaskNode \| None` | `None` | The node the gate checks; `None` defers to the project's bare task. |
 | `default` | `TaskNode \| None` | `None` | The task a no-task `camas_run` runs; `None` defers to the check node, then the GitHub task, then the default task. |
 
-#### `Agent`
+##### `Agent`
 
 ```python
 Agent: TypeAlias = Claude
@@ -1518,6 +1507,8 @@ The supported coding-agent integrations.
 
 #### `Clean`
 
+A task node that fails if the task mutates the repository. Useful for checking code and docs generators, for example.
+
 ```python
 def Clean(mutator: Task | str, *, check: Task | str = GIT_PORCELAIN(), before: bool = True, name: str | None = None) -> Sequential
 ```
@@ -1528,6 +1519,7 @@ Raises:
 
 - `ValueError`: on a `mutator` without `mutates=True` or a `check` with `{paths}`.
 
+<hr>
 <details><summary><code>Clean</code> examples</summary>
 
 ```pycon
@@ -1538,6 +1530,7 @@ Raises:
 ```
 
 </details>
+<hr>
 
 #### `GIT_PORCELAIN`
 
@@ -1548,6 +1541,8 @@ def GIT_PORCELAIN() -> Task
 A fresh copy of the default `Clean` drift check.
 
 #### `Project`
+
+Compose multiple camas tasks.py files into a monorepo tree.
 
 ```python
 def Project(path: str) -> TaskNode
@@ -1563,6 +1558,7 @@ def by_suffix(suffixes: tuple[str, ...], default: tuple[str, ...] = (".",)) -> P
 
 A `PathScope` for files ending in one of `suffixes`.
 
+<hr>
 <details><summary><code>by_suffix</code> examples</summary>
 
 ```pycon
@@ -1576,6 +1572,7 @@ A `PathScope` for files ending in one of `suffixes`.
 ```
 
 </details>
+<hr>
 
 #### `by_glob`
 
@@ -1585,6 +1582,7 @@ def by_glob(patterns: tuple[str, ...], default: tuple[str, ...] = (".",)) -> Pat
 
 A `PathScope` for files matching one of the shell-glob `patterns`.
 
+<hr>
 <details><summary><code>by_glob</code> examples</summary>
 
 ```pycon
@@ -1600,6 +1598,7 @@ A `PathScope` for files matching one of the shell-glob `patterns`.
 ```
 
 </details>
+<hr>
 
 #### `run_cli`
 
@@ -1620,6 +1619,7 @@ class Effect(Protocol[T]):
     async def teardown(self, ctxs: tuple[T, ...]) -> None: ...
 ```
 
+<hr>
 <details><summary><code>Effect</code> methods</summary>
 
 - `setup`: Return the context every leaf starts with.
@@ -1627,6 +1627,44 @@ class Effect(Protocol[T]):
 - `teardown`: Receive every leaf's final context, in leaf-index order.
 
 </details>
+<hr>
+
+<details><summary>Worked example</summary>
+
+```python
+from collections.abc import Sequence
+from camas.v0.effect import Effect
+from camas.v0.leaf_state import LeafState
+from camas.v0.task import Parallel, Task, TaskNode
+from camas.v0.task_event import OutputEvent, TaskEvent
+
+class Loud(Effect[None]):
+    async def setup(self, task: TaskNode) -> None: ...
+    async def on_event(
+        self, event: TaskEvent, states: Sequence[LeafState], ctx: None,
+    ) -> None:
+        if isinstance(event, OutputEvent):
+            print(f"!! {event.task.name}: {event.line.decode().strip()}")
+    async def teardown(self, ctxs: tuple[None, ...]) -> None: ...
+
+build = Parallel(
+    Task(("python", "-c", "print('built {STAGE}')")),
+    matrix={"STAGE": ("compile", "link")},
+    name="build",
+)
+```
+
+```console
+$ camas --help
+$ camas --list
+$ camas --effects
+$ camas build --help
+$ camas '--effects=(Loud(),)' build
+$ camas '--effects=(Summary(), Loud())' build
+```
+
+</details>
+<hr>
 
 #### `TaskEvent`
 
@@ -1636,9 +1674,7 @@ TaskEvent: TypeAlias = StartedEvent | OutputEvent | CompletedEvent
 
 An event a run emits.
 
-#### `StartedEvent`
-
-- ✍️ `StartedEvent`: what it's for and how it's used
+##### `StartedEvent`
 
 A leaf started.
 
@@ -1648,6 +1684,7 @@ A leaf started.
 | `leaf_index` | `int` | required | The leaf's index into the `states` that `on_event` receives. |
 | `timestamp` | `datetime` | required | When the event happened. |
 
+<hr>
 <details><summary><code>StartedEvent</code> examples</summary>
 
 ```pycon
@@ -1658,10 +1695,9 @@ StartedEvent(task=Task(cmd='hi', name=None, env={}, cwd=None), leaf_index=0, tim
 ```
 
 </details>
+<hr>
 
-#### `OutputEvent`
-
-- ✍️ `OutputEvent`: what it's for and how it's used
+##### `OutputEvent`
 
 A leaf printed a line.
 
@@ -1672,6 +1708,7 @@ A leaf printed a line.
 | `line` | `bytes` | required |  |
 | `timestamp` | `datetime` | required | When the event happened. |
 
+<hr>
 <details><summary><code>OutputEvent</code> examples</summary>
 
 ```pycon
@@ -1682,10 +1719,9 @@ OutputEvent(task=Task(cmd='hi', name=None, env={}, cwd=None), leaf_index=0, line
 ```
 
 </details>
+<hr>
 
-#### `CompletedEvent`
-
-- ✍️ `CompletedEvent`: what it's for and how it's used
+##### `CompletedEvent`
 
 A leaf completed.
 
@@ -1696,6 +1732,7 @@ A leaf completed.
 | `completion` | `Completion` | required |  |
 | `timestamp` | `datetime` | required | When the event happened. |
 
+<hr>
 <details><summary><code>CompletedEvent</code> examples</summary>
 
 ```pycon
@@ -1709,6 +1746,7 @@ CompletedEvent(task=Task(cmd='hi', name=None, env={}, cwd=None), leaf_index=0, c
 ```
 
 </details>
+<hr>
 
 #### `LeafState`
 
@@ -1718,9 +1756,7 @@ LeafState: TypeAlias = Waiting | Running | Interrupting | Completed
 
 Where a leaf is in its run.
 
-#### `Waiting`
-
-- ✍️ `Waiting`: what it's for and how it's used
+##### `Waiting`
 
 A leaf not yet started.
 
@@ -1728,6 +1764,7 @@ A leaf not yet started.
 |---|---|---|---|
 | `task` | `Task` | required |  |
 
+<hr>
 <details><summary><code>Waiting</code> examples</summary>
 
 ```pycon
@@ -1737,10 +1774,9 @@ Waiting(task=Task(cmd='echo hi', name=None, env={}, cwd=None))
 ```
 
 </details>
+<hr>
 
-#### `Running`
-
-- ✍️ `Running`: what it's for and how it's used
+##### `Running`
 
 A running leaf.
 
@@ -1750,6 +1786,7 @@ A running leaf.
 | `start_time` | `datetime` | required | When the leaf started. |
 | `last_line` | `bytes` | required | The leaf's latest output line; empty before its first. |
 
+<hr>
 <details><summary><code>Running</code> examples</summary>
 
 ```pycon
@@ -1760,10 +1797,9 @@ Running(task=Task(cmd='echo hi', name=None, env={}, cwd=None), start_time=dateti
 ```
 
 </details>
+<hr>
 
-#### `Interrupting`
-
-- ✍️ `Interrupting`: what it's for and how it's used
+##### `Interrupting`
 
 A signalled leaf that has not exited yet.
 
@@ -1774,6 +1810,7 @@ A signalled leaf that has not exited yet.
 | `last_line` | `bytes` | required | The leaf's latest output line; empty before its first. |
 | `presses` | `int` | required | Ctrl-C presses this leaf has absorbed. |
 
+<hr>
 <details><summary><code>Interrupting</code> examples</summary>
 
 ```pycon
@@ -1784,10 +1821,9 @@ Interrupting(task=Task(cmd='echo hi', name=None, env={}, cwd=None), start_time=d
 ```
 
 </details>
+<hr>
 
-#### `Completed`
-
-- ✍️ `Completed`: what it's for and how it's used
+##### `Completed`
 
 A leaf that is done.
 
@@ -1796,6 +1832,7 @@ A leaf that is done.
 | `task` | `Task` | required |  |
 | `completion` | `Completion` | required |  |
 
+<hr>
 <details><summary><code>Completed</code> examples</summary>
 
 ```pycon
@@ -1808,6 +1845,7 @@ Completed(task=Task(cmd='echo hi', name=None, env={}, cwd=None), completion=Skip
 ```
 
 </details>
+<hr>
 
 #### `Completion`
 
@@ -1817,9 +1855,7 @@ Completion: TypeAlias = Finished | Skipped | Stopped | Errored
 
 How a leaf's run ended.
 
-#### `Finished`
-
-- ✍️ `Finished`: what it's for and how it's used
+##### `Finished`
 
 A leaf that ran to exit.
 
@@ -1829,6 +1865,7 @@ A leaf that ran to exit.
 | `elapsed` | `float` | required | Seconds the leaf ran. |
 | `output` | `Sequence[bytes]` | required | The lines the leaf printed, in order. |
 
+<hr>
 <details><summary><code>Finished</code> examples</summary>
 
 ```pycon
@@ -1837,10 +1874,9 @@ Finished(returncode=0, elapsed=1.234, output=(b'all clean',))
 ```
 
 </details>
+<hr>
 
-#### `Skipped`
-
-- ✍️ `Skipped`: what it's for and how it's used
+##### `Skipped`
 
 A leaf skipped because of an earlier leaf's outcome.
 
@@ -1849,6 +1885,7 @@ A leaf skipped because of an earlier leaf's outcome.
 | `returncode` | `int` | required | The blocking leaf's return code. |
 | `blocked_by` | `str \| None` | `None` | The blocking leaf's label, when known. |
 
+<hr>
 <details><summary><code>Skipped</code> examples</summary>
 
 ```pycon
@@ -1859,10 +1896,9 @@ Skipped(returncode=1, blocked_by=None)
 ```
 
 </details>
+<hr>
 
-#### `Stopped`
-
-- ✍️ `Stopped`: what it's for and how it's used
+##### `Stopped`
 
 A leaf of a run or pipe the runner stopped.
 
@@ -1872,6 +1908,7 @@ A leaf of a run or pipe the runner stopped.
 | `elapsed` | `float` | required | Seconds the leaf ran. |
 | `output` | `Sequence[bytes]` | required | The lines the leaf printed, in order. |
 
+<hr>
 <details><summary><code>Stopped</code> examples</summary>
 
 ```pycon
@@ -1880,10 +1917,9 @@ Stopped(returncode=130, elapsed=0.5, output=(b'caught SIGINT',))
 ```
 
 </details>
+<hr>
 
-#### `Errored`
-
-- ✍️ `Errored`: what it's for and how it's used
+##### `Errored`
 
 A leaf whose command could not start.
 
@@ -1892,6 +1928,7 @@ A leaf whose command could not start.
 | `returncode` | `int` | required |  |
 | `message` | `str` | required | Why the command could not start. |
 
+<hr>
 <details><summary><code>Errored</code> examples</summary>
 
 ```pycon
@@ -1900,12 +1937,13 @@ Errored(returncode=127, message='no such file or directory: does-not-exist')
 ```
 
 </details>
+<hr>
 
 ### Built-in effect constructors
 
 #### `Termtree`
 
-- ✍️ `Termtree`: what it's for and how it's used
+The default builtin terminal effect, intended for programmers at their terminal. Displays a live "TUI-style" view of the camas task tree.
 
 A live task tree in the terminal.
 
@@ -1917,7 +1955,7 @@ A live task tree in the terminal.
 
 #### `Status`
 
-- ✍️ `Status`: what it's for and how it's used
+A builtin effect intended for places where animations are not desired, like agents at the CLI (though they should use the MCP) or continuous integration.
 
 Line-oriented status output.
 
@@ -1934,7 +1972,7 @@ Its line formats are `str.format` templates; an empty one prints no line.
 | `errored_fmt` | `str` | `f"{GREY}[{{timestamp:%Y-%m-%d %H:%M:%S}}.{{ms:03d}}]{RESET} " f"{RED}⚠ [{{name}}] errored{RESET} {{msg}}"` | The line for a leaf whose command can't start, adding `rc` and `msg`. |
 | `output_fmt` | `str` | `f"{GREY}[{{timestamp:%Y-%m-%d %H:%M:%S}}.{{ms:03d}}] · [{{name}}]{RESET} {{line}}"` | Each output line in `stream` mode, adding `line`. |
 
-#### `OutputMode`
+##### `OutputMode`
 
 ```python
 OutputMode: TypeAlias = Literal["quiet", "all", "errors", "stream", "github"]
@@ -1946,7 +1984,7 @@ leaf's, and `github` every leaf's in a collapsed workflow group, each once the l
 
 #### `Summary`
 
-- ✍️ `Summary`: what it's for and how it's used
+Like termtree, but no output until complete.
 
 The final task tree, rendered once after the run.
 
@@ -1955,7 +1993,7 @@ The final task tree, rendered once after the run.
 | `term_width` | `TermWidth` | `Auto()` | `Auto()` measures the terminal; `Fixed(columns)` sets the width. |
 | `show_passing` | `bool` | `False` | Print passing leaves' output after the tree. |
 
-#### `TermWidth`
+##### `TermWidth`
 
 ```python
 TermWidth: TypeAlias = Auto | Fixed
@@ -1963,9 +2001,7 @@ TermWidth: TypeAlias = Auto | Fixed
 
 The terminal width `Summary` renders to.
 
-#### `Fixed`
-
-- ✍️ `Fixed`: what it's for and how it's used
+###### `Fixed`
 
 A fixed terminal width.
 
@@ -1973,6 +2009,7 @@ A fixed terminal width.
 |---|---|---|---|
 | `columns` | `int` | required |  |
 
+<hr>
 <details><summary><code>Fixed</code> examples</summary>
 
 ```pycon
@@ -1981,10 +2018,18 @@ Fixed(columns=200)
 ```
 
 </details>
+<hr>
 
 #### `Ctrf`
 
-- ✍️ `Ctrf`: what it's for and how it's used
+Write the run as a [CTRF](https://ctrf.io) JSON report, for a CI artifact or an AI code review's input. Each leaf becomes a test with its status, duration, output, command, and exit code. Requires the `ctrf` extra.
+
+```sh
+uvx 'camas[ctrf]' check --effects='(
+  Status(output_mode="errors"),
+  Ctrf(path="ctrf-report.json"),
+)'
+```
 
 A CTRF JSON test report.
 
@@ -1995,7 +2040,43 @@ A CTRF JSON test report.
 
 #### `GitHubChecks`
 
-- ✍️ `GitHubChecks`: what it's for and how it's used
+Report each leaf as its own check run in a pull request's Checks panel, so reviewers see `lint`, `mypy`, and `pytest` pass or fail individually instead of reading one log. Requires the `github_checks` extra.
+
+<hr>
+<details><summary>Using <code>GitHubChecks</code> in GitHub Actions</summary>
+
+Add it alongside `Status`:
+
+```yaml
+- run: |
+    uvx 'camas[github_checks]' check \
+      --effects="(
+        Status(output_mode='github'),
+        GitHubChecks(sha='$SHA'),
+      )"
+  env:
+    GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+    SHA: >-
+      ${{ github.event.pull_request.head.sha
+      || github.sha }}
+```
+
+- The job needs `permissions: checks: write`.
+- The `pull_request.head.sha` override attaches the checks to the PR's head commit rather than the synthetic merge commit.
+- The [`github-checks-demo` job](https://github.com/JPHutchins/camas/blob/main/.github/workflows/ci.yaml) is a working example.
+
+**When to use it:**
+
+- Your terminal and the Checks panel show the same per-leaf shape (`lint [PY=3.10]`, `mypy [PY=3.14]`, …), from a matrix defined once in `tasks.py`.
+- One runner instead of N: camas's parallel matrix on one runner gives the per-leaf granularity that a GitHub Actions matrix gets across N runners, at 1/N the minutes. That's worth it on paid-runner budgets.
+
+**When not to bother:**
+
+- Fork PRs get a read-only `GITHUB_TOKEN`, so the Checks API refuses them with a 403 and the per-leaf entries silently don't appear. That's usually a non-issue for Enterprise teams, whose contributors push to the org repo, but it's the deal-breaker for OSS. The `github-checks-demo` job is `continue-on-error` for that reason.
+- OSS gets free runners, so [`--github-matrix`](#github-actions-matrix---github-matrix) across runners gives a faster wall-clock time, at the cost of one check per job instead of one per leaf.
+
+</details>
+<hr>
 
 Per-leaf check runs on the GitHub Checks API.
 
@@ -2010,7 +2091,7 @@ Per-leaf check runs on the GitHub Checks API.
 
 #### `Timings`
 
-- ✍️ `Timings`: what it's for and how it's used
+Record each leaf's duration in `.camas/`, so that [`--under`](#time-budget) can estimate which leaves fit the budget. camas adds it to the default effects when `.camas/` exists, except under GitHub Actions; an `--effects` or `Config` that sets its own effects must include it.
 
 Each leaf's observed duration, recorded for later runs.
 
@@ -2064,6 +2145,7 @@ from camas.v0 import (
 
 ### CLI
 
+<hr>
 <details><summary><code>camas --help</code></summary>
 
 ```console
@@ -2153,6 +2235,7 @@ Reference:
 ```
 
 </details>
+<hr>
 
 <details><summary><code>camas mcp --help</code></summary>
 
@@ -2186,10 +2269,19 @@ Options:
 ```
 
 </details>
+<hr>
 
 ### Environment variables
 
-- ✚ `CLAUDECODE` and `CAMAS_AGENT` (agent detection), `CAMAS_NO_MCP_HINT` (the agent banner), `CAMAS_JOBS` (`--jobs`), `GITHUB_ACTIONS` (CI detection), `NO_COLOR`; the leaf environment's `FORCE_COLOR` and `CLICOLOR_FORCE`.
+| Variable | Effect |
+|---|---|
+| `CLAUDECODE` | `1` marks the caller as an agent: camas prints line-oriented [`Status`](#status) output instead of the live [`Termtree`](#termtree). |
+| `CAMAS_AGENT` | Any non-empty value marks the caller as an agent, the same as `CLAUDECODE=1`. |
+| `CAMAS_NO_MCP_HINT` | Any non-empty value silences the banner that points an agent on the CLI to [the MCP server](#the-mcp-server). |
+| `CAMAS_JOBS` | A positive integer, the default for `--jobs`. |
+| `GITHUB_ACTIONS` | `true` selects `Status(output_mode="github")` and [`Config.github_task`](#github-actions). |
+| `NO_COLOR` | Any non-empty value uncolors `--help`, `--list`, and `--dry-run`, and stops camas from forcing color in leaves. |
+| `FORCE_COLOR`, `CLICOLOR_FORCE` | camas sets both to `1` in every leaf's environment; see [Color in leaf output](#color-in-leaf-output-leaf_color). |
 
 ### MCP tools
 
@@ -2319,8 +2411,9 @@ siblings) is a tool error, not a run failure. Read-only; runs nothing.
 
 ## Walkthrough
 
-- The animated tree at the top is generated from this `tasks.py`: Rust, TypeScript, and Python in one tree.
+The demo at the top records `camas all` in the tauri-app test fixture, whose `tasks.py` checks Rust, TypeScript, and Python in one tree:
 
+<hr>
 <details>
 <summary><code>tests/fixtures/tauri-app/tasks.py</code></summary>
 
@@ -2371,13 +2464,13 @@ _ = Config(default_task=all)
 ```
 
 </details>
+<hr>
 
-```
-$ cd tests/fixtures/tauri-app
-```
+Each command below runs from the fixture's directory, `tests/fixtures/tauri-app`.
 
-**List the tasks** —
+**List the tasks.** `--list` prints each task's command, marks the default, and summarizes any matrix:
 
+<hr>
 <details>
 <summary><code>camas --list</code></summary>
 
@@ -2393,9 +2486,11 @@ Available tasks from .../tauri-app/tasks.py:
 ```
 
 </details>
+<hr>
 
-**Preview what `all` would run** —
+**Preview a task.** `--dry-run` prints the tree a task would run, without running it. `∥` ends a `Parallel` header and `→` ends a `Sequential`. Children hang off `┃` (parallel siblings, run concurrently) or `├─` / `└─` (sequential steps, which stop at the first failure).
 
+<hr>
 <details>
 <summary><code>camas --dry-run all</code></summary>
 
@@ -2422,11 +2517,11 @@ all ∥
 ```
 
 </details>
+<hr>
 
-- Tree-symbol key: `∥` ends a `Parallel` header and `→` ends a `Sequential`. Children hang off `┃` (parallel siblings, run concurrently) or `├─` / `└─` (sequential steps, which stop at the first failure).
+**Discover a task's matrix.** A task's `--help` shows its help text, its tree, and an override flag for each matrix axis:
 
-**Discover a task's matrix axes and override flags** —
-
+<hr>
 <details>
 <summary><code>camas build --help</code></summary>
 
@@ -2446,9 +2541,11 @@ Matrix axes (override with --AXIS VAL[,VAL...]):
 ```
 
 </details>
+<hr>
 
-**Pin the matrix from the CLI** —
+**Pin a matrix axis.** Passing an axis flag runs only the matching cells:
 
+<hr>
 <details>
 <summary><code>camas build --dry-run --FLAG '-- --debug'</code></summary>
 
@@ -2459,3 +2556,6 @@ build ∥
 ```
 
 </details>
+<hr>
+
+**Run it.** A bare `camas` runs `all`, the fixture's `default_task`, which is the run the demo records.
