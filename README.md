@@ -1256,7 +1256,7 @@ A leaf that runs one command.
 | `cwd` | `str \| Path \| None` → `Path \| None` | `None` | The directory the command runs in. |
 | `help` | `str \| None` | `None` | A description of the task. |
 | `mutates` | `bool` | `False` | The leaf writes the workspace. |
-| `paths` | `str \| PathScope \| None` | `None` | The scope a `{paths}` command narrows to on a scoped run. |
+| `paths` | `str \| PurePath \| PathScope \| None` → `str \| PathScope \| None` | `None` | The scope a `{paths}` command narrows to on a scoped run. |
 | `when` | `str \| Path \| tuple[str \| Path, ...] \| WhenPredicate \| None` → `str \| tuple[str, ...] \| WhenPredicate \| None` | `None` | Which changes keep the leaf in a scoped run. |
 | `agent_format` | `AgentFormat \| tuple[str, OutputKind] \| None` → `AgentFormat \| None` | `None` | The structured-output variant of the command that gate runs use. |
 
@@ -1278,6 +1278,8 @@ True
 Task(cmd='ruff format .', name=None, env={}, cwd=None, mutates=True)
 >>> Task("ruff format {paths}", mutates=True, paths=".")
 Task(cmd='ruff format {paths}', name=None, env={}, cwd=None, mutates=True, paths='.')
+>>> Task("ruff format {paths}", paths=PurePath("src", "sub")).paths
+'src/sub'
 >>> Task("cargo build", when=("src", "include"))
 Task(cmd='cargo build', name=None, env={}, cwd=None, when=('src', 'include'))
 >>> Task("cargo build", when=Path("src")).when
@@ -1312,7 +1314,7 @@ A group of tasks that run one after another, short-circuiting on failure.
 | `env` | `dict[str, str] \| None` → `dict[str, str]` | `None` | Variables the group's leaves inherit. |
 | `cwd` | `str \| Path \| None` → `Path \| None` | `None` | A default working directory for the group's leaves. |
 | `help` | `str \| None` | `None` | A description of the task. |
-| `paths` | `str \| PathScope \| None` | `None` | A default `{paths}` scope for the group's leaves. |
+| `paths` | `str \| PurePath \| PathScope \| None` → `str \| PathScope \| None` | `None` | A default `{paths}` scope for the group's leaves. |
 | `when` | `str \| Path \| tuple[str \| Path, ...] \| WhenPredicate \| None` → `str \| tuple[str, ...] \| WhenPredicate \| None` | `None` | A default `when` for the group's leaves. |
 
 <hr>
@@ -1341,7 +1343,7 @@ A group of tasks that run concurrently.
 | `env` | `dict[str, str] \| None` → `dict[str, str]` | `None` | Variables the group's leaves inherit. |
 | `cwd` | `str \| Path \| None` → `Path \| None` | `None` | A default working directory for the group's leaves. |
 | `help` | `str \| None` | `None` | A description of the task. |
-| `paths` | `str \| PathScope \| None` | `None` | A default `{paths}` scope for the group's leaves. |
+| `paths` | `str \| PurePath \| PathScope \| None` → `str \| PathScope \| None` | `None` | A default `{paths}` scope for the group's leaves. |
 | `when` | `str \| Path \| tuple[str \| Path, ...] \| WhenPredicate \| None` → `str \| tuple[str, ...] \| WhenPredicate \| None` | `None` | A default `when` for the group's leaves. |
 
 <hr>
@@ -1364,14 +1366,14 @@ Leaf stages piped stdout to stdin, each its own argv, with no shell.
 | `Pipe` | Type | Default | |
 |---|---|---|---|
 | `*tasks` | `TaskNode \| str` → `tuple[TaskNode, ...]` |  | The child nodes; a `str` becomes a `Task`. |
-| `agent_only` | `bool` | `False` | Pipe on agent runs only; a human run keeps the first stage alone. |
+| `agent_only` | `bool` | `False` | Pipe in the gate's checks only; every other run keeps the first stage alone. |
 | `name` | `str \| None` | `None` | Renames a module-level binding, or names a nested node. |
 | `matrix` | `dict[str, tuple[str, ...]] \| None` | `None` | Axis values the group expands over, as a cross product. |
 | `variants` | `tuple[dict[str, str], ...] \| None` | `None` | Coupled bundles of axis values, not crossed with each other. |
 | `env` | `dict[str, str] \| None` → `dict[str, str]` | `None` | Variables the group's leaves inherit. |
 | `cwd` | `str \| Path \| None` → `Path \| None` | `None` | A default working directory for the group's leaves. |
 | `help` | `str \| None` | `None` | A description of the task. |
-| `paths` | `str \| PathScope \| None` | `None` | A default `{paths}` scope for the group's leaves. |
+| `paths` | `str \| PurePath \| PathScope \| None` → `str \| PathScope \| None` | `None` | A default `{paths}` scope for the group's leaves. |
 | `when` | `str \| Path \| tuple[str \| Path, ...] \| WhenPredicate \| None` → `str \| tuple[str, ...] \| WhenPredicate \| None` | `None` | A default `when` for the group's leaves. |
 
 <hr>
@@ -1434,11 +1436,11 @@ Whether a leaf runs for the changed paths; never called on a full run.
 
 Provide a machine readable output when agents are using camas.
 
-A leaf's agent-only structured-output variant.
+A leaf's gate-only structured-output variant.
 
 | `AgentFormat` | Type | Default | |
 |---|---|---|---|
-| `args` | `str` | required | Appended to the command on gate runs; a literal `{report}` names the file the gate reads. |
+| `args` | `str` | required | Appended to the command in the gate's checks; a literal `{report}` names the file the gate reads. |
 | `kind` | `OutputKind` | required | The format of the diagnostics `args` produces. |
 | `limit` | `int` | `8_000` | Characters of a structured payload or report file the gate inlines. |
 
@@ -2358,7 +2360,7 @@ THIS project's checks to them, run them, and return a binary verdict, so a resid
 never one the fix settles. Re-read a file before editing it after a gate: the fix
 may have rewritten it. residual_class is
 'green' (decision 'continue') when the checks pass, or 'needs_reasoning' (decision
-'block') when a check still fails — then diagnostics carries the failing leaves. Pass
+'block') when a check still fails — then diagnostics carries the failing leaves and pipes. Pass
 paths=[…] (the changed files) to scope; omit to gate the whole check node, which also
 runs the fix over the whole tree. under=<seconds>
 time-boxes the checks: leaves measured to exceed it are skipped (except the over-budget

@@ -127,7 +127,7 @@ generators = Clean(
 # still a failure, and every stage still runs to completion (a dying stage feeds EOF downstream).
 # agent_only=True runs the full pipeline only in the gate's checks (camas_gate, camas mcp gate)
 # and collapses to the first stage alone on every other run, human or agent (the CLI, camas_run,
-# the autofix) — the gate's checks get the piped structured output, every other run the plain
+# the fix) — the gate's checks get the piped structured output, every other run the plain
 # human-readable output, the same split as agent_format's args. Stages also compose with `>`:
 # clippy > "sarif" is a Pipe — parenthesize a chain of more than two ((a > b) > c), since Python
 # chains `>` comparisons. The placeholders below are inert (nothing writes); a real pipeline
