@@ -28,6 +28,7 @@ def test_a_function_renders_its_signature_prose_raises_and_examples(
 		"- `ValueError`: on an empty `path`.",
 		"- a bare entry",
 		"",
+		"<hr>",
 		"<details><summary><code>documented</code> examples</summary>",
 		"",
 		"```pycon",
@@ -43,6 +44,7 @@ def test_a_function_renders_its_signature_prose_raises_and_examples(
 		"```",
 		"",
 		"</details>",
+		"<hr>",
 	)
 
 
@@ -78,11 +80,13 @@ def test_a_protocol_renders_its_public_methods_and_their_docs(
 		"    async def stop(self, code: int) -> None: ...",
 		"```",
 		"",
+		"<hr>",
 		"<details><summary><code>Plugin</code> methods</summary>",
 		"",
 		"- `start`: Begin.",
 		"",
 		"</details>",
+		"<hr>",
 	)
 
 

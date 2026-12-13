@@ -24,6 +24,7 @@ def test_a_named_tuple_renders_its_docstring_around_its_field_table(
 		'| `directory` | `str` | `".x"` |  |',
 		"| `limit` | `int` | `8_000` |  |",
 		"",
+		"<hr>",
 		"<details><summary><code>Options</code> fields</summary>",
 		"",
 		"- `path`: Where the output goes.",
@@ -31,6 +32,7 @@ def test_a_named_tuple_renders_its_docstring_around_its_field_table(
 		"  A second paragraph.",
 		"",
 		"</details>",
+		"<hr>",
 		"",
 		"<details><summary><code>Options</code> examples</summary>",
 		"",
@@ -40,6 +42,7 @@ def test_a_named_tuple_renders_its_docstring_around_its_field_table(
 		"```",
 		"",
 		"</details>",
+		"<hr>",
 	)
 
 

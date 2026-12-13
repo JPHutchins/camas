@@ -16,6 +16,7 @@ from .exports import exports_section
 from .fields import fields_section
 from .file import file_section
 from .mcp_tools import mcp_tools_section
+from .rules import ruled
 from .source import Unresolved
 
 DIRECTIVE: Final = re.compile(r"<!-- GENERATED: (?P<directive>\S.*\S) -->")
@@ -49,7 +50,7 @@ def render(template: str) -> str | tuple[TemplateError, ...]:
 		TemplateError(number, f"no heading for the link `#{anchor}`")
 		for number, anchor in broken_links(lines, rendered)
 	)
-	return broken or "\n".join(rendered)
+	return broken or "\n".join(ruled(rendered))
 
 
 def expand(number: int, line: str) -> tuple[str, ...] | TemplateError:
