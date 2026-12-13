@@ -96,7 +96,7 @@ ci = Sequential(
 )
 ```
 
-> The animated tree above comes from a live test fixture; link to the [walkthrough](#walkthrough).
+> The animated tree above comes from a live test fixture; see the [walkthrough](#walkthrough).
 
 ## Getting started
 
@@ -232,7 +232,7 @@ if __name__ == "__main__":
 </details>
 <hr>
 
-The starter definition demonstrates [`Task`s](#task), composition of tasks into [`Sequential`s](#sequential) and [`Parallel`s](#parallel), [task-node-matrices](#matrices-and-variants), and camas [`Config`](#config). To guarantee that it works out of the box, it uses a [PEP 723 standalone block](#standalone-taskspy-pep-723) and tasks executing `python -c`, but the tasks themselves can be any command and arguments that the shell can execute.
+The starter definition demonstrates [`Task`s](#task), composition of tasks into [`Sequential`s](#sequential) and [`Parallel`s](#parallel), [task-node-matrices](#matrices-and-variants), and camas [`Config`](#config). To guarantee that it works out of the box, it uses a [PEP 723 standalone block](#standalone-taskspy-pep-723) and tasks executing `python -c`, but the tasks themselves can be any command and its arguments.
 
 The `--init` option also creates a gitignored `.camas/` directory. It is optional, but it enables advanced capabilities like [logging](#config), [task tree timing](#time-budget), and [expanded agent capabilities](#ai-coding-agents).
 
@@ -240,7 +240,7 @@ The `--init` option also creates a gitignored `.camas/` directory. It is optiona
 
 ### Running tasks
 
-Typical usage is to run `camas`, which will run the default task for the environment. For example, as a programmer at your desk, running `camas` will run the `Config.default_task`, whereas an agent or continuous integration environment may have [their own defaults](#the-default-task).
+Typical usage is to run `camas`, which will run the default task for the environment. For example, as a programmer at your desk, running `camas` will run the `Config.default_task`, whereas continuous integration and coding agents may have [their own defaults](#the-default-task).
 
 > `camas --help` is the best place to find information about builtin options and your custom tasks.
 
@@ -266,7 +266,7 @@ $ camas --help
 
 ### Tasks and groups
 
-A task is *any* shell command and its arguments. For example, `Task("ruff check .")`, `Task("cargo test", cwd=Path("rust"))`, `Task("npm test")` are shell commands now defined as a task node in camas. Unless overridden by [`name=`](#task), the task is named and referenced by its **variable name**.
+A task is *any* command and its arguments. For example, `Task("ruff check .")`, `Task("cargo test", cwd=Path("rust"))`, `Task("npm test")` are commands now defined as task nodes in camas. Unless overridden by [`name=`](#task), the task is named and referenced by its **variable name**.
 
 ```python
 from camas import Task
@@ -274,11 +274,11 @@ from camas import Task
 # Create the "lint" task, to be run with `camas lint`
 lint = Task("ruff check .")
 ```
-> Bare strings like `"ruff check ."` are [split by shell rules](https://docs.python.org/3/library/shlex.html#shlex.split) and, if this causes problems for complex commands, can be replaced by explicit shell splitting: [`("ruff", "check", ".")`](#task).
+> Bare strings like `"ruff check ."` are [split by shell rules](https://docs.python.org/3/library/shlex.html#shlex.split) and, if this causes problems for complex commands, can be replaced by explicit shell splitting: [`("ruff", "check", ".")`](#task). No shell runs the command, so `&&` and `|` are plain arguments; compose with [`Sequential`](#sequential) and [`Pipe`](#pipe) instead.
 
 Tasks may be composed into [`Sequential`s](#sequential) and [`Parallel`s](#parallel). A `Sequential` runs a series of tasks one after the other, stopping at the first failure, while a `Parallel` runs them at the same time without influencing one another. Within these groups, tasks can be defined by bare strings for convenience, though note that these "anonymous" tasks cannot be referred to by name since they were not given a variable binding at file scope.
 
-Internally, camas refers to the executed shell command -- the tip of the task tree, the leaf node -- as a _leaf_. [Task options](#task), like `cwd` (current working directory) and `env` (environment variable map), are scoped to the leaf task node on which they are defined, and inherited by child nodes until overridden by greater specificity.
+Internally, camas refers to the executed command -- the tip of the task tree, the leaf node -- as a _leaf_. [Task options](#task), like `cwd` (current working directory) and `env` (environment variable map), apply to the node on which they are defined and to its descendants, until a nearer node overrides them.
 
 Importantly, a task that mutates the filesystem _should_ be marked with `mutates=True` so that camas can order it ahead of its read-only siblings when it [budgets a run](#time-budget) (mutating nodes should usually be run in series, not parallel).
 
@@ -332,7 +332,7 @@ $ camas '--effects=(Summary(),)' pipeline
 
 ### Pipes
 
-A `Pipe` wraps a task leaf so that its stdout is routed to the next task's stdin. See [`Pipe`](#pipe) and `Pipe(agent_only=True)` at [Structured diagnostics](#structured-diagnostics).
+A `Pipe` chains tasks so that each one's stdout is routed to the next one's stdin. See [`Pipe`](#pipe) and `Pipe(agent_only=True)` at [Structured diagnostics](#structured-diagnostics).
 
 <hr>
 <details><summary>Worked examples</summary>
@@ -360,8 +360,10 @@ $ camas '--effects=(Summary(show_passing=True),)' whisper
 | --       | --   | --      |
 | `a \| b`     | `Task \| Parallel \| Sequential` | `Parallel(a, b)` |
 | `a + b`      | `Task \| Parallel \| Sequential` | `Sequential(a, b)` |
-| `a - b`      | `Parallel \| Sequential` | `a` with `b` removed |
+| `a - b`      | `Parallel \| Sequential` | `a` with its direct child `b` removed |
 | `a > b`      | `Task` | `Pipe(a, b)` |
+
+> Note: `a > b > c` is a Python comparison chain, not a pipe; write `(a > b) > c`.
 
 #### Special Rules
 
@@ -372,7 +374,7 @@ assert (a | b) | c == Parallel(a, b, c)
 assert (a | b) | c != Parallel(Parallel(a, b), c)
 ```
 
-Likewise, the `+` operator on a `Sequential` returns a new sequence with the right side of the operator _added_ to the end:
+Likewise, the `+` operator on a plain `Sequential` returns a new sequence with the right side of the operator _added_ to the end:
 
 ```python fixture:a fixture:b fixture:c
 assert (a + b) + c == Sequential(a, b, c)
@@ -477,6 +479,8 @@ The `firmware` node will be run 4 times in parallel (2x2), with the `CMAKE_TOOLC
 <hr>
 <details><summary>Firmware node matrix expanded</summary>
 
+Each cell runs its two commands in sequence, written here as shell for illustration:
+
 ```
 CMAKE_TOOLCHAIN_FILE=cmake/gcc.cmake \
   cmake -S=. -B=build/gcc-Debug -DCMAKE_BUILD_TYPE=Debug \
@@ -504,6 +508,8 @@ required = Sequential(
   matrix={"VERSION": ()},
 )
 ```
+
+An empty axis has no `--VERSION` flag; supply it with `--matrix VERSION=1.2.3`.
 
 > While camas is not intended as a tool for writing CLIs, this string interpolation is a powerful tool for composing common routines that require runtime arguments.
 
@@ -609,7 +615,7 @@ Your tasks file, `tasks.py`, is a statically typed Python file checkable by mypy
 
 `camas` can do a basic self-check of your tasks file with `camas --check`, ensuring your task trees are loadable and checking for a few common mistakes and misconfigurations.
 
-If your runtime has [`ty`](https://docs.astral.sh/ty/) available, or if you've added the `camas[check]` extra, `--check` is enhanced by a `ty` type check that can identify additional static typing problems in your tasks file.
+If your runtime has [`ty`](https://docs.astral.sh/ty/) (or mypy) available, or if you've added the `camas[check]` extra, `--check` is enhanced by a type check that can identify additional static typing problems in your tasks file.
 
 ### Typed CLI expressions
 
@@ -633,9 +639,9 @@ The task argument is an expression as well: `camas '(lint, test)'` runs the name
 
 ### Path scoping
 
-Task nodes that provide `{paths}` interpolation along with their default `paths=` argument can override the value of `{paths}` at runtime using the `--paths` argument. While a programmer can utilize this, it is a sophisticated feature more intended for agents, particularly the "fixer" Claude Code agents included with the camas MCP. Agents use this option to speed up their static analysis iteration loops by only checking the file trees that they are working on rather than the entire tree.
+Task nodes that provide `{paths}` interpolation, scoped by their `paths=` argument (default `.`), can override the value of `{paths}` at runtime using the `--paths` argument. While a programmer can utilize this, it is a sophisticated feature more intended for agents, particularly the "fixer" Claude Code agents included with the camas MCP. Agents use this option to speed up their static analysis iteration loops by only checking the file trees that they are working on rather than the entire tree.
 
-For shell commands that cannot take file arguments, a broader `when=` alternative may be utilized. When `--paths` is provided, these nodes will only run when the files with the `when` argument have been changed.
+For shell commands that cannot take file arguments, a broader `when=` alternative may be utilized. When `--paths` is provided, these nodes will only run when the files with the `when` argument have been changed. A `{paths}` leaf that none of the changed paths fall under is skipped, and a leaf with no scope at all, like `nix flake check` below, always runs.
 
 ```python
 check = Parallel(
@@ -646,7 +652,7 @@ check = Parallel(
 )
 ```
 
-The argument to `paths` and `when` is not just a list of file tree roots; it can also be a callable in order to scope by predicate. camas provides the builtins `by_suffix` and `by_glob` for common `{paths}` use cases:
+The argument to `paths` and `when` is not limited to file tree roots; it can also be a callable in order to scope by predicate. camas provides the builtins `by_suffix` and `by_glob` for common `{paths}` use cases:
 
 ```python
 tidy = Task(
@@ -666,7 +672,7 @@ tidy = Task(
 - [`PathScope`](#pathscope) and [`WhenPredicate`](#whenpredicate): the callable forms
 - [`by_suffix`](#by_suffix) and [`by_glob`](#by_glob)
 - [Monorepos](#monorepos): a leaf's `cwd` doubles as its `when=`
-- [Checking definitions (`camas --check`)](#checking-definitions-camas---check): warnings for scopes that can never match
+- [Checking definitions (`camas --check`)](#checking-definitions-camas---check): warnings for a `paths=` that can't narrow its command, and for a callable that returns nothing on a full run
 - [Time budget (`--under`)](#time-budget): the other way to shorten a run, and it combines with `--paths`
 - [Fix and gate hooks](#fix-and-gate-hooks): how the fixer agents use `--paths`
 - [MCP tools](#mcp-tools): the `paths` parameter on `camas_gate`, `camas_fix`, and `camas_run`
@@ -678,7 +684,7 @@ tidy = Task(
 
 ### Time budget
 
-The `--under=<DURATION>` option runs only the task leaves that are expected to fit within the given duration. Any node, including the default node, may be provided, and the duration accepts standard units (defaults to seconds).
+The `--under=<DURATION>` option skips the task leaves whose recorded duration exceeds the given duration; a leaf with no recording yet still runs, and is measured for next time. Any node, including the default node, may be provided, and the duration accepts standard units (defaults to seconds).
 
 ```
 # Skip any leaf estimated to
@@ -691,7 +697,7 @@ camas --under=500ms check
 
 This option is intended for developer facing features like git-hooks or an agent's inner static analysis loop.
 
-> Note: duration calculation requires the existence of the `.camas` cache folder, provided by `camas mcp init [options]`
+> Note: recording durations requires the `.camas` cache folder, created by `camas --init` or `camas mcp init`.
 
 <hr>
 <details><summary>Reference</summary>
@@ -700,7 +706,6 @@ This option is intended for developer facing features like git-hooks or an agent
 - [`Timings`](#timings): the effect that records the estimates; a `Config` that sets its own effects must include it
 - [The default task](#the-default-task): what `--under` budgets when no task is named
 - [Path scoping](#path-scoping): the other way to run less, and it combines with `--under`
-- [Pre-push hook](#pre-push-hook): a budgeted run before every push
 - [Fix and gate hooks](#fix-and-gate-hooks): how the agents use it
 - [MCP tools](#mcp-tools): the `under` parameter on `camas_run` and `camas_gate`, and the `budget` report
 - [CLI](#cli): `--under DURATION`
@@ -751,7 +756,7 @@ Your tasks file is the Single Source of Truth (SSOT) for continuous integration 
 - [The default task](#the-default-task): what a bare `camas` runs locally
 - [Choosing output at runtime](#choosing-output-at-runtime): the `--effects` option
 - [`Status`](#status) and [`OutputMode`](#outputmode): every output mode
-- [Pre-push hook](#pre-push-hook): run `github_task` before you push
+- [Pre-push hook](#pre-push-hook): run your checks before you push
 - [`status-modes-demo`](https://github.com/JPHutchins/camas/blob/main/.github/workflows/ci.yaml): one CI run per output mode, for comparison
 
 </details>
@@ -895,9 +900,9 @@ Your agent's defaults can differ from your own by configuring them: `_ = Config(
 
 ### Fix and gate hooks
 
-Think of the fix hook as "format and fix on save" for your agent. This applies your deterministic formatters and lint fixers so that your agent never needs to think about it.
+Think of the fix hook as "format and fix on save" for your agent. At the end of each turn, it applies your deterministic formatters and lint fixers so that your agent never needs to think about it.
 
-camas also initializes an async "nudge". It runs `camas mcp gate --under 5s nudge` which may reveal static analysis reports that could not be resolved automatically. The agent may choose to deploy fixer subagents scoped to `--paths` slices of the file tree, or reason about the reports itself.
+camas also initializes an async "nudge". It runs `camas mcp gate --under 5s --nudge`, which may reveal static analysis reports that could not be resolved automatically. The agent may choose to deploy fixer subagents scoped to `--paths` slices of the file tree, or reason about the reports itself.
 
 In this way, the agent is supercharged by a tight static analysis loop as it works, rather than needing to fix everything at the end, or worse, after CI fails!
 
@@ -929,7 +934,7 @@ camas detects an agent (`CLAUDECODE=1` or `CAMAS_AGENT=1`) and prints line-orien
 
 ### Structured diagnostics
 
-Static analysis tooling that has structured output can be enabled for agents alone. This means that the programmer can continue to work with a normal UX while the agent benefits from token-saving structured report formats.
+Static analysis tooling that has structured output can be enabled for the agent's gate checks alone. This means that the programmer can continue to work with a normal UX while the agent benefits from token-saving structured report formats.
 
 ```python
 lint = Task(
@@ -1004,8 +1009,8 @@ Binding a `Project` imports the child `tasks.py` as a task node and mounts the c
 from camas import Claude, Config, Parallel, Project
 
 libs = Project("libs")
-# camas libs, inherits subprojects like
-# camas.libs.search & camas.libs.database
+# camas libs, with subprojects
+# libs.search and libs.database
 
 api = Project("services/api")
 # name the handle whatever you like
@@ -1077,7 +1082,7 @@ pipx run tasks.py --list
 <details><summary>Reference</summary>
 
 - `camas` reads the file the same way with or without the header, so the rest of this README applies unchanged.
-- Pin camas in `dependencies`. The MCP server needs `"camas[mcp]"`; `camas mcp init` then launches it through the file, as `uv run tasks.py mcp`.
+- Pin camas in `dependencies`. The MCP server needs `"camas[mcp]"`; `camas mcp init` then launches it through the file, as `uv run tasks.py mcp`, when there's no `uv.lock`.
 - `camas --check` warns when the header lists camas but nothing calls `run_cli`, since `uv run tasks.py` would then exit without running anything.
 - [`run_cli`](#run_cli)
 - [The MCP server](#the-mcp-server) and [Claude Code setup](#claude-code-setup): the `mcp` extra and the launcher `camas mcp init` writes
@@ -1236,8 +1241,7 @@ To require a minimum camas feature level, pin the package in your dependency dec
 ## Reference
 
 - [Examples](https://github.com/JPHutchins/camas/tree/main/tests/fixtures): full project layouts under test coverage, and the canonical reference for structuring `tasks.py`, using `[tool.camas.tasks]` in `pyproject.toml`, driving a matrix from `.python-version`, or scoping a 2-axis matrix from the CLI.
-  - ⚠️ The old link text said `examples/`, but it points at `tests/fixtures`.
-- [src/camas/](https://github.com/JPHutchins/camas/tree/main/src/camas): typed Python with thorough docstrings; `camas --help` and `camas <task> --help` link back here.
+- [src/camas/](https://github.com/JPHutchins/camas/tree/main/src/camas): typed Python with thorough docstrings.
 - [tests/](https://github.com/JPHutchins/camas/blob/main/tests) for advanced, granular library usage
 
 ### Task definitions
@@ -1434,7 +1438,7 @@ Whether a leaf runs for the changed paths; never called on a full run.
 
 #### `AgentFormat`
 
-Provide a machine readable output when agents are using camas.
+Provide a machine readable output for the agent's gate checks.
 
 A leaf's gate-only structured-output variant.
 
@@ -2074,7 +2078,7 @@ Add it alongside `Status`:
 
 **When not to bother:**
 
-- Fork PRs get a read-only `GITHUB_TOKEN`, so the Checks API refuses them with a 403 and the per-leaf entries silently don't appear. That's usually a non-issue for Enterprise teams, whose contributors push to the org repo, but it's the deal-breaker for OSS. The `github-checks-demo` job is `continue-on-error` for that reason.
+- Fork PRs get a read-only `GITHUB_TOKEN`, so the Checks API refuses them with a 403, and the per-leaf entries don't appear; camas logs the error and carries on. That's usually a non-issue for Enterprise teams, whose contributors push to the org repo, but it's the deal-breaker for OSS. The `github-checks-demo` job is `continue-on-error` for that reason.
 - OSS gets free runners, so [`--github-matrix`](#github-actions-matrix---github-matrix) across runners gives a faster wall-clock time, at the cost of one check per job instead of one per leaf.
 
 </details>
