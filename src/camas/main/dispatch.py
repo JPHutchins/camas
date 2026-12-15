@@ -410,7 +410,6 @@ def dispatch(state: TasksState, argv: list[str] | None = None) -> None:
 					parser=parser,
 					axes=augmented_axes,
 					base=source.parent if source is not None else None,
-					agent=in_agent,
 				)
 
 			resolved: TaskNode

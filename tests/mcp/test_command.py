@@ -71,6 +71,19 @@ async def test_camas_command_feeds_input_and_args(tmp_path: Path) -> None:
 	assert "-q x" in _text(argv)
 
 
+async def test_camas_command_collapses_an_agent_only_pipe_to_its_producer(tmp_path: Path) -> None:
+	body = Pipe(
+		Task(("python", "-c", "print('produced')")),
+		Task(("python", "-c", "import sys; sys.stdin.read(); print('converted')")),
+		agent_only=True,
+	)
+	session = _session({"report": Command(body)}, tmp_path, config=Config(leaf_color=False))
+	result = await serve.call(session, "camas_command", {"name": "report"})
+	assert result.isError is False
+	assert "produced" in _text(result)
+	assert "converted" not in _text(result)
+
+
 async def test_camas_command_reports_the_paths_it_ran_with(tmp_path: Path) -> None:
 	session = _session({"scope": Command(Task(("python", "-c", "pass", "{paths}")))}, tmp_path)
 	result = await serve.call(session, "camas_command", {"name": "scope"})

@@ -70,7 +70,7 @@ def resolve_command(commands: Mapping[str, Command], req: wire.CommandRequest) -
 	command: Final = commands[req.name]
 	if req.input is not None and not isinstance(command.body, (Task, Pipe)):
 		raise ValueError("input applies to a single-leaf or Pipe command")
-	return command_node(command, tuple(req.args), agent=True)
+	return command_node(command, tuple(req.args))
 
 
 @contextmanager

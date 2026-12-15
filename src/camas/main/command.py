@@ -59,14 +59,13 @@ def run_command_cli(
 	parser: argparse.ArgumentParser,
 	axes: Collection[str],
 	base: Path | None,
-	agent: bool,
 ) -> NoReturn:
 	refused: Final = refused_flag(args, parser, axes)
 	if refused is not None:
 		print(f"error: {refused} does not apply to a Command", file=sys.stderr)
 		sys.exit(2)
 	try:
-		node: Final = command_node(command, passthrough, agent=agent)
+		node: Final = command_node(command, passthrough)
 	except ValueError as e:
 		print(f"error: {e}", file=sys.stderr)
 		sys.exit(2)
@@ -114,17 +113,16 @@ def composed_command(expression: str, commands: Collection[str]) -> str | None:
 	return None
 
 
-def command_node(command: Command, passthrough: tuple[str, ...], *, agent: bool) -> TaskNode:
+def command_node(command: Command, passthrough: tuple[str, ...]) -> TaskNode:
 	"""
 	>>> from camas.v0.command import Command
 	>>> from camas.v0.task import Pipe
-	>>> command_node(Command("pytest"), ("-x",), agent=False)
+	>>> command_node(Command("pytest"), ("-x",))
 	Task(cmd='pytest -x', name=None, env={}, cwd=None)
-	>>> command_node(Command(Pipe("lint", "sarif", agent_only=True)), (), agent=False) == Pipe("lint")
+	>>> command_node(Command(Pipe("lint", "sarif", agent_only=True)), ()) == Pipe("lint")
 	True
 	"""
-	body: Final = scoped_body(command)
-	scoped: Final = with_default_paths(body if agent else strip_agent_only_pipes(body))
+	scoped: Final = with_default_paths(strip_agent_only_pipes(scoped_body(command)))
 	return apply_passthrough(scoped, passthrough) if passthrough else scoped
 
 
