@@ -39,8 +39,9 @@ from ..core.budget import (
 	resolve_budget,
 	summary_lines,
 )
+from ..core.completion import failed
 from ..core.execution import run
-from ..core.gate import GateOutcome, run_gate, settle
+from ..core.gate import GateOutcome, run_gate, settle, strip_agent_only_pipes
 from ..core.hook_event import (
 	NO_EVENT,
 	STALE_TEMP_MAX_AGE_S,
@@ -526,12 +527,12 @@ def tools(
 			name=ToolName.DOCS.value,
 			description=textwrap.dedent("""\
 				How to author or edit THIS project's tasks.py. Returns camas's own installed
-				source path and its authoring tutorial — served live from the package, so it
-				never drifts: the Task / Sequential / Parallel / Pipe / Config API, matrix expansion,
-				per-leaf cwd and env, and custom output Effects, with worked examples. Read this
+				source path and where its README is, with every heading's line number, served
+				live from the package so it never drifts: the Task / Sequential / Parallel / Pipe
+				/ Config API, matrix expansion, per-leaf cwd and env, and custom output Effects,
+				with worked examples and the full API reference. Read the sections you need
 				before writing tasks.py, then validate your work with camas_check. The cited
-				source path is the API source of truth — read it for exact signatures and the
-				examples directory.
+				source path is the API source of truth — read it for exact signatures.
 			""").strip(),
 			input_schema=NO_ARGS_SCHEMA,
 			output_model=wire.DocsResponse,
@@ -542,15 +543,15 @@ def tools(
 			compat,
 			name=ToolName.GATE.value,
 			description=textwrap.dedent("""\
-				The SA-delegation gate: first run the project's registered deterministic autofix
+				The SA-delegation gate: first run the project's registered deterministic fix
 				(Config.agent.fix — formatters, --fix linters) over the files just changed, then scope
 				THIS project's checks to them, run them, and return a binary verdict, so a residual is
-				never one the autofix settles. Re-read a file before editing it after a gate: the autofix
+				never one the fix settles. Re-read a file before editing it after a gate: the fix
 				may have rewritten it. residual_class is
 				'green' (decision 'continue') when the checks pass, or 'needs_reasoning' (decision
-				'block') when a check still fails — then diagnostics carries the failing leaves. Pass
+				'block') when a check still fails — then diagnostics carries the failing leaves and pipes. Pass
 				paths=[…] (the changed files) to scope; omit to gate the whole check node, which also
-				runs the autofix over the whole tree. under=<seconds>
+				runs the fix over the whole tree. under=<seconds>
 				time-boxes the checks: leaves measured to exceed it are skipped (except the over-budget
 				stages of a pipe kept whole for its untimed siblings), untimed leaves run.
 			""").strip(),
@@ -563,19 +564,19 @@ def tools(
 			compat,
 			name=ToolName.FIX.value,
 			description=textwrap.dedent("""\
-				Run the project's registered deterministic autofix node (``Config.agent.fix``)
+				Run the project's registered deterministic fix node (`Config.agent.fix`)
 				scoped to the changed paths — mutating, behavior-preserving formatters and
-				``--fix`` linters. It does not reason; it only fixes. Pass paths=[…] (the changed
-				files) to scope; omit to run the whole fix node un-scoped. Each ``{paths}`` command
-				is injected with the files it covers; a command without ``{paths}`` always runs
-				unless its ``when=`` excludes the changed set.
-				A no-op (exit 0, no leaves) when no fix node is registered (``Config.agent.fix`` is
-				``None``).
+				`--fix` linters. It does not reason; it only fixes. Pass paths=[…] (the changed
+				files) to scope; omit to run the whole fix node un-scoped. Each `{paths}` command
+				is injected with the files it covers; a command without `{paths}` always runs
+				unless its `when=` excludes the changed set.
+				A no-op (exit 0, no leaves) when no fix node is registered (`Config.agent.fix` is
+				`None`).
 			""").strip()
-			+ f" ``jobs`` caps concurrently running leaves ({JOBS_UNIT}).",
+			+ f" `jobs` caps concurrently running leaves ({JOBS_UNIT}).",
 			input_schema=wire.fix_input_schema(task_names),
 			output_model=wire.RunResponse,
-			title="Run deterministic autofix",
+			title="Run deterministic fix",
 			annotations=FIX_ANNOTATIONS,
 		),
 		init=tool_def(
@@ -752,9 +753,8 @@ async def run_for(
 	logs = write_logs(create_run_log_dir(session.camas_dir, name, session.reserve_run()), result)
 	observed.record(result)
 	resp = attach_logs(to_run_response(node, result, verbosity=req.verbosity), logs)
-	nudge = improve_loop_nudge(
-		any_truncated=resp.truncated,
-		any_failing_without_agent_format=has_failing_leaf_without_agent_format(node, result),
+	nudge = run_loop_nudge(
+		any_failing_without_agent_format=has_failing_leaf_without_agent_format(node, result)
 	)
 	return success(
 		with_warning(session, run_text(name, resp, logs) + nudge),
@@ -828,7 +828,7 @@ def resolve_run_node(
 	if req.args and not isinstance(node, Task):
 		raise ValueError(f"pass-through args (--) only apply to Task, got {type(node).__name__}")
 	require_filled_axes(node)
-	return name, node
+	return name, strip_agent_only_pipes(node)
 
 
 async def run_budget(
@@ -852,7 +852,7 @@ async def run_budget(
 	if requested_but_unusable(req.paths, changed):
 		return nothing_covered_result(session, req.paths)
 	plan = plan_under(
-		expand_matrix(source),
+		expand_matrix(strip_agent_only_pipes(source)),
 		budget_s,
 		timings.load(session.camas_dir),
 		timings.scope_of(changed),
@@ -902,9 +902,8 @@ async def execute_budgeted(
 	resp = attach_budget(
 		attach_logs(to_run_response(run_node, result, verbosity=req.verbosity), logs), report
 	)
-	nudge = improve_loop_nudge(
-		any_truncated=resp.truncated,
-		any_failing_without_agent_format=has_failing_leaf_without_agent_format(run_node, result),
+	nudge = run_loop_nudge(
+		any_failing_without_agent_format=has_failing_leaf_without_agent_format(run_node, result)
 	)
 	return success(
 		with_warning(session, f"{headline(summary)}\n\n{run_text(label, resp, logs)}{nudge}"),
@@ -1133,10 +1132,28 @@ def improve_loop_nudge(*, any_truncated: bool, any_failing_without_agent_format:
 		),
 	)
 	return (
-		"\n\nTip: " + "; and ".join(gaps) + ". This is a tasks.py gap, not a bug — add/adjust "
-		"that leaf's agent_format=(args, kind) (limit= for a verbose format, or a {report} "
-		"placeholder in args for a tool that writes its report to a file) so failures carry "
-		"full, structured diagnostics next time; see camas_docs, then validate with camas_check."
+		"\n\nTip: "
+		+ "; and ".join(gaps)
+		+ ". "
+		+ agent_format_advice("add/adjust", "failures carry full, structured diagnostics next time")
+	)
+
+
+def run_loop_nudge(*, any_failing_without_agent_format: bool) -> str:
+	if not any_failing_without_agent_format:
+		return ""
+	return (
+		"\n\nTip: a failing leaf has no agent_format, so camas_gate reports its output as "
+		"unstructured raw text (camas_run never applies agent_format). "
+		+ agent_format_advice("add", "camas_gate's failures carry full, structured diagnostics")
+	)
+
+
+def agent_format_advice(verb: str, payoff: str) -> str:
+	return (
+		f"This is a tasks.py gap, not a bug — {verb} that leaf's agent_format=(args, kind) (limit= "
+		"for a verbose format, or a {report} placeholder in args for a tool that writes its report "
+		f"to a file) so {payoff}; see camas_docs, then validate with camas_check."
 	)
 
 
@@ -1190,8 +1207,8 @@ def docs_text(resp: wire.DocsResponse) -> str:
 	return (
 		"camas authoring guide. The API source of truth is the installed camas package at:\n"
 		f"  {resp.source}\n"
-		"Read its v0/ submodules for exact Task/Sequential/Parallel/Pipe/Config signatures and the "
-		"examples/ directory for full project layouts; validate your tasks.py with camas_check."
+		"Read its v0/ submodules for exact Task/Sequential/Parallel/Pipe/Config signatures; "
+		"validate your tasks.py with camas_check."
 		f"\n\n{resp.tutorial}"
 	)
 
@@ -1291,7 +1308,11 @@ def project_base() -> Path:
 def leaf_lines(leaf: wire.LeafReport, log: Path | None) -> list[str]:
 	match leaf.completion:
 		case wire.Finished(returncode=0, elapsed=el, output=output):
-			return [f"ok     {leaf.name} ({el:.2f}s)", *indent_lines(output)]
+			return [
+				f"ok     {leaf.name} ({el:.2f}s)",
+				*indent_lines(output),
+				*(tail_lines(True, log) if leaf.truncated else []),
+			]
 		case wire.Finished(returncode=rc, elapsed=el, output=output):
 			head = f"FAIL   {leaf.name} (exit {rc}, {el:.2f}s)"
 			return [head, *indent_lines(output), *tail_lines(leaf.truncated, log)]
@@ -1393,15 +1414,15 @@ async def gate_for(
 
 
 def settle_note(settled: RunResult | None) -> str:
-	failed: Final = tuple(
+	failures: Final = tuple(
 		f"{result.name} exited {result.completion.returncode}"
 		for result in (settled.results if settled is not None else ())
-		if result.completion.returncode != 0 and not isinstance(result.completion, Skipped)
+		if failed(result)
 	)
-	if not failed:
+	if not failures:
 		return ""
 	return (
-		f"\n\nThe autofix (Config.agent.fix) failed before the checks ran — {', '.join(failed)} —"
+		f"\n\nThe fix (Config.agent.fix) failed before the checks ran — {', '.join(failures)} —"
 		" so some of its fixes may not have applied; camas_gate settles it again."
 	)
 
@@ -1441,7 +1462,7 @@ async def fix_for(
 	blocked = unsatisfiable_message(fix_node) if fix_node is not None else None
 	if fix_node is not None and blocked is None:
 		changed = to_changed(req.paths, base_for(session))
-		expanded = expand_matrix(fix_node)
+		expanded = expand_matrix(strip_agent_only_pipes(fix_node))
 		if not requested_but_unusable(req.paths, changed):
 			keying = timings.observed(session.camas_dir, expanded, changed)
 			if keying.node is not None:
@@ -1577,7 +1598,7 @@ def gate_text(resp: wire.GateResponse) -> str:
 			[
 				"",
 				f"Re-gate this scope: {rerun_command(resp.rerun)} (read-only; camas_gate settles"
-				" the autofix first)",
+				" the fix first)",
 			]
 		)
 	return "\n".join(lines)

@@ -8,13 +8,17 @@ format = Task("uv run ruff format {paths}", mutates=True, paths=".")
 format_check = Task("uv run ruff format --check {paths}", paths=".")
 lint = Task("uv run ruff check {paths}", paths=".")
 lint_fix = Task("uv run ruff check --fix {paths}", mutates=True, paths=".")
-fix = lint_fix + format
+readme_inputs = ("docs", "src/camas", "tests/fixtures", "README.md")
+readme = Task("uv run python -m docs.readme", mutates=True, when=readme_inputs)
+readme_check = Task("uv run python -m docs.readme --check", when=readme_inputs)
+readme_test = Task("uv run pytest --markdown-docs docs/README.in.md", when=readme_inputs)
+fix = lint_fix + format + readme
 actionlint = Task("uv run actionlint")
 mypy = Task("uv run mypy .")
 ty = Task("uv run ty check")
-zuban = Task("uv run zuban check src tests --exclude tests.fixtures")
+zuban = Task("uv run zuban check src tests docs --exclude tests.fixtures")
 pyrefly = Task("uv run pyrefly check")
-pyright = Task("uv run pyright src tests")
+pyright = Task("uv run pyright src tests docs")
 
 typecheck = mypy | pyright | ty | zuban | pyrefly
 test = Task("uv run pytest --doctest-modules -v -m 'not slow'")
@@ -31,8 +35,8 @@ release = Sequential(
 	help="assert clean synced main, bump VERSION, commit, tag, and push release",
 )
 
-all = Sequential(fix, actionlint | typecheck | coverage)
-check = format_check | lint | actionlint | typecheck | test
+all = Sequential(fix, actionlint | typecheck | coverage | readme_test)
+check = format_check | lint | actionlint | typecheck | test | readme_check | readme_test
 gate = (check - test) | coverage
 
 matrix = Sequential(
