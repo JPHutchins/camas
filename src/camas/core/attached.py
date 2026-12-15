@@ -86,7 +86,7 @@ def attached_steps(node: TaskNode) -> tuple[Step, ...]:
 	ValueError: a Command body cannot hold a Parallel: its children would share one terminal
 
 	Raises:
-		ValueError: on a ``Parallel``.
+		ValueError: on a `Parallel`.
 	"""
 	match node:
 		case Task() | Pipe():
@@ -137,7 +137,7 @@ def stages_of(step: Step) -> tuple[Task, ...]:
 	ValueError: Pipe stages must be Tasks — a nested group would mean several commands sharing one stream
 
 	Raises:
-		ValueError: on a pipe stage that is not a ``Task``.
+		ValueError: on a pipe stage that is not a `Task`.
 	"""
 	match step:
 		case Task():

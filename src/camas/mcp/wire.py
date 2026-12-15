@@ -164,7 +164,7 @@ class TaskInfo(BaseModel):
 
 
 class CommandInfo(BaseModel):
-	"""One Command, as ``camas_list`` reports it."""
+	"""One Command, as `camas_list` reports it."""
 
 	name: str
 	help: str | None = None
@@ -364,7 +364,7 @@ def run_input_schema(task_names: tuple[str, ...]) -> dict[str, Any]:
 
 
 class CommandRequest(BaseModel):
-	"""Arguments to ``camas_command``."""
+	"""Arguments to `camas_command`."""
 
 	model_config = ConfigDict(extra="forbid")
 

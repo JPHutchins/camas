@@ -984,6 +984,14 @@ Pipe the stdout of one task into the stdin of the next.
 
 <!-- GENERATED: fields camas.v0.task.Pipe -->
 
+#### `Command`
+
+<!-- GENERATED: fields camas.v0.command.Command -->
+
+##### `CommandBody`
+
+<!-- GENERATED: alias camas.v0.command.CommandBody -->
+
 #### `TaskNode`
 
 <!-- GENERATED: alias camas.v0.task.TaskNode -->

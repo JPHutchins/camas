@@ -26,4 +26,4 @@ def test_every_tool_gets_a_heading_and_its_description(
 		"",
 		(served.discovery.description or "").split("\n")[0],
 	)
-	assert section[-1] == (served.github_matrix.description or "").split("\n")[-1]
+	assert section[-1] == (served[-1].description or "").split("\n")[-1]

@@ -60,7 +60,7 @@ def resolve_command(commands: Mapping[str, Command], req: wire.CommandRequest) -
 	Task(cmd='probe-rs run .', name=None, env={}, cwd=None)
 
 	Raises:
-		ValueError: on an unknown name, or ``input`` for a ``Sequential`` body.
+		ValueError: on an unknown name, or `input` for a `Sequential` body.
 	"""
 	if req.name not in commands:
 		known: Final = ", ".join(sorted(commands)) or "none"

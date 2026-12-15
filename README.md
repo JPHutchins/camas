@@ -1405,6 +1405,51 @@ ValueError: Pipe stages must be Tasks — a nested group would mean several comm
 </details>
 <hr>
 
+#### `Command`
+
+A side-effectful action or interactive program, run attached to the terminal.
+
+Raises:
+
+- `ValueError`: when the body holds a `Parallel`, a fan-out, or a `Project`.
+
+| `Command` | Type | Default | |
+|---|---|---|---|
+| `body` | `str \| tuple[str, ...] \| CommandBody` → `CommandBody` | required | What runs, attached to the terminal; a string or argv tuple becomes a `Task`. |
+| `name` | `str \| None` | `None` | Renames a module-level binding. |
+| `env` | `Mapping[str, str]` | `MappingProxyType({})` | Variables the body's leaves inherit. |
+| `cwd` | `str \| Path \| None` → `Path \| None` | `None` | A default working directory for the body's leaves. |
+| `help` | `str \| None` | `None` | A description of the command. |
+
+<hr>
+<details><summary><code>Command</code> examples</summary>
+
+```pycon
+>>> Command("cargo run --release")
+Command(body=Task(cmd='cargo run --release', name=None, env={}, cwd=None), name=None, env={}, cwd=None)
+>>> Command(("cargo", "run"), cwd="fw").cwd == Path("fw")
+True
+>>> Command(Task("build") + Task("flash")).body == Sequential("build", "flash")
+True
+>>> Command(Parallel("a", "b"))  # type: ignore[arg-type]
+Traceback (most recent call last):
+    ...
+ValueError: a Command body cannot hold a Parallel: its children would share one terminal
+>>> hash(Command("a", env={"K": "v"})) == hash(Command("a", env={"K": "v"}))
+True
+```
+
+</details>
+<hr>
+
+##### `CommandBody`
+
+```python
+CommandBody: TypeAlias = Task | Pipe | Sequential
+```
+
+The root node of a `Command` body.
+
 #### `TaskNode`
 
 ```python
@@ -2118,6 +2163,7 @@ from camas import (
     AgentFormat,
     Claude,
     Clean,
+    Command,
     Config,
     Effect,
     Parallel,
@@ -2133,6 +2179,7 @@ from camas import (
 
 ```python
 from camas.v0 import (
+    Command,
     Agent,
     Claude,
     Config,
@@ -2416,6 +2463,10 @@ emission is verified against the real run-set: each job must run exactly its own
 cell's leaves, and the jobs together every leaf exactly once, so a fan-out with no
 faithful projection (independent fan-outs in one tree, a plain leaf beside matrixed
 siblings) is a tool error, not a run failure. Read-only; runs nothing.
+
+#### `camas_command`
+
+Run one of THIS project's Commands — side-effectful actions such as flashing firmware, deploying, or publishing — and return camas_run's per-leaf report. camas_list names them under commands. A Command must terminate; input=... answers its prompts.
 
 ## Walkthrough
 

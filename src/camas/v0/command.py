@@ -17,6 +17,7 @@ if TYPE_CHECKING:
 
 
 CommandBody: TypeAlias = Task | Pipe | Sequential
+"""The root node of a `Command` body."""
 
 NEVER_COMPOSES: Final = "a Command never composes into a task tree"
 
@@ -69,14 +70,19 @@ class Command:
 	True
 
 	Raises:
-		ValueError: when the body holds a ``Parallel``, a fan-out, or a ``Project``.
+		ValueError: when the body holds a `Parallel`, a fan-out, or a `Project`.
 	"""
 
 	body: CommandBody
+	"""What runs, attached to the terminal; a string or argv tuple becomes a `Task`."""
 	name: str | None
+	"""Renames a module-level binding."""
 	env: Mapping[str, str]
+	"""Variables the body's leaves inherit."""
 	cwd: Path | None
+	"""A default working directory for the body's leaves."""
 	help: str | None
+	"""A description of the command."""
 
 	def __init__(
 		self,
