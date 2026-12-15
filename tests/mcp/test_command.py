@@ -151,6 +151,18 @@ def test_camas_check_warns_on_command_placeholders_and_resolves_camas_command() 
 	)
 
 
+def test_camas_check_counts_the_commands_a_project_loads(tmp_path: Path) -> None:
+	state = LoadOk(
+		tasks={},
+		source=tmp_path / "pyproject.toml",
+		scope_effects={},
+		commands={"deploy": Command("deploy-tool")},
+	)
+	resp = to_check_response(state)
+	assert (resp.task_count, resp.command_count) == (0, 1)
+	assert "loads (0 task(s), 1 command(s); no type checker ran)" in serve.check_text(resp)
+
+
 def test_camas_command_tool_lists_command_names_and_is_destructive() -> None:
 	tool = serve.tools((), Compat(emit_structured=True), ("flash",)).command
 	assert tool.name == "camas_command"

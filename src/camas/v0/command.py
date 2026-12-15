@@ -10,7 +10,7 @@ from pathlib import Path
 from types import MappingProxyType
 from typing import TYPE_CHECKING, Final, TypeAlias
 
-from .task import Group, Parallel, Pipe, ProjectRef, Sequential, Task
+from .task import Parallel, Pipe, ProjectRef, Sequential, Task
 
 if TYPE_CHECKING:
 	from collections.abc import Mapping
@@ -34,15 +34,21 @@ def body_problem(node: object) -> str | None:
 	>>> from camas.v0.task import Project
 	>>> body_problem(Sequential(Project("libs")))
 	'a Command body cannot hold a Project'
+	>>> from camas.v0.task import Group
+	>>> body_problem(Group("a"))
+	'a Command body holds Task, Pipe, and Sequential nodes, not Group'
 	"""
 	match node:
 		case Task():
 			return None
 		case Parallel():
 			return "a Command body cannot hold a Parallel: its children would share one terminal"
-		case Group(matrix=None, variants=None, tasks=children):
+		case (
+			Sequential(matrix=None, variants=None, tasks=children)
+			| Pipe(matrix=None, variants=None, tasks=children)
+		):
 			return next((p for p in map(body_problem, children) if p is not None), None)
-		case Group():
+		case Sequential() | Pipe():
 			return "a Command body cannot fan out: matrix= and variants= expand to a Parallel"
 		case ProjectRef():
 			return "a Command body cannot hold a Project"

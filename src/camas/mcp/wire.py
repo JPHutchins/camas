@@ -217,6 +217,7 @@ class CheckResponse(BaseModel):
 	status: Literal["ok", "load_error", "type_error", "no_checker", "no_tasks"]
 	source: str | None = None
 	task_count: int | None = None
+	command_count: int | None = None
 	checker: Literal["ty", "mypy"] | None = None
 	diagnostics: str | None = None
 	warnings: tuple[str, ...] = ()

@@ -177,15 +177,19 @@ def to_check_response(state: TasksState) -> wire.CheckResponse:
 				return wire.CheckResponse(status="no_tasks", warnings=warnings)
 			if source.suffix != ".py":
 				return wire.CheckResponse(
-					status="ok", source=str(source), task_count=len(tasks), warnings=warnings
+					status="ok",
+					source=str(source),
+					task_count=len(tasks),
+					command_count=len(commands),
+					warnings=warnings,
 				)
-			return typecheck_response(source, len(tasks), warnings)
+			return typecheck_response(source, len(tasks), warnings, command_count=len(commands))
 		case _:
 			assert_never(state)
 
 
 def typecheck_response(
-	source: Path, task_count: int, warnings: tuple[str, ...] = ()
+	source: Path, task_count: int, warnings: tuple[str, ...] = (), *, command_count: int = 0
 ) -> wire.CheckResponse:
 	result = run_typecheck(source)
 	match result:
@@ -194,6 +198,7 @@ def typecheck_response(
 				status="ok",
 				source=str(source),
 				task_count=task_count,
+				command_count=command_count,
 				checker=name,
 				warnings=warnings,
 			)
@@ -202,6 +207,7 @@ def typecheck_response(
 				status="type_error",
 				source=str(source),
 				task_count=task_count,
+				command_count=command_count,
 				checker=name,
 				diagnostics=output,
 				warnings=warnings,
@@ -211,6 +217,7 @@ def typecheck_response(
 				status="no_checker",
 				source=str(source),
 				task_count=task_count,
+				command_count=command_count,
 				diagnostics=INSTALL_HINT,
 				warnings=warnings,
 			)

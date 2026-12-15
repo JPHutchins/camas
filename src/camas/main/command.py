@@ -99,14 +99,16 @@ def composed_command(expression: str, commands: Collection[str]) -> str | None:
 	"""
 	>>> composed_command("lint | fw.flash", {"fw.flash"}), composed_command('Task("flash")', {"flash"})
 	('fw.flash', None)
+	>>> composed_command("Parallel(lint, fw.flash-board)", {"fw.flash_board"})
+	'fw.flash_board'
 	"""
 	with suppress(SyntaxError):
 		return next(
 			(
 				ref
 				for node in ast.walk(ast.parse(expression, mode="eval"))
-				if isinstance(node, ast.Name | ast.Attribute)
-				and (ref := ast.unparse(node)) in commands
+				if isinstance(node, ast.Name | ast.Attribute | ast.BinOp)
+				and (ref := ast.unparse(node).replace(" - ", "_")) in commands
 			),
 			None,
 		)
@@ -122,8 +124,18 @@ def command_node(command: Command, passthrough: tuple[str, ...]) -> TaskNode:
 	>>> command_node(Command(Pipe("lint", "sarif", agent_only=True)), ()) == Pipe("lint")
 	True
 	"""
-	scoped: Final = with_default_paths(strip_agent_only_pipes(scoped_body(command)))
+	scoped: Final = with_default_paths(collapsed_body(command))
 	return apply_passthrough(scoped, passthrough) if passthrough else scoped
+
+
+def collapsed_body(command: Command) -> TaskNode:
+	"""
+	>>> from camas.v0.command import Command
+	>>> from camas.v0.task import Pipe
+	>>> collapsed_body(Command(Pipe("lint", "sarif", agent_only=True))) == Pipe("lint")
+	True
+	"""
+	return strip_agent_only_pipes(scoped_body(command))
 
 
 def exit_with(outcome: Outcome) -> NoReturn:
@@ -143,7 +155,7 @@ def print_command_help(name: str, command: Command) -> None:
 		print()
 		print(command.help)
 	print()
-	print_tree(scoped_body(command), show_cmd=True)
+	print_tree(collapsed_body(command), show_cmd=True)
 
 
 def print_command_trees(commands: Mapping[str, Command]) -> None:
@@ -152,7 +164,7 @@ def print_command_trees(commands: Mapping[str, Command]) -> None:
 	for name, command in sorted(commands.items()):
 		print()
 		print(maybe_color(name, BOLD_CYAN, color_on()))
-		print_tree(scoped_body(command), show_cmd=True)
+		print_tree(collapsed_body(command), show_cmd=True)
 
 
 def format_command_listing(commands: Mapping[str, Command], color: bool) -> str:
@@ -184,10 +196,12 @@ def summary(command: Command, color: bool) -> str:
 	>>> from camas.v0.task import Pipe
 	>>> summary(Command(Task("build") + Pipe("gen", Task(("probe-rs", "run")))), color=False)
 	'build, gen | probe-rs run'
+	>>> summary(Command(Pipe("lint", "sarif", agent_only=True)), color=False)
+	'lint'
 	"""
 	if command.help is not None:
 		return command.help
-	return colorize_summary(task_summary(command.body, frozenset()), color)
+	return colorize_summary(task_summary(strip_agent_only_pipes(command.body), frozenset()), color)
 
 
 def placeholder_warnings(commands: Mapping[str, Command]) -> tuple[str, ...]:
@@ -201,6 +215,9 @@ def placeholder_warnings(commands: Mapping[str, Command]) -> tuple[str, ...]:
 	("command 'flash' runs {CHIP} literally: a Command has no matrix axes",)
 	>>> placeholder_warnings({"flash": Command("probe-rs run", env={"PROBE": "${PROBE}"})})
 	("command 'flash' runs {PROBE} literally: a Command has no matrix axes",)
+	>>> from camas.v0.task import Pipe
+	>>> placeholder_warnings({"report": Command(Pipe("lint", "conv {CHIP}", agent_only=True))})
+	()
 	"""
 	return tuple(
 		f"command {name!r} runs {token} literally: a Command has no matrix axes"
@@ -210,7 +227,7 @@ def placeholder_warnings(commands: Mapping[str, Command]) -> tuple[str, ...]:
 
 
 def literal_placeholders(command: Command) -> set[str]:
-	body: Final = scoped_body(command)
+	body: Final = collapsed_body(command)
 	unexpanded: Final = (
 		*(value for info in flatten_leaves(body) for value in info.task.env.values()),
 		*(str(info.task.cwd) for info in flatten_leaves(body) if info.task.cwd is not None),

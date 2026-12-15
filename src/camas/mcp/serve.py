@@ -1170,10 +1170,10 @@ def check_text(resp: wire.CheckResponse) -> str:
 				if resp.checker is not None
 				else "no type checker ran"
 			)
-			verdict = f"camas_check: OK — {resp.source} loads ({resp.task_count} task(s); {how})."
+			verdict = f"camas_check: OK — {resp.source} loads ({loaded_counts(resp)}; {how})."
 		case "type_error":
 			verdict = (
-				f"camas_check: TYPE ERRORS — {resp.source} loads ({resp.task_count} task(s)) but "
+				f"camas_check: TYPE ERRORS — {resp.source} loads ({loaded_counts(resp)}) but "
 				f"{resp.checker} reported:\n\n{resp.diagnostics}"
 			)
 		case "load_error":
@@ -1182,7 +1182,7 @@ def check_text(resp: wire.CheckResponse) -> str:
 			)
 		case "no_checker":
 			verdict = (
-				f"camas_check: {resp.source} loads ({resp.task_count} task(s)), but no type "
+				f"camas_check: {resp.source} loads ({loaded_counts(resp)}), but no type "
 				f"checker is available.\n{resp.diagnostics}"
 			)
 		case "no_tasks":
@@ -1201,6 +1201,17 @@ def check_text(resp: wire.CheckResponse) -> str:
 		return verdict + version_note
 	warnings = "\n".join(f"  - {w}" for w in resp.warnings)
 	return f"{verdict}{version_note}\n\nWarnings (advisory — not failures):\n{warnings}"
+
+
+def loaded_counts(resp: wire.CheckResponse) -> str:
+	"""
+	>>> loaded_counts(wire.CheckResponse(status="ok", task_count=2))
+	'2 task(s)'
+	>>> loaded_counts(wire.CheckResponse(status="ok", task_count=0, command_count=1))
+	'0 task(s), 1 command(s)'
+	"""
+	commands = f", {resp.command_count} command(s)" if resp.command_count else ""
+	return f"{resp.task_count} task(s){commands}"
 
 
 def docs_text(resp: wire.DocsResponse) -> str:

@@ -150,7 +150,7 @@ RESERVED_TASK_NAMES: Final = frozenset({"mcp"})
 def reject_reserved_names(tasks: Mapping[str, object]) -> None:
 	"""
 	Raises:
-		ValueError: when a task is named after a reserved keyword.
+		ValueError: when a task or Command is named after a reserved keyword.
 
 	>>> reject_reserved_names({"build": None, "test": None}) is None
 	True
@@ -158,7 +158,7 @@ def reject_reserved_names(tasks: Mapping[str, object]) -> None:
 	clash = sorted(RESERVED_TASK_NAMES.intersection(tasks))
 	if clash:
 		names = ", ".join(repr(name) for name in clash)
-		raise ValueError(f"task name {names} is reserved for a camas subcommand; rename it")
+		raise ValueError(f"name {names} is reserved for a camas subcommand; rename it")
 
 
 def load_tasks(path: Path) -> LoadOk:

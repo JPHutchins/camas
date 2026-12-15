@@ -13,7 +13,7 @@ if sys.platform != "win32":  # pragma: no branch
 	import subprocess
 	import threading
 	import time
-	from contextlib import suppress
+	from contextlib import contextmanager, suppress
 	from textwrap import dedent
 	from typing import TYPE_CHECKING
 
@@ -31,6 +31,7 @@ if sys.platform != "win32":  # pragma: no branch
 	)
 
 	if TYPE_CHECKING:
+		from collections.abc import Generator
 		from pathlib import Path
 
 	def py(code: str, *args: str) -> Task:
@@ -47,25 +48,33 @@ if sys.platform != "win32":  # pragma: no branch
 	def foreground_of(_fd: int) -> int:
 		return os.getpgrp()
 
-	def signal_main_thread_when(ready: Path, signum: int) -> threading.Thread:
+	@contextmanager
+	def signal_main_thread_when(ready: Path, signum: int) -> Generator[None]:
+		settled = threading.Event()
+
 		def deliver() -> None:
 			deadline = time.monotonic() + 10
-			while not ready.exists() and time.monotonic() < deadline:
+			while not ready.exists() and not settled.is_set() and time.monotonic() < deadline:
 				time.sleep(0.01)
-			if ready.exists():  # pragma: no branch  # a child that never readies sends nothing
+			if (
+				ready.exists() and not settled.is_set()
+			):  # pragma: no branch  # a child that never readies sends nothing
 				signal.pthread_kill(threading.main_thread().ident or 0, signum)
 
 		thread = threading.Thread(target=deliver, daemon=True)
 		thread.start()
-		return thread
+		try:
+			yield
+		finally:
+			settled.set()
+			thread.join()
 
 	def test_a_forwarded_signal_kills_the_child_and_is_reraised(tmp_path: Path) -> None:
 		ready = tmp_path / "ready"
 		survived = tmp_path / "survived"
-		delivery = signal_main_thread_when(ready, signal.SIGTERM)
 		child = py(touch_sleep_touch(30), str(ready), str(survived))
-		assert run_step(child, None) == Signaled(signal.SIGTERM)
-		delivery.join()
+		with signal_main_thread_when(ready, signal.SIGTERM):
+			assert run_step(child, None) == Signaled(signal.SIGTERM)
 		assert not survived.exists()
 
 	def test_a_forwarded_signal_ends_the_sequence_even_when_the_child_exits_cleanly(
@@ -83,9 +92,8 @@ if sys.platform != "win32":  # pragma: no branch
 			str(stopped),
 		)
 		flash = py("import pathlib, sys; pathlib.Path(sys.argv[1]).touch()", str(flashed))
-		delivery = signal_main_thread_when(ready, signal.SIGTERM)
-		assert run_attached(Sequential(graceful, flash), None) == Signaled(signal.SIGTERM)
-		delivery.join()
+		with signal_main_thread_when(ready, signal.SIGTERM):
+			assert run_attached(Sequential(graceful, flash), None) == Signaled(signal.SIGTERM)
 		assert stopped.exists()
 		assert not flashed.exists()
 
@@ -95,9 +103,8 @@ if sys.platform != "win32":  # pragma: no branch
 		monkeypatch.setattr(os, "ctermid", lambda: os.devnull)
 		monkeypatch.setattr(os, "tcgetpgrp", foreground_of)
 		ready = tmp_path / "ready"
-		delivery = signal_main_thread_when(ready, signal.SIGINT)
-		assert run_step(py(touch_then_sleep(3), str(ready)), None) == Exited(0)
-		delivery.join()
+		with signal_main_thread_when(ready, signal.SIGINT):
+			assert run_step(py(touch_then_sleep(3), str(ready)), None) == Exited(0)
 
 	def test_a_terminal_that_cannot_report_its_foreground_is_not_ours(
 		monkeypatch: pytest.MonkeyPatch,
@@ -115,9 +122,8 @@ if sys.platform != "win32":  # pragma: no branch
 		monkeypatch.setattr(os, "ctermid", lambda: str(tmp_path / "no-terminal"))
 		assert not in_foreground()
 		ready = tmp_path / "ready"
-		delivery = signal_main_thread_when(ready, signal.SIGINT)
-		assert run_step(py(touch_then_sleep(30), str(ready)), None) == Signaled(signal.SIGINT)
-		delivery.join()
+		with signal_main_thread_when(ready, signal.SIGINT):
+			assert run_step(py(touch_then_sleep(30), str(ready)), None) == Signaled(signal.SIGINT)
 
 	def test_a_signal_received_before_a_stage_starts_still_reaches_it() -> None:
 		procs: list[subprocess.Popen[bytes]] = []
