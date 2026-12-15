@@ -32,6 +32,7 @@ A task runner with parallel execution, matrix expansion, MCP, and pluggable outp
   - [Operators](#operators)
   - [Matrices and variants](#matrices-and-variants)
   - [The default task](#the-default-task)
+  - [Commands](#commands)
 - [Syntax and type safety](#syntax-and-type-safety)
   - [Typed definitions](#typed-definitions)
   - [Checking definitions (`camas --check`)](#checking-definitions-camas---check)
@@ -606,6 +607,14 @@ _ = Config(default_task=ci)
 ```
 
 The config can also be used to define context-aware defaults for continuous integration and coding agent environments. See [GitHub Actions](#github-actions) and [agent](#agent) for more information.
+
+### Commands
+
+camas provides [`Command`s](#command) to compose a side-effectful action or interactive program (or sequence of programs), such as flashing a board, deploying to a remote, starting an application, or running a release. Unlike a `Task`, whose output camas captures, a `Command` keeps stdin, stdout and stderr attached to the terminal, so it does not use the effects system.
+
+A command can be made up of `Task`s, `Pipe`s, or `Sequential`s of those. They cannot contain `Parallel`s or `matrx=/variants=` groups, be part of a task tree, or be any Config task.
+
+When you run a command it behaves as if yo utyped the program yourself. Ctrl-C goes to the program, and camas exits with the program's exit code. Agents use `camas_command` to run commands.
 
 ## Syntax and type safety
 
