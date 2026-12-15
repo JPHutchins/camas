@@ -235,6 +235,38 @@ Coupled `variants=`, a pin that filters them, and `--github-matrix`:
 	>>> emitted.stdout.strip()
 	'{"include":[{"TARGET":"wasm","TOOL":"emcc"},{"TARGET":"native","TOOL":"clang"}]}'
 
+`Command`s run attached, print nothing of camas's own, take `--` arguments on a
+single-`Task` body, and never compose into a task tree:
+
+	>>> with tempfile.TemporaryDirectory() as tmp:
+	...     camas = make_camas(tmp)
+	...     _ = (Path(tmp) / "tasks.py").write_text(dedent('''\
+	...         from camas import Command, Task
+	...         build = Task(("python", "-c", "print('built')"))
+	...         flash = Command(
+	...             build + Task(("python", "-c", "print('flashed')")),
+	...             help="Build, then flash the board",
+	...         )
+	...         monitor = Command(("python", "-c", "import sys; print('monitor', *sys.argv[1:])"))
+	...     '''))
+	...     listed = camas("--list")
+	...     dry = camas("flash", "--dry-run")
+	...     flashed = camas("flash")
+	...     monitored = camas("monitor", "--", "--baud", "115200")
+	...     composed = camas("build | flash")
+	>>> [r.returncode for r in (listed, dry, flashed, monitored, composed)]
+	[0, 0, 0, 0, 2]
+	>>> "Commands:" in listed.stdout and "Build, then flash the board" in listed.stdout
+	True
+	>>> "python" in dry.stdout
+	True
+	>>> flashed.stdout
+	'built\nflashed\n'
+	>>> monitored.stdout
+	'monitor --baud 115200\n'
+	>>> "'flash' is a Command" in composed.stderr
+	True
+
 An inline `Effect`: listed by `--help`, `--list`, and `--effects`, then run alone and beside `Summary`:
 
 	>>> with tempfile.TemporaryDirectory() as tmp:
@@ -290,6 +322,7 @@ from .v0 import Agent as Agent
 from .v0 import AgentFormat as AgentFormat
 from .v0 import Claude as Claude
 from .v0 import Clean as Clean
+from .v0 import Command as Command
 from .v0 import Config as Config
 from .v0 import Effect as Effect
 from .v0 import Parallel as Parallel

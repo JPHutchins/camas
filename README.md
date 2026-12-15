@@ -32,6 +32,7 @@ A task runner with parallel execution, matrix expansion, MCP, and pluggable outp
   - [Operators](#operators)
   - [Matrices and variants](#matrices-and-variants)
   - [The default task](#the-default-task)
+  - [Commands](#commands)
 - [Syntax and type safety](#syntax-and-type-safety)
   - [Typed definitions](#typed-definitions)
   - [Checking definitions (`camas --check`)](#checking-definitions-camas---check)
@@ -606,6 +607,64 @@ _ = Config(default_task=ci)
 ```
 
 The config can also be used to define context-aware defaults for continuous integration and coding agent environments. See [GitHub Actions](#github-actions) and [agent](#agent) for more information.
+
+### Commands
+
+camas provides [`Command`s](#command) to compose a side-effectful action or interactive program (or sequence of programs), such as flashing a board, deploying to a remote, starting an application, or running a release. Unlike a `Task`, whose output camas captures, a `Command` keeps stdin, stdout and stderr attached to the terminal, so it does not use the effects system.
+
+Commands can be made up of `Task`s, `Pipe`s, or `Sequential`s of those. They cannot contain `Parallel`s or `matrix=`/`variants=` groups, be part of a task tree, or be any `Config` task.
+
+When you run a command it behaves as if you typed the program yourself. Ctrl-C goes to the program, and camas exits with the program's exit code. Agents use `camas_command` to run commands.
+
+<hr>
+<details><summary>Worked example</summary>
+
+```python
+from camas import Command, Task
+build = Task(("python", "-c", "print('built')"))
+flash = Command(
+    build + Task(("python", "-c", "print('flashed')")),
+    help="Build, then flash the board",
+)
+monitor = Command(("python", "-c", "import sys; print('monitor', *sys.argv[1:])"))
+```
+
+```console
+$ camas --list
+$ camas flash --dry-run
+$ camas flash
+$ camas monitor -- --baud 115200
+$ camas 'build | flash'
+```
+
+</details>
+<hr>
+
+<details><summary>Reference</summary>
+
+- [`Command`](#command) and [`CommandBody`](#commandbody): the fields, and what a body may hold
+- [`camas_command`](#camas_command) and [`camas_list`](#camas_list): the MCP tools
+- [Path scoping](#path-scoping): a Command never runs scoped, so `{paths}` takes the node's `paths=`, or `.`
+- [#368](https://github.com/JPHutchins/camas/issues/368): the design, its prior art, and its decision record
+- [`uv run`'s signal handling](https://github.com/astral-sh/uv/blob/main/crates/uv-command-support/src/child.rs): the model for how camas relays Ctrl-C and other signals
+- [Cracauer, "Proper handling of SIGINT/SIGQUIT"](https://web.archive.org/web/2023/https://www.cons.org/cracauer/sigint.html): why camas exits by the signal the program died of
+
+</details>
+<hr>
+
+<details><summary>More info for agents</summary>
+
+An agent runs a `Command` with the [`camas_command`](#camas_command) MCP tool, never `camas_run`. The MCP server talks to its client over its own stdin and stdout, so there a `Command` runs captured, and `camas_command` returns the same per-leaf report and run logs as `camas_run`.
+
+- `camas_list` reports Commands under `commands`, apart from `tasks`. `camas_run` refuses a Command's name and points to `camas_command`.
+- `camas_command` is a separate tool, marked destructive, so permission to run `camas_run` does not extend to it: Claude Code's permission rules match MCP tools by name, not by arguments.
+- `input=` is written to the program's stdin to answer its prompts, for a single-`Task` or `Pipe` body. `args=` are passed through like `--`, for a single-`Task` body. The report defaults to `verbosity="full"`, all output, where `camas_run` defaults to `"failures"`.
+- A Command must exit on its own: there is no interactive session and no timeout ([#66](https://github.com/JPHutchins/camas/issues/66)), so a program that runs until Ctrl-C, like a dev server or a log monitor, does not return.
+- No `Config` task can hold a Command, so `check`, CI, the gate, and the fix hook never run one.
+- On the CLI under an agent, `camas flash` still runs attached, with the agent's pipe as its terminal.
+
+</details>
+<hr>
 
 ## Syntax and type safety
 
@@ -1405,6 +1464,51 @@ ValueError: Pipe stages must be Tasks — a nested group would mean several comm
 </details>
 <hr>
 
+#### `Command`
+
+A side-effectful action or interactive program, run attached to the terminal.
+
+Raises:
+
+- `ValueError`: when the body holds a `Parallel`, a fan-out, or a `Project`.
+
+| `Command` | Type | Default | |
+|---|---|---|---|
+| `body` | `str \| tuple[str, ...] \| CommandBody` → `CommandBody` | required | What runs, attached to the terminal; a string or argv tuple becomes a `Task`. |
+| `name` | `str \| None` | `None` | Renames a module-level binding. |
+| `env` | `Mapping[str, str]` | `MappingProxyType({})` | Variables the body's leaves inherit. |
+| `cwd` | `str \| Path \| None` → `Path \| None` | `None` | A default working directory for the body's leaves. |
+| `help` | `str \| None` | `None` | A description of the command. |
+
+<hr>
+<details><summary><code>Command</code> examples</summary>
+
+```pycon
+>>> Command("cargo run --release")
+Command(body=Task(cmd='cargo run --release', name=None, env={}, cwd=None), name=None, env={}, cwd=None)
+>>> Command(("cargo", "run"), cwd="fw").cwd == Path("fw")
+True
+>>> Command(Task("build") + Task("flash")).body == Sequential("build", "flash")
+True
+>>> Command(Parallel("a", "b"))  # type: ignore[arg-type]
+Traceback (most recent call last):
+    ...
+ValueError: a Command body cannot hold a Parallel: its children would share one terminal
+>>> hash(Command("a", env={"K": "v"})) == hash(Command("a", env={"K": "v"}))
+True
+```
+
+</details>
+<hr>
+
+##### `CommandBody`
+
+```python
+CommandBody: TypeAlias = Task | Pipe | Sequential
+```
+
+The root node of a `Command` body.
+
 #### `TaskNode`
 
 ```python
@@ -2118,6 +2222,7 @@ from camas import (
     AgentFormat,
     Claude,
     Clean,
+    Command,
     Config,
     Effect,
     Parallel,
@@ -2133,6 +2238,7 @@ from camas import (
 
 ```python
 from camas.v0 import (
+    Command,
     Agent,
     Claude,
     Config,
@@ -2416,6 +2522,10 @@ emission is verified against the real run-set: each job must run exactly its own
 cell's leaves, and the jobs together every leaf exactly once, so a fan-out with no
 faithful projection (independent fan-outs in one tree, a plain leaf beside matrixed
 siblings) is a tool error, not a run failure. Read-only; runs nothing.
+
+#### `camas_command`
+
+Run one of THIS project's Commands — side-effectful actions such as flashing firmware, deploying, or publishing — and return camas_run's per-leaf report. camas_list names them under commands. A Command must terminate; input=... answers its prompts.
 
 ## Walkthrough
 
