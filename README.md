@@ -616,6 +616,25 @@ Commands can be made up of `Task`s, `Pipe`s, or `Sequential`s of those. They can
 
 When you run a command it behaves as if you typed the program yourself. Ctrl-C goes to the program, and camas exits with the program's exit code. Agents use `camas_command` to run commands.
 
+A command can take params that will replace `{variables}`. Declare a params mapping of name -> [`Param`](#param), and write `{name}` where its value goes: in the command, in `env=`, or in `cwd=`. A param with a default is optional; one without is required.
+
+```python
+from camas import Command, Param
+
+deploy = Command(
+  "terraform apply -parallelism={parallelism}",
+  cwd="infra/{environment}",
+  env={"TF_VAR_region": "{region}"},
+  params={
+    "environment": Param(str, help="staging or production"),
+    "region": Param(str, "us-west-2"),
+    "parallelism": Param(int, 10),
+  },
+)
+```
+
+Give params by position, in the order they are declared, or by flag: `camas deploy staging`, `camas deploy --environment staging` and `camas deploy --environment=staging` do the same thing. `camas deploy --help` lists the params.
+
 <hr>
 <details><summary>Worked example</summary>
 
@@ -646,9 +665,11 @@ $ camas 'build | flash'
 <details><summary>Reference</summary>
 
 - [`Command`](#command) and [`CommandBody`](#commandbody): the fields, and what a body may hold
+- [`Param`](#param): a param's type, default and help
 - [`camas_command`](#camas_command) and [`camas_list`](#camas_list): the MCP tools
 - [Path scoping](#path-scoping): a Command never runs scoped, so `{paths}` takes the node's `paths=`, or `.`
 - [#368](https://github.com/JPHutchins/camas/issues/368): the design, its prior art, and its decision record
+- [#396](https://github.com/JPHutchins/camas/issues/396): the design and decision record for params
 - [`uv run`'s signal handling](https://github.com/astral-sh/uv/blob/main/crates/uv-command-support/src/child.rs): the model for how camas relays Ctrl-C and other signals
 - [Cracauer, "Proper handling of SIGINT/SIGQUIT"](https://web.archive.org/web/2023/https://www.cons.org/cracauer/sigint.html): why camas exits by the signal the program died of
 
@@ -662,6 +683,7 @@ An agent runs a `Command` with the [`camas_command`](#camas_command) MCP tool, n
 - `camas_list` reports Commands under `commands`, apart from `tasks`. `camas_run` refuses a Command's name and points to `camas_command`.
 - `camas_command` is a separate tool, marked destructive, so permission to run `camas_run` does not extend to it: Claude Code's permission rules match MCP tools by name, not by arguments.
 - `input=` is written to the program's stdin to answer its prompts, for a single-`Task` or `Pipe` body. `args=` are passed through like `--`, for a single-`Task` body. The report defaults to `verbosity="full"`, all output, where `camas_run` defaults to `"failures"`.
+- `params=` fills a Command's params by name, such as `{"version": "0.1.33"}`. A string is read the way the CLI reads a value, so `"5"` fills an `int` param. A number fills only an `int` or `float` param, and an `int` param refuses `1.5`. `true` and `false` are refused. A missing required param, an unknown name, or a value of the wrong type is an error before anything runs. `camas_list` reports each Command's `params`: name, type, whether it is required, default, and help.
 - A Command must exit on its own: there is no interactive session and no timeout ([#66](https://github.com/JPHutchins/camas/issues/66)), so a program that runs until Ctrl-C, like a dev server or a log monitor, does not return.
 - No `Config` task can hold a Command, so `check`, CI, the gate, and the fix hook never run one.
 - On the CLI under an agent, `camas flash` still runs attached, with the agent's pipe as its terminal.
