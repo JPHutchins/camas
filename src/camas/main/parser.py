@@ -203,7 +203,7 @@ class CamasArgumentParser(argparse.ArgumentParser):
 
 def build_parser(
 	state: TasksState = EMPTY_STATE, *, camas_version: bool = True
-) -> argparse.ArgumentParser:
+) -> CamasArgumentParser:
 	"""
 	>>> from camas import Task
 	>>> from camas.main.state import LoadOk

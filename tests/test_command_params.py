@@ -74,10 +74,11 @@ def test_param_types_and_defaults_are_checked() -> None:
 		Param(bool, True)
 	with pytest.raises(TypeError, match=r"must be an int, got True"):
 		Param(int, True)
+	union: Any = int | None
 	with pytest.raises(
 		TypeError, match=r"a Param type is str, int or float, not (Union|int \| None)$"
 	):
-		Param(int | None)  # type: ignore[call-overload]  # ty: ignore[no-matching-overload]
+		Param(union)  # ty: ignore[no-matching-overload]
 	assert Param(float, 2).default == 2.0
 	assert hash(Param(str, "a")) == hash(Param(str, "a"))
 
