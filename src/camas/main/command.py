@@ -235,11 +235,13 @@ def placeholder_warnings(commands: Mapping[str, Command]) -> tuple[str, ...]:
 	...     {"flash": Command("probe-rs --chip {chip}", params={"chip": Param(str), "speed": Param(int, 1)})}
 	... )
 	("command 'flash' declares param 'speed' but its body never uses {speed}",)
+	>>> placeholder_warnings({"echo": Command("sh -c 'echo ${x}'", params={"x": Param(str)})})
+	("command 'echo' declares param 'x' but its body never uses {x}",)
 	"""
 	return tuple(
 		warning
 		for name, command in sorted(commands.items())
-		for used in (placeholders(command, PLACEHOLDER),)
+		for used in (placeholders(command, SHELL_UNEXPANDED_PLACEHOLDER),)
 		for warning in (
 			*(
 				f"command {name!r} runs {token} literally: declare it in params= to fill it"

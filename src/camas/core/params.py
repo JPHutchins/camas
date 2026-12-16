@@ -31,6 +31,8 @@ if TYPE_CHECKING:
 
 PARAM_TOKEN: Final = re.compile(r"(?<!\$)\{(\w+)\}")
 
+NON_SHELL_PARAM_TOKEN: Final = re.compile(r"\{(\w+)\}")
+
 
 class Surface(Enum):
 	"""Where a param's value comes from."""
@@ -186,6 +188,8 @@ def substituted(node: TaskNode, values: Mapping[str, ParamValue]) -> TaskNode:
 	True
 	>>> substituted(Task("sh -c 'echo ${x} {x}'"), {"x": 1}).cmd  # type: ignore[union-attr]
 	('sh', '-c', 'echo ${x} 1')
+	>>> substituted(Task("probe-rs run", env={"PROBE": "${PROBE}"}), {"PROBE": "jlink"}).env
+	{'PROBE': '$jlink'}
 	>>> (node := Task("echo {x}")) is substituted(node, {})
 	True
 	"""
@@ -197,8 +201,15 @@ def substituted(node: TaskNode, values: Mapping[str, ParamValue]) -> TaskNode:
 			return dataclasses.replace(
 				node,
 				cmd=substituted_cmd(cmd, texts),
-				env={key: substituted_text(value, texts) for key, value in env.items()},
-				cwd=Path(substituted_text(str(cwd), texts)) if cwd is not None else None,
+				env={
+					key: substituted_text(value, texts, NON_SHELL_PARAM_TOKEN)
+					for key, value in env.items()
+				},
+				cwd=(
+					Path(substituted_text(str(cwd), texts, NON_SHELL_PARAM_TOKEN))
+					if cwd is not None
+					else None
+				),
 			)
 		case Sequential() | Parallel() | Pipe():
 			return rebuilt(node, *(substituted(child, values) for child in node.tasks))
@@ -217,12 +228,12 @@ def substituted_cmd(cmd: str | tuple[str, ...], texts: Mapping[str, str]) -> str
 		case str():
 			if not any(f"{{{name}}}" in cmd for name in texts):
 				return cmd
-			return tuple(substituted_text(token, texts) for token in shlex.split(cmd))
+			return tuple(substituted_text(token, texts, PARAM_TOKEN) for token in shlex.split(cmd))
 		case tuple():
-			return tuple(substituted_text(token, texts) for token in cmd)
+			return tuple(substituted_text(token, texts, PARAM_TOKEN) for token in cmd)
 		case _:
 			assert_never(cmd)
 
 
-def substituted_text(text: str, texts: Mapping[str, str]) -> str:
-	return PARAM_TOKEN.sub(lambda match: texts.get(match[1], match[0]), text)
+def substituted_text(text: str, texts: Mapping[str, str], token: re.Pattern[str]) -> str:
+	return token.sub(lambda match: texts.get(match[1], match[0]), text)
