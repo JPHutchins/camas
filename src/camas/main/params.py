@@ -3,6 +3,7 @@
 
 from __future__ import annotations
 
+import argparse
 import re
 from typing import TYPE_CHECKING, Final
 
@@ -10,7 +11,6 @@ from ..core.params import Surface, filled, spelled
 from ..v0.command import Required
 
 if TYPE_CHECKING:
-	import argparse
 	from collections.abc import Mapping, Sequence
 
 	from ..v0.command import AnyParam, Command, ParamValue
@@ -30,13 +30,13 @@ def flag_spellings(name: str) -> tuple[str, ...]:
 
 
 def add_param_flags(parser: argparse.ArgumentParser, params: Mapping[str, AnyParam]) -> None:
-	for name, param in params.items():
+	for name in params:
 		parser.add_argument(
 			*flag_spellings(name),
 			dest=f"{PARAM_DEST}{name}",
 			default=None,
 			metavar="VALUE",
-			help=param.help,
+			help=argparse.SUPPRESS,
 		)
 
 

@@ -221,6 +221,7 @@ def build_parser(
 		prog="camas",
 		description="A task runner with parallel execution, matrix expansion, MCP, and pluggable output effects.",
 		formatter_class=argparse.RawDescriptionHelpFormatter,
+		allow_abbrev=False,
 	)
 	parser.state = state
 	parser.add_argument(

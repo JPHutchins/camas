@@ -23,6 +23,7 @@ from camas.main.state import LoadErr, LoadOk
 if TYPE_CHECKING:
 	from collections.abc import Mapping
 
+	from camas.main.state import TasksState
 	from camas.v0.effect import Effect
 	from camas.v0.task import TaskNode
 
@@ -36,7 +37,7 @@ def _state(commands: Mapping[str, Command], tasks: Mapping[str, TaskNode] | None
 	)
 
 
-def _exit_code(state: LoadOk, argv: list[str]) -> object:
+def _exit_code(state: TasksState, argv: list[str]) -> object:
 	with pytest.raises(SystemExit) as exit_info:
 		dispatch(state, argv)
 	return exit_info.value.code
@@ -239,3 +240,66 @@ def test_a_mounted_command_keeps_its_params(tmp_path: Path) -> None:
 	state = load_py_tasks_state(tmp_path / "tasks.py")
 	assert isinstance(state, LoadOk)
 	assert dict(state.commands["fw.flash"].params) == {"chip": Param(str, "a")}
+
+
+def test_a_short_param_name_is_never_read_as_an_abbreviated_camas_flag(
+	capfd: pytest.CaptureFixture[str],
+) -> None:
+	state = _state(
+		{
+			"x": Command(Task(("python", "-c", PRINT_ARGS, "{h}")), params={"h": Param(str, "1")}),
+			"release": RELEASE,
+		}
+	)
+	assert _exit_code(state, ["x", "--h", "5"]) == 0
+	assert capfd.readouterr().out.splitlines() == ["1|5"]
+	assert _exit_code(state, ["release", "--vers", "1"]) == 2
+	assert "unrecognized arguments: --vers" in capfd.readouterr().err
+
+
+def test_a_percent_sign_in_param_help_is_plain_text(capfd: pytest.CaptureFixture[str]) -> None:
+	pwm = Command(
+		Task(("python", "-c", PRINT_ARGS, "{duty}")),
+		params={"duty": Param(int, 50, help="duty cycle in % of period")},
+	)
+	assert _exit_code(_state({"pwm": pwm}), ["pwm", "--duty=20"]) == 0
+	assert capfd.readouterr().out.splitlines() == ["1|20"]
+
+
+def test_a_param_and_a_default_axis_spelled_apart_do_not_collide(
+	capfd: pytest.CaptureFixture[str],
+) -> None:
+	from camas import Config, Parallel
+
+	command = Command(
+		Task(("python", "-c", PRINT_ARGS, "{dry_chip}")), params={"dry_chip": Param(str, "a")}
+	)
+	state = _state({"c": command})._replace(
+		config=Config(default_task=Parallel(Task("t {dry-chip}"), matrix={"dry-chip": ("x",)}))
+	)
+	assert _exit_code(state, ["c", "--dry-chip=b"]) == 0
+	assert capfd.readouterr().out.splitlines() == ["1|b"]
+
+
+def test_an_unnamed_default_version_axis_hints_the_matrix_flag(
+	capsys: pytest.CaptureFixture[str],
+) -> None:
+	from camas import Config
+
+	state = _state({})._replace(
+		config=Config(default_task=Sequential(Task("echo {version}"), matrix={"version": ()}))
+	)
+	assert _exit_code(state, []) == 2
+	assert "provide it with --matrix version=VALUE" in capsys.readouterr().err
+
+
+def test_a_load_error_is_reported_before_params_are_parsed(
+	tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+	(tmp_path / "tasks.py").write_text(
+		'from camas import Command, Param\nflash = Command("f {paths}", params={"paths": Param(str)})\n'
+	)
+	state = load_py_tasks_state(tmp_path / "tasks.py")
+	assert isinstance(state, LoadErr)
+	assert _exit_code(state, ["flash", "--paths", "x", "0.1.31"]) != 0
+	assert "param 'paths' clashes with camas's --paths flag" in capsys.readouterr().err

@@ -297,7 +297,7 @@ def dispatch(state: TasksState, argv: list[str] | None = None) -> None:
 
 	match state:
 		case LoadErr() as err:
-			args = parser.parse_args(head)
+			args = lenient_args
 			if args.list or args.tree:
 				print(format_load_error_hint(err.source, err.exception))
 				sys.exit(0)
@@ -465,7 +465,10 @@ def dispatch(state: TasksState, argv: list[str] | None = None) -> None:
 
 			required_axes: Final = unfilled_required_axes(resolved)
 			if required_axes:
-				print(f"error: {format_required_axes_error(required_axes)}", file=sys.stderr)
+				print(
+					f"error: {format_required_axes_error(required_axes, named=args.expression in tasks)}",
+					file=sys.stderr,
+				)
 				sys.exit(2)
 
 			empty_variants: Final = empty_variant_labels(resolved)

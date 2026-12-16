@@ -61,7 +61,7 @@ def add_node_flags(
 	axes: Final = {
 		name: values
 		for name, values in (overridable_axes(node) if node is not None else {}).items()
-		if not is_reserved_axis(name) and name not in claimed
+		if not is_reserved_axis(name) and name.replace("-", "_") not in claimed
 	}
 	for name, values in axes.items():
 		parser.add_argument(
