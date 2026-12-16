@@ -24,7 +24,6 @@ from ..core.hook_event import NO_EVENT, event_from_stdin, record_settled, record
 from ..core.matrix import (
 	empty_variant_labels,
 	expand_matrix,
-	overridable_axes,
 	override_matrix,
 	unfilled_required_axes,
 )
@@ -52,6 +51,7 @@ from .command import (
 from .compose import load_py_tasks_state, state_from_scope
 from .effects import default_effect_names, keyed_to_run, resolve_effects, running_under_agent
 from .expression import parse_expression
+from .flags import add_node_flags, version_after_name
 from .format import (
 	format_empty_variants_error,
 	format_load_error_hint,
@@ -64,7 +64,7 @@ from .format import (
 )
 from .github_matrix import emit as emit_github_matrix
 from .init import write_starter_tasks_py
-from .parser import build_parser, is_reserved_axis, normalize_github_matrix, resolve_jobs
+from .parser import build_parser, normalize_github_matrix, resolve_jobs
 from .state import EMPTY_STATE, LoadErr, LoadOk, TasksState
 from .tasks import load_tasks
 
@@ -284,7 +284,7 @@ def dispatch(state: TasksState, argv: list[str] | None = None) -> None:
 			print_command_help(split.head[0], commands[head_command])
 			sys.exit(0)
 
-	parser: Final = build_parser(state)
+	parser: Final = build_parser(state, camas_version=not version_after_name(head))
 
 	lenient_args: Final = parser.parse_known_args(head)[0]
 	if lenient_args.init:
@@ -334,21 +334,23 @@ def dispatch(state: TasksState, argv: list[str] | None = None) -> None:
 				if isinstance(args.expression, str) and args.expression in tasks
 				else default_node
 			)
-			augmented_axes: dict[str, tuple[str, ...]] = {}
-			if axis_node is not None:
-				for name, values in overridable_axes(axis_node).items():
-					if is_reserved_axis(name):
-						continue
-					parser.add_argument(
-						f"--{name}",
-						dest=name,
-						action="store",
-						default=None,
-						metavar="VAL[,VAL...]",
-						help=f"override matrix axis {name!r} (current: {', '.join(values)})",
-					)
-					augmented_axes[name] = values
-			args = parser.parse_args(head)
+			named_command: Final = (
+				command_name(args.expression, commands)
+				if isinstance(args.expression, str)
+				else None
+			)
+			command: Final = commands[named_command] if named_command is not None else None
+			augmented_axes: Final = add_node_flags(
+				parser,
+				axis_node,
+				command.params if command is not None else {},
+				node_version=version_after_name(head),
+			)
+			args, extras = (
+				parser.parse_known_args(head)
+				if command is not None
+				else (parser.parse_args(head), [])
+			)
 
 			if args.list:
 				print_task_summary_listing(
@@ -397,15 +399,11 @@ def dispatch(state: TasksState, argv: list[str] | None = None) -> None:
 				)
 				sys.exit(0)
 
-			named_command: Final = (
-				command_name(args.expression, commands)
-				if isinstance(args.expression, str)
-				else None
-			)
-			if named_command is not None:
+			if command is not None:
 				run_command_cli(
-					commands[named_command],
+					command,
 					args,
+					extras,
 					split.passthrough,
 					parser=parser,
 					axes=augmented_axes,

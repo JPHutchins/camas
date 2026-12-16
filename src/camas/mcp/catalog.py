@@ -3,19 +3,20 @@
 
 from __future__ import annotations
 
-from typing import TYPE_CHECKING
+from typing import TYPE_CHECKING, Final
 
 from ..core.gate import strip_agent_only_pipes
 from ..core.matrix import declared_variants, expand_matrix, overridable_axes
 from ..core.timings import estimate
 from ..main.expression import to_expression
+from ..v0.command import Required
 from . import wire
 
 if TYPE_CHECKING:
 	from collections.abc import Mapping
 
 	from ..core.timings import CacheKey, Estimate, TaskTiming
-	from ..v0.command import Command
+	from ..v0.command import AnyParam, Command
 	from ..v0.config import Config
 	from ..v0.task import TaskNode
 
@@ -48,6 +49,7 @@ def to_list_response(
 				name=name,
 				help=command.help,
 				command_preview=to_expression(strip_agent_only_pipes(command.body)),
+				params=tuple(param_info(param, value) for param, value in command.params.items()),
 			)
 			for name, command in sorted(commands.items())
 		),
@@ -91,3 +93,44 @@ def task_info(
 			"slowest_s": est.slowest_s,
 		}
 	)
+
+
+def param_info(name: str, param: AnyParam) -> wire.ParamInfo:
+	"""
+	>>> from camas.v0.command import Param
+	>>> param_info("chip", Param(str, "nrf52840", help="the chip"))
+	ParamInfo(name='chip', type='str', required=False, default='nrf52840', help='the chip')
+	>>> param_info("count", Param(int)).model_dump(exclude_none=True)
+	{'name': 'count', 'type': 'int', 'required': True}
+	"""
+	return wire.ParamInfo.model_validate(
+		{
+			"name": name,
+			"type": param.type.__name__,
+			"required": isinstance(param.default, Required),
+			"default": None if isinstance(param.default, Required) else param.default,
+			"help": param.help,
+		}
+	)
+
+
+def command_line(info: wire.CommandInfo) -> str:
+	"""
+	>>> info = wire.CommandInfo(name="flash", command_preview="probe-rs run")
+	>>> command_line(info)
+	'  flash  probe-rs run'
+	>>> command_line(info.model_copy(update={
+	...     "help": "Flash it",
+	...     "params": (
+	...         wire.ParamInfo(name="chip", type="str", required=True),
+	...         wire.ParamInfo(name="speed", type="int", required=False, default=4000),
+	...     ),
+	... }))
+	'  flash  Flash it  (params: chip: str, required; speed: int = 4000)'
+	"""
+	summary: Final = info.help if info.help is not None else info.command_preview
+	params: Final = "; ".join(
+		f"{p.name}: {p.type}, required" if p.required else f"{p.name}: {p.type} = {p.default!r}"
+		for p in info.params
+	)
+	return f"  {info.name}  {summary}" + (f"  (params: {params})" if params else "")

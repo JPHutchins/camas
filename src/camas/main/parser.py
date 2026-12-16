@@ -195,7 +195,9 @@ class CamasArgumentParser(argparse.ArgumentParser):
 		return "\n\n".join(sections) + "\n"
 
 
-def build_parser(state: TasksState = EMPTY_STATE) -> argparse.ArgumentParser:
+def build_parser(
+	state: TasksState = EMPTY_STATE, *, camas_version: bool = True
+) -> argparse.ArgumentParser:
 	"""
 	>>> from camas import Task
 	>>> from camas.main.state import LoadOk
@@ -227,11 +229,14 @@ def build_parser(state: TasksState = EMPTY_STATE) -> argparse.ArgumentParser:
 		metavar=expression_metavar(tasks_for_metavar),
 		help=positional_help(config, github=github, color=color_on()),
 	)
-	parser.add_argument(
-		"--version",
-		action="version",
-		version=f"camas {importlib.metadata.version('camas')}",
-	)
+	if camas_version:
+		parser.add_argument(
+			"--version",
+			action="version",
+			version=f"camas {importlib.metadata.version('camas')}",
+			help="show camas's version and exit; after a task or command name, --version "
+			"fills that node's version axis or param",
+		)
 	preview = parser.add_mutually_exclusive_group()
 	preview.add_argument(
 		"--dry-run",
@@ -349,6 +354,8 @@ RESERVED_FLAGS: Final = frozenset(
 
 RESERVED_DESTS: Final = frozenset(f.replace("-", "_") for f in RESERVED_FLAGS) | {"expression"}
 
+NODE_VERSION: Final = "version"
+
 
 def normalize_github_matrix(argv: Sequence[str]) -> list[str]:
 	"""
@@ -377,8 +384,11 @@ def is_reserved_axis(name: str) -> bool:
 	"""
 	>>> is_reserved_axis("PY"), is_reserved_axis("dry_run"), is_reserved_axis("dry-run")
 	(False, True, True)
+	>>> is_reserved_axis("version")
+	False
 	"""
-	return name.lower().replace("-", "_") in RESERVED_DESTS
+	dest: Final = name.lower().replace("-", "_")
+	return dest in RESERVED_DESTS and dest != NODE_VERSION
 
 
 def expression_metavar(tasks: Mapping[str, TaskNode] | None) -> str:

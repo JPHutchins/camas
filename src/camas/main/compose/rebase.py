@@ -4,7 +4,6 @@
 from __future__ import annotations
 
 import sys
-from dataclasses import replace
 from pathlib import Path, PurePosixPath
 from typing import TYPE_CHECKING, cast
 
@@ -13,6 +12,7 @@ if sys.version_info >= (3, 11):
 else:  # pragma: no cover
 	from typing_extensions import assert_never
 
+from ...v0.command import rebodied
 from ...v0.task import Group, Task, rebuilt
 
 if TYPE_CHECKING:
@@ -228,9 +228,9 @@ def rebase_command(command: Command, rel: PurePosixPath, namespace: str) -> Comm
 	>>> rebased.name, rebased.cwd == Path("apps/x"), rebased.body.cwd == Path("apps/x/fw")
 	('x.run', True, True)
 	"""
-	return replace(
+	return rebodied(
 		command,
+		cast("CommandBody", rebase_tree(command.body, rel, namespace, is_root=False)),
 		name=qualify(command.name, namespace),
 		cwd=rebase_cwd(command.cwd, rel, is_root=True),
-		body=cast("CommandBody", rebase_tree(command.body, rel, namespace, is_root=False)),
 	)

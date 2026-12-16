@@ -1026,6 +1026,10 @@ Pipe the stdout of one task into the stdin of the next.
 
 <!-- GENERATED: fields camas.v0.command.Command -->
 
+#### `Param`
+
+<!-- GENERATED: fields camas.v0.command.Param -->
+
 ##### `CommandBody`
 
 <!-- GENERATED: alias camas.v0.command.CommandBody -->

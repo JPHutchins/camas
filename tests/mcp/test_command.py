@@ -9,9 +9,10 @@ from typing import TYPE_CHECKING
 
 from mcp import types
 
-from camas import Command, Config, Pipe, Task
+from camas import Command, Config, Param, Pipe, Task
 from camas.main.state import LoadErr, LoadOk
 from camas.mcp import serve
+from camas.mcp.catalog import to_list_response
 from camas.mcp.result import to_check_response
 from camas.mcp.serve import Compat, Session, ToolName
 
@@ -147,7 +148,7 @@ def test_camas_check_warns_on_command_placeholders_and_resolves_camas_command() 
 		commands={"flash": Command("probe-rs run --chip {CHIP}")},
 	)
 	assert to_check_response(state).warnings == (
-		"command 'flash' runs {CHIP} literally: a Command has no matrix axes",
+		"command 'flash' runs {CHIP} literally: declare it in params= to fill it",
 	)
 
 
@@ -169,3 +170,70 @@ def test_camas_command_tool_lists_command_names_and_is_destructive() -> None:
 	assert tool.inputSchema["properties"]["name"]["enum"] == ["flash"]
 	assert tool.annotations is not None
 	assert tool.annotations.destructiveHint is True
+
+
+PRINT_ARGS = Task(
+	("python", "-c", "import sys; print(len(sys.argv) - 1, *sys.argv[1:], sep='|')", "{version}")
+)
+
+
+def _params_session(base: Path) -> Session:
+	flash = Command(
+		"python -c \"import sys; print(len(sys.argv) - 1, *sys.argv[1:], sep='|')\" {chip} {count}",
+		params={"chip": Param(str, "nrf52840", help="the chip"), "count": Param(int, 1)},
+	)
+	release = Command(PRINT_ARGS, params={"version": Param(str)})
+	return _session({"flash": flash, "release": release}, base, config=Config(leaf_color=False))
+
+
+async def test_camas_command_fills_params(tmp_path: Path) -> None:
+	session = _params_session(tmp_path)
+	cases = (
+		({"name": "flash"}, "2|nrf52840|1"),
+		({"name": "flash", "params": {"chip": "a b", "count": "5"}}, "2|a b|5"),
+		({"name": "flash", "params": {"chip": "it's", "count": 7}}, "2|it's|7"),
+		({"name": "release", "params": {"version": "0.1.31"}, "args": ["-q"]}, "2|0.1.31|-q"),
+	)
+	for arguments, line in cases:
+		result = await serve.call(session, "camas_command", arguments)
+		assert result.isError is False, _text(result)
+		assert line in _text(result)
+
+
+async def test_camas_command_param_refusals_name_the_param(tmp_path: Path) -> None:
+	session = _params_session(tmp_path)
+	cases = (
+		({"name": "release"}, "release requires param 'version'"),
+		(
+			{"name": "flash", "params": {"chp": "x"}},
+			"flash has no param 'chp'; did you mean 'chip'?",
+		),
+		({"name": "flash", "params": {"count": "abc"}}, "param 'count' expects an int, got 'abc'"),
+		({"name": "flash", "params": {"count": 1.5}}, "param 'count' expects an int, got 1.5"),
+		({"name": "flash", "params": {"chip": 5}}, "param 'chip' expects a str, got 5"),
+		({"name": "flash", "params": {"count": True}}, "params.count"),
+		({"name": "flash", "params": {"chip": True}}, "params.chip"),
+	)
+	for arguments, message in cases:
+		result = await serve.call(session, "camas_command", arguments)
+		assert result.isError is True
+		assert message in _text(result)
+
+
+def test_camas_list_reports_command_params(tmp_path: Path) -> None:
+	session = _params_session(tmp_path)
+	assert isinstance(session.project, LoadOk)
+	listed = to_list_response({}, None, {}, expand=False, commands=session.project.commands)
+	assert [info.model_dump() for info in listed.commands[0].params] == [
+		{
+			"name": "chip",
+			"type": "str",
+			"required": False,
+			"default": "nrf52840",
+			"help": "the chip",
+		},
+		{"name": "count", "type": "int", "required": False, "default": 1, "help": None},
+	]
+	text = _text(serve.list_call(session, {}))
+	assert "  (params: chip: str = 'nrf52840'; count: int = 1)" in text
+	assert "(params: version: str, required)" in text

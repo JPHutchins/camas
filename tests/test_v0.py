@@ -40,6 +40,7 @@ HEADLINE: Final = frozenset(
 		"Effect",
 		"GIT_PORCELAIN",
 		"Parallel",
+		"Param",
 		"Pipe",
 		"Project",
 		"Sequential",

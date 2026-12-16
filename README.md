@@ -620,10 +620,12 @@ When you run a command it behaves as if you typed the program yourself. Ctrl-C g
 <details><summary>Worked example</summary>
 
 ```python
-from camas import Command, Task
+from camas import Command, Param, Task
 build = Task(("python", "-c", "print('built')"))
 flash = Command(
-    build + Task(("python", "-c", "print('flashed')")),
+    build,
+    ("python", "-c", "import sys; print('flashed', sys.argv[1])", "{chip}"),
+    params={"chip": Param(str, "nrf52840", help="the target chip")},
     help="Build, then flash the board",
 )
 monitor = Command(("python", "-c", "import sys; print('monitor', *sys.argv[1:])"))
@@ -631,8 +633,9 @@ monitor = Command(("python", "-c", "import sys; print('monitor', *sys.argv[1:])"
 
 ```console
 $ camas --list
-$ camas flash --dry-run
+$ camas flash --dry-run --chip=nrf5340
 $ camas flash
+$ camas flash nrf5340
 $ camas monitor -- --baud 115200
 $ camas 'build | flash'
 ```
@@ -1470,15 +1473,17 @@ A side-effectful action or interactive program, run attached to the terminal.
 
 Raises:
 
-- `ValueError`: when the body holds a `Parallel`, a fan-out, or a `Project`.
+- `ValueError`: when the body holds a `Parallel`, a fan-out, or a `Project`, or a param is misnamed or required after an optional one.
 
 | `Command` | Type | Default | |
 |---|---|---|---|
-| `body` | `str \| tuple[str, ...] \| CommandBody` → `CommandBody` | required | What runs, attached to the terminal; a string or argv tuple becomes a `Task`. |
+| `body` | `CommandStep` → `CommandBody` | required | What runs, attached to the terminal; a string or argv tuple becomes a `Task`, and several steps a `Sequential`. |
+| `*steps` | `CommandStep` |  |  |
 | `name` | `str \| None` | `None` | Renames a module-level binding. |
 | `env` | `Mapping[str, str]` | `MappingProxyType({})` | Variables the body's leaves inherit. |
 | `cwd` | `str \| Path \| None` → `Path \| None` | `None` | A default working directory for the body's leaves. |
 | `help` | `str \| None` | `None` | A description of the command. |
+| `params` | `Mapping[str, AnyParam]` | `MappingProxyType({})` | Typed values the CLI and MCP fill, by position in this order or by name. |
 
 <hr>
 <details><summary><code>Command</code> examples</summary>
@@ -1490,12 +1495,53 @@ Command(body=Task(cmd='cargo run --release', name=None, env={}, cwd=None), name=
 True
 >>> Command(Task("build") + Task("flash")).body == Sequential("build", "flash")
 True
+>>> Command("build", ("probe-rs", "run")).body == Sequential("build", Task(("probe-rs", "run")))
+True
 >>> Command(Parallel("a", "b"))  # type: ignore[arg-type]
 Traceback (most recent call last):
     ...
 ValueError: a Command body cannot hold a Parallel: its children would share one terminal
 >>> hash(Command("a", env={"K": "v"})) == hash(Command("a", env={"K": "v"}))
 True
+>>> dict(Command("probe-rs run --chip {chip}", params={"chip": Param(str, "nrf52840")}).params)
+{'chip': Param(str, 'nrf52840')}
+```
+
+</details>
+<hr>
+
+#### `Param`
+
+A typed value the CLI or MCP fills for a `Command`, substituted at `{name}`.
+
+Raises:
+
+- `TypeError`: when `type` is not `str`, `int` or `float`, or `default` does not match it.
+
+| `Param` | Type | Default | |
+|---|---|---|---|
+| `type` | `builtins.type[str \| int \| float]` → `builtins.type[T]` | required | What a CLI token or MCP string parses with: `str`, `int` or `float`. |
+| `default` | `ParamValue \| Required` → `T \| Required` | `Required()` | The value when none is given; without one, the param is required. |
+| `help` | `str \| None` | `None` | A description of the param. |
+
+<hr>
+<details><summary><code>Param</code> examples</summary>
+
+```pycon
+>>> Param(str, "nrf52840", help="the target chip")
+Param(str, 'nrf52840', help='the target chip')
+>>> Param(int)
+Param(int)
+>>> Param(float, 1).default
+1.0
+>>> Param(int, "x")  # type: ignore[arg-type]  # ty: ignore[no-matching-overload]
+Traceback (most recent call last):
+    ...
+TypeError: a Param(int) default must be an int, got 'x'
+>>> Param(bool, True)
+Traceback (most recent call last):
+    ...
+TypeError: a Param type is str, int or float, not bool
 ```
 
 </details>
@@ -2226,6 +2272,7 @@ from camas import (
     Config,
     Effect,
     Parallel,
+    Param,
     Pipe,
     Project,
     Sequential,
@@ -2239,6 +2286,7 @@ from camas import (
 ```python
 from camas.v0 import (
     Command,
+    Param,
     Agent,
     Claude,
     Config,
@@ -2277,7 +2325,8 @@ positional arguments:
 
 options:
   -h, --help            show this help message and exit
-  --version             show program's version number and exit
+  --version             show camas's version and exit; after a task or command name, --version
+                        fills that node's version axis or param
   --dry-run             print the task tree without executing
   --github-matrix [SHAPE]
                         emit the task's fan-out as GitHub Actions strategy.matrix JSON and exit

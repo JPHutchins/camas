@@ -30,6 +30,7 @@ from ...v0.task import (
 	ref_problem,
 )
 from ..effects import running_under_agent
+from ..flags import reject_reserved_params
 from ..state import LoadErr, LoadOk
 from ..tasks import (
 	anonymous_config_field_warnings,
@@ -270,6 +271,7 @@ def _compose_scope(
 	merged: Final = {**own.tasks, **namespaces}
 	merged_commands: Final = {**own.commands, **command_namespaces}
 	reject_reserved_names({**merged, **merged_commands})
+	reject_reserved_params(merged_commands)
 	return own._replace(tasks=merged, commands=merged_commands)
 
 

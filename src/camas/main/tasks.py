@@ -4,7 +4,6 @@
 from __future__ import annotations
 
 import sys
-from dataclasses import replace
 from typing import TYPE_CHECKING, Any, Final, TypeGuard, cast
 
 if sys.version_info >= (3, 11):
@@ -15,7 +14,7 @@ else:  # pragma: no cover
 	import tomli as tomllib
 	from typing_extensions import assert_never
 
-from ..v0.command import Command, CommandBody
+from ..v0.command import Command, CommandBody, rebodied
 from ..v0.config import Agent, Config
 from ..v0.effect import Effect
 from ..v0.task import Group, Parallel, Pipe, Sequential, Task, TaskNode, rebuilt, reject_refs
@@ -224,10 +223,11 @@ def name_scope_commands(scope: Mapping[str, object]) -> dict[str, Command]:
 def labeled_command(
 	command: Command, label: str, promote: Callable[[TaskNode], TaskNode]
 ) -> Command:
-	return replace(
+	return rebodied(
 		command,
+		cast("CommandBody", assign_key_name(promote(command.body), label)),
 		name=label,
-		body=cast("CommandBody", assign_key_name(promote(command.body), label)),
+		cwd=command.cwd,
 	)
 
 

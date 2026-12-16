@@ -126,7 +126,9 @@ def format_required_axes_error(names: tuple[str, ...]) -> str:
 	>>> format_required_axes_error(("PY",))
 	"matrix axis 'PY' is required but unset — provide it with --PY VALUE"
 	>>> format_required_axes_error(("version",))
-	"matrix axis 'version' is required but unset — provide it with --matrix version=VALUE"
+	"matrix axis 'version' is required but unset — provide it with --version VALUE"
+	>>> format_required_axes_error(("jobs",))
+	"matrix axis 'jobs' is required but unset — provide it with --matrix jobs=VALUE"
 	>>> format_required_axes_error(("a", "b"))
 	"matrix axes 'a', 'b' are required but unset — provide them with --a VALUE --b VALUE"
 	"""

@@ -61,7 +61,7 @@ def test_release_bumps_commits_and_tags(repo: Path) -> None:
 	assert _git(repo, "log", "-1", "--format=%s") == "release: 0.2.0"
 	assert "0.2.0" in _git(repo, "tag", "--list")
 	assert _git(repo, "status", "--porcelain") == ""
-	assert "git push origin main 0.2.0" in result.stdout
+	assert result.stdout == "release: 0.1.0 -> 0.2.0 committed and tagged\n"
 
 
 def test_release_rejects_non_main_branch(repo: Path) -> None:

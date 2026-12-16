@@ -17,6 +17,7 @@ else:  # pragma: no cover
 from ..core.attached import Exited, Signaled, die_of, run_attached, scoped_body
 from ..core.color import BOLD_CYAN, CAMAS_VIOLET
 from ..core.gate import strip_agent_only_pipes
+from ..core.params import substituted
 from ..core.render import color_on, print_tree
 from ..core.scope import PATHS_TOKEN, with_default_paths
 from ..core.traversal import flatten_leaves
@@ -24,14 +25,15 @@ from ..v0.task import Task
 from .argv import apply_passthrough
 from .color import maybe_color
 from .format import colorize_summary, task_summary
+from .params import PARAM_DEST, cli_values, params_listing, unknown_flags, usage_params
 
 if TYPE_CHECKING:
 	import argparse
-	from collections.abc import Collection, Mapping
+	from collections.abc import Collection, Mapping, Sequence
 	from pathlib import Path
 
 	from ..core.attached import Outcome
-	from ..v0.command import Command
+	from ..v0.command import Command, ParamValue
 	from ..v0.task import TaskNode
 
 
@@ -54,6 +56,7 @@ def command_name(token: str, commands: Mapping[str, Command]) -> str | None:
 def run_command_cli(
 	command: Command,
 	args: argparse.Namespace,
+	extras: Sequence[str],
 	passthrough: tuple[str, ...],
 	*,
 	parser: argparse.ArgumentParser,
@@ -64,8 +67,13 @@ def run_command_cli(
 	if refused is not None:
 		print(f"error: {refused} does not apply to a Command", file=sys.stderr)
 		sys.exit(2)
+	unknown: Final = unknown_flags(extras)
+	if unknown:
+		parser.error(f"unrecognized arguments: {' '.join(unknown)}")
 	try:
-		node: Final = command_node(command, passthrough)
+		node: Final = command_node(
+			command, passthrough, cli_values(args.expression, command, args, extras)
+		)
 	except ValueError as e:
 		print(f"error: {e}", file=sys.stderr)
 		sys.exit(2)
@@ -89,7 +97,9 @@ def refused_flag(
 		(
 			f"--{dest}" if dest in axes else f"--{dest.replace('_', '-')}"
 			for dest, value in vars(args).items()
-			if dest not in TOLERATED_ARGUMENTS and value != parser.get_default(dest)
+			if dest not in TOLERATED_ARGUMENTS
+			and not dest.startswith(PARAM_DEST)
+			and value != parser.get_default(dest)
 		),
 		None,
 	)
@@ -115,16 +125,20 @@ def composed_command(expression: str, commands: Collection[str]) -> str | None:
 	return None
 
 
-def command_node(command: Command, passthrough: tuple[str, ...]) -> TaskNode:
+def command_node(
+	command: Command, passthrough: tuple[str, ...], values: Mapping[str, ParamValue]
+) -> TaskNode:
 	"""
 	>>> from camas.v0.command import Command
 	>>> from camas.v0.task import Pipe
-	>>> command_node(Command("pytest"), ("-x",))
+	>>> command_node(Command("pytest"), ("-x",), {})
 	Task(cmd='pytest -x', name=None, env={}, cwd=None)
-	>>> command_node(Command(Pipe("lint", "sarif", agent_only=True)), ()) == Pipe("lint")
+	>>> command_node(Command(Pipe("lint", "sarif", agent_only=True)), (), {}) == Pipe("lint")
 	True
+	>>> command_node(Command("flash {paths} --chip {chip}"), ("-v",), {"chip": "a b"})
+	Task(cmd=('flash', '.', '--chip', 'a b', '-v'), name=None, env={}, cwd=None)
 	"""
-	scoped: Final = with_default_paths(collapsed_body(command))
+	scoped: Final = substituted(with_default_paths(collapsed_body(command)), values)
 	return apply_passthrough(scoped, passthrough) if passthrough else scoped
 
 
@@ -150,10 +164,12 @@ def exit_with(outcome: Outcome) -> NoReturn:
 
 def print_command_help(name: str, command: Command) -> None:
 	passthrough: Final = " [-- ARG ...]" if isinstance(command.body, Task) else ""
-	print(f"usage: camas {name} [-h] [--dry-run]{passthrough}")
+	print(f"usage: camas {name} [-h] [--dry-run]{usage_params(command.params)}{passthrough}")
 	if command.help is not None:
 		print()
 		print(command.help)
+	for line in ("", *params_listing(command.params)) if command.params else ():
+		print(line)
 	print()
 	print_tree(collapsed_body(command), show_cmd=True)
 
@@ -206,33 +222,54 @@ def summary(command: Command, color: bool) -> str:
 
 def placeholder_warnings(commands: Mapping[str, Command]) -> tuple[str, ...]:
 	"""
-	>>> from camas.v0.command import Command
+	>>> from camas.v0.command import Command, Param
 	>>> placeholder_warnings({"flash": Command("probe-rs run --chip {CHIP} {paths}")})
-	("command 'flash' runs {CHIP} literally: a Command has no matrix axes",)
+	("command 'flash' runs {CHIP} literally: declare it in params= to fill it",)
 	>>> placeholder_warnings({"flash": Command("probe-rs run", env={"PROBE": "{PROBE}"})})
-	("command 'flash' runs {PROBE} literally: a Command has no matrix axes",)
+	("command 'flash' runs {PROBE} literally: declare it in params= to fill it",)
 	>>> placeholder_warnings({"flash": Command("sh -c 'cd ${HOME}'", cwd="boards/{CHIP}")})
-	("command 'flash' runs {CHIP} literally: a Command has no matrix axes",)
+	("command 'flash' runs {CHIP} literally: declare it in params= to fill it",)
 	>>> placeholder_warnings({"flash": Command("probe-rs run", env={"PROBE": "${PROBE}"})})
-	("command 'flash' runs {PROBE} literally: a Command has no matrix axes",)
+	("command 'flash' runs {PROBE} literally: declare it in params= to fill it",)
 	>>> from camas.v0.task import Pipe
 	>>> placeholder_warnings({"report": Command(Pipe("lint", "conv {CHIP}", agent_only=True))})
 	()
+	>>> placeholder_warnings(
+	...     {"flash": Command("probe-rs --chip {chip}", params={"chip": Param(str), "speed": Param(int, 1)})}
+	... )
+	("command 'flash' declares param 'speed' but its body never uses {speed}",)
 	"""
 	return tuple(
-		f"command {name!r} runs {token} literally: a Command has no matrix axes"
+		warning
 		for name, command in sorted(commands.items())
-		for token in sorted(literal_placeholders(command))
+		for warning in (
+			*(
+				f"command {name!r} runs {token} literally: declare it in params= to fill it"
+				for token in sorted(literal_placeholders(command))
+			),
+			*(
+				f"command {name!r} declares param {param!r} but its body never uses {{{param}}}"
+				for param in command.params
+				if f"{{{param}}}" not in placeholders(command, PLACEHOLDER)
+			),
+		)
 	)
 
 
 def literal_placeholders(command: Command) -> set[str]:
+	return placeholders(command, SHELL_UNEXPANDED_PLACEHOLDER) - {
+		PATHS_TOKEN,
+		*(f"{{{param}}}" for param in command.params),
+	}
+
+
+def placeholders(command: Command, in_cmd: re.Pattern[str]) -> set[str]:
 	body: Final = collapsed_body(command)
 	unexpanded: Final = (
 		*(value for info in flatten_leaves(body) for value in info.task.env.values()),
 		*(str(info.task.cwd) for info in flatten_leaves(body) if info.task.cwd is not None),
 	)
 	return {
-		*SHELL_UNEXPANDED_PLACEHOLDER.findall(task_summary(body, frozenset())),
+		*in_cmd.findall(task_summary(body, frozenset())),
 		*(token for text in unexpanded for token in PLACEHOLDER.findall(text)),
-	} - {PATHS_TOKEN}
+	}

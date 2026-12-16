@@ -34,6 +34,7 @@ from camas import (
 	Config,
 	Effect,
 	Parallel,
+	Param,
 	Pipe,
 	Sequential,
 	Task,
@@ -141,7 +142,13 @@ diagnostics = Pipe(
 
 # Command(body) is a side-effectful action or interactive program: on the CLI it runs attached
 # to the terminal, as if typed; over MCP, camas_command runs it. It never composes into a task.
-greet_interactively = Command(Task("python -c \"input('name? ')\""))
+# Several steps run in sequence. Each Param in params= fills {name} with one typed value: by
+# position or flag on the CLI (camas greet_interactively --greeting=hey), by name over MCP.
+greet_interactively = Command(
+	Task("python -c \"input('name? ')\""),
+	("python", "-c", "import sys; print(sys.argv[1])", "{greeting}"),
+	params={"greeting": Param(str, default="hello", help="what to say after the prompt")},
+)
 
 # by_suffix(suffixes, default=...) builds a paths= callable: it filters the changed files by
 # extension on a scoped run, and returns default on a full run (never empty, for the reason
