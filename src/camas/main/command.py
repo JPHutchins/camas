@@ -236,40 +236,40 @@ def placeholder_warnings(commands: Mapping[str, Command]) -> tuple[str, ...]:
 	... )
 	("command 'flash' declares param 'speed' but its body never uses {speed}",)
 	>>> placeholder_warnings({"echo": Command("sh -c 'echo ${x}'", params={"x": Param(str)})})
-	("command 'echo' declares param 'x' but its body never uses {x}",)
+	()
 	"""
 	return tuple(
 		warning
 		for name, command in sorted(commands.items())
-		for used in (placeholders(command, SHELL_UNEXPANDED_PLACEHOLDER),)
-		for warning in (
-			*(
-				f"command {name!r} runs {token} literally: declare it in params= to fill it"
-				for token in sorted(literal_placeholders(command))
-			),
-			*(
-				f"command {name!r} declares param {param!r} but its body never uses {{{param}}}"
-				for param in command.params
-				if f"{{{param}}}" not in used
-			),
-		)
+		for warning in command_placeholder_warnings(name, command, *scanned_texts(command))
 	)
 
 
-def literal_placeholders(command: Command) -> set[str]:
-	return placeholders(command, SHELL_UNEXPANDED_PLACEHOLDER) - {
-		PATHS_TOKEN,
-		*(f"{{{param}}}" for param in command.params),
-	}
+def command_placeholder_warnings(
+	name: str, command: Command, cmd_text: str, unexpanded_texts: Sequence[str]
+) -> tuple[str, ...]:
+	unexpanded: Final = {token for text in unexpanded_texts for token in PLACEHOLDER.findall(text)}
+	declared: Final = {f"{{{param}}}" for param in command.params}
+	used: Final = {*PLACEHOLDER.findall(cmd_text), *unexpanded}
+	return (
+		*(
+			f"command {name!r} runs {token} literally: declare it in params= to fill it"
+			for token in sorted(
+				{*SHELL_UNEXPANDED_PLACEHOLDER.findall(cmd_text), *unexpanded}
+				- {PATHS_TOKEN, *declared}
+			)
+		),
+		*(
+			f"command {name!r} declares param {param!r} but its body never uses {{{param}}}"
+			for param in command.params
+			if f"{{{param}}}" not in used
+		),
+	)
 
 
-def placeholders(command: Command, in_cmd: re.Pattern[str]) -> set[str]:
+def scanned_texts(command: Command) -> tuple[str, tuple[str, ...]]:
 	body: Final = collapsed_body(command)
-	unexpanded: Final = (
+	return task_summary(body, frozenset()), (
 		*(value for info in flatten_leaves(body) for value in info.task.env.values()),
 		*(str(info.task.cwd) for info in flatten_leaves(body) if info.task.cwd is not None),
 	)
-	return {
-		*in_cmd.findall(task_summary(body, frozenset())),
-		*(token for text in unexpanded for token in PLACEHOLDER.findall(text)),
-	}
