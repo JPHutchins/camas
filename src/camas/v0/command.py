@@ -6,6 +6,7 @@
 from __future__ import annotations
 
 import builtins
+from collections import OrderedDict
 from dataclasses import dataclass
 from pathlib import Path
 from types import MappingProxyType
@@ -111,7 +112,9 @@ class Param(Generic[T]):
 		help: str | None = None,
 	) -> None:
 		if type not in ACCEPTED_VALUES:
-			raise TypeError(f"a Param type is str, int or float, not {type.__name__}")
+			raise TypeError(
+				f"a Param type is str, int or float, not {getattr(type, '__name__', repr(type))}"
+			)
 		if (
 			not isinstance(default, Required)
 			and builtins.type(default) not in ACCEPTED_VALUES[type]
@@ -261,7 +264,7 @@ class Command:
 		put(self, "env", env)
 		put(self, "cwd", Path(cwd) if isinstance(cwd, str) else cwd)
 		put(self, "help", help)
-		put(self, "params", MappingProxyType(dict(params)))
+		put(self, "params", MappingProxyType(OrderedDict(params)))
 
 	def __hash__(self) -> int:
 		return hash(

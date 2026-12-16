@@ -74,8 +74,22 @@ def test_param_types_and_defaults_are_checked() -> None:
 		Param(bool, True)
 	with pytest.raises(TypeError, match=r"must be an int, got True"):
 		Param(int, True)
+	with pytest.raises(
+		TypeError, match=r"a Param type is str, int or float, not (Union|int \| None)$"
+	):
+		Param(int | None)  # type: ignore[call-overload]  # ty: ignore[no-matching-overload]
 	assert Param(float, 2).default == 2.0
 	assert hash(Param(str, "a")) == hash(Param(str, "a"))
+
+
+def test_param_order_is_part_of_command_equality() -> None:
+	chip, speed = Param(str, "nrf52840"), Param(int, 4000)
+	in_order = Command("f {chip} {speed}", params={"chip": chip, "speed": speed})
+	assert in_order != Command("f {chip} {speed}", params={"speed": speed, "chip": chip})
+	assert in_order == Command("f {chip} {speed}", params={"chip": chip, "speed": speed})
+	assert hash(in_order) == hash(
+		Command("f {chip} {speed}", params={"chip": chip, "speed": speed})
+	)
 
 
 def test_param_names_and_order_are_checked() -> None:
