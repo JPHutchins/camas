@@ -223,11 +223,19 @@ def test_a_param_sharing_a_default_axis_name_wins_over_the_axis(
 def test_camas_version_is_read_by_position(capsys: pytest.CaptureFixture[str]) -> None:
 	camas_version = f"camas {importlib.metadata.version('camas')}"
 	lint = _state({"release": RELEASE}, {"lint": Task("ruff check .")})
-	for argv in (["--version"], ["--version", "release"], ["--version", "lint"]):
+	for argv in (
+		["--version"],
+		["--version", "release"],
+		["--version", "lint"],
+		["--jobs", "2", "--version"],
+		["--version", "release", "--version=1"],
+		["--version", "release", "--version", "1"],
+	):
 		assert _exit_code(lint, argv) == 0
 		assert capsys.readouterr().out.strip() == camas_version
-	assert _exit_code(lint, ["lint", "--version"]) == 2
-	assert "unrecognized arguments: --version" in capsys.readouterr().err
+	for argv in (["lint", "--version"], ["lint + lint", "--version"]):
+		assert _exit_code(lint, argv) == 2
+		assert "unrecognized arguments: --version" in capsys.readouterr().err
 
 
 def test_a_task_version_axis_is_filled_after_its_name(capsys: pytest.CaptureFixture[str]) -> None:

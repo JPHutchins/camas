@@ -25,11 +25,19 @@ def version_after_name(head: Sequence[str]) -> bool:
 	(True, False)
 	>>> version_after_name(["--dry-run", "--effects", "--version"])
 	False
+	>>> version_after_name(["--version", "release", "--version=1"])
+	False
 	"""
 	name: Final = name_index(head, 0)
-	return name is not None and any(
-		token == "--version" or token.startswith("--version=") for token in head[name + 1 :]
+	return (
+		name is not None
+		and not any(map(is_version_flag, head[:name]))
+		and any(map(is_version_flag, head[name + 1 :]))
 	)
+
+
+def is_version_flag(token: str) -> bool:
+	return token == "--version" or token.startswith("--version=")
 
 
 def name_index(head: Sequence[str], start: int) -> int | None:
