@@ -297,7 +297,9 @@ def dispatch(state: TasksState, argv: list[str] | None = None) -> None:
 
 	match state:
 		case LoadErr() as err:
-			args = lenient_args
+			args, extras = parser.parse_known_args(head)
+			if args.expression is None and extras:
+				parser.error(f"unrecognized arguments: {' '.join(extras)}")
 			if args.list or args.tree:
 				print(format_load_error_hint(err.source, err.exception))
 				sys.exit(0)
