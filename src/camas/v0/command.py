@@ -6,6 +6,7 @@
 from __future__ import annotations
 
 import builtins
+import re
 from collections import OrderedDict
 from dataclasses import dataclass
 from pathlib import Path
@@ -146,18 +147,22 @@ AnyParam: TypeAlias = "Param[str] | Param[int] | Param[float]"
 
 _NO_PARAMS: Mapping[str, AnyParam] = MappingProxyType({})
 
+_PARAM_NAME: Final = re.compile(r"[^\W\d_]\w*")
+
 
 def params_problem(params: Mapping[str, AnyParam]) -> str | None:
 	"""
 	>>> params_problem({"chip": Param(str), "speed": Param(int, 4000)})
 	>>> params_problem({"my-chip": Param(str)})
-	"a param name is a snake_case identifier, not 'my-chip'"
+	"a param name is a letter then letters, digits or _, not 'my-chip'"
+	>>> params_problem({"_x": Param(str)})
+	"a param name is a letter then letters, digits or _, not '_x'"
 	>>> params_problem({"speed": Param(int, 4000), "chip": Param(str)})
 	"required param 'chip' follows an optional one"
 	"""
-	misnamed: Final = next((name for name in params if not name.isidentifier()), None)
+	misnamed: Final = next((name for name in params if not _PARAM_NAME.fullmatch(name)), None)
 	if misnamed is not None:
-		return f"a param name is a snake_case identifier, not {misnamed!r}"
+		return f"a param name is a letter then letters, digits or _, not {misnamed!r}"
 	required: Final = tuple(isinstance(param.default, Required) for param in params.values())
 	return next(
 		(

@@ -96,11 +96,21 @@ def test_param_order_is_part_of_command_equality() -> None:
 def test_param_names_and_order_are_checked() -> None:
 	with pytest.raises(ValueError, match="required param 'chip' follows an optional one"):
 		Command("x", params={"speed": Param(int, 1), "chip": Param(str)})
-	for bad in ("my-chip", "1chip", "chip name"):
-		with pytest.raises(
-			ValueError, match=f"a param name is a snake_case identifier, not {bad!r}"
-		):
+	for bad in ("my-chip", "1chip", "chip name", "_x", "a\u0301"):
+		with pytest.raises(ValueError) as raised:
 			Command("x", params={bad: Param(str)})
+		assert (
+			str(raised.value) == f"a param name is a letter then letters, digits or _, not {bad!r}"
+		)
+	for good in ("chip", "CHIP", "DRY_RUN", "時間", "x2"):
+		assert tuple(Command("x {" + good + "}", params={good: Param(str)}).params) == (good,)
+
+
+def test_a_unicode_param_fills_by_position_and_by_flag(capfd: pytest.CaptureFixture[str]) -> None:
+	jikan = Command(Task(("python", "-c", PRINT_ARGS, "{時間}")), params={"時間": Param(str)})
+	for argv in (["jikan", "5s"], ["jikan", "--時間", "5s"], ["jikan", "--時間=5s"]):
+		assert _exit_code(_state({"jikan": jikan}), argv) == 0
+		assert capfd.readouterr().out.splitlines() == ["1|5s"]
 
 
 @pytest.mark.parametrize("flag", sorted(RESERVED_FLAGS - {NODE_VERSION}))
