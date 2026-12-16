@@ -241,27 +241,30 @@ single-`Task` body, and never compose into a task tree:
 	>>> with tempfile.TemporaryDirectory() as tmp:
 	...     camas = make_camas(tmp)
 	...     _ = (Path(tmp) / "tasks.py").write_text(dedent('''\
-	...         from camas import Command, Task
+	...         from camas import Command, Param, Task
 	...         build = Task(("python", "-c", "print('built')"))
 	...         flash = Command(
-	...             build + Task(("python", "-c", "print('flashed')")),
+	...             build,
+	...             ("python", "-c", "import sys; print('flashed', sys.argv[1])", "{chip}"),
+	...             params={"chip": Param(str, "nrf52840", help="the target chip")},
 	...             help="Build, then flash the board",
 	...         )
 	...         monitor = Command(("python", "-c", "import sys; print('monitor', *sys.argv[1:])"))
 	...     '''))
 	...     listed = camas("--list")
-	...     dry = camas("flash", "--dry-run")
+	...     dry = camas("flash", "--dry-run", "--chip=nrf5340")
 	...     flashed = camas("flash")
+	...     flashed_other = camas("flash", "nrf5340")
 	...     monitored = camas("monitor", "--", "--baud", "115200")
 	...     composed = camas("build | flash")
-	>>> [r.returncode for r in (listed, dry, flashed, monitored, composed)]
-	[0, 0, 0, 0, 2]
+	>>> [r.returncode for r in (listed, dry, flashed, flashed_other, monitored, composed)]
+	[0, 0, 0, 0, 0, 2]
 	>>> "Commands:" in listed.stdout and "Build, then flash the board" in listed.stdout
 	True
-	>>> "python" in dry.stdout
+	>>> "nrf5340" in dry.stdout
 	True
-	>>> flashed.stdout
-	'built\nflashed\n'
+	>>> flashed.stdout, flashed_other.stdout
+	('built\nflashed nrf52840\n', 'built\nflashed nrf5340\n')
 	>>> monitored.stdout
 	'monitor --baud 115200\n'
 	>>> "'flash' is a Command" in composed.stderr
@@ -326,6 +329,7 @@ from .v0 import Command as Command
 from .v0 import Config as Config
 from .v0 import Effect as Effect
 from .v0 import Parallel as Parallel
+from .v0 import Param as Param
 from .v0 import Pipe as Pipe
 from .v0 import Project as Project
 from .v0 import Sequential as Sequential

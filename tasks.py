@@ -2,7 +2,7 @@
 
 from pathlib import Path
 
-from camas import Claude, Config, Sequential, Task
+from camas import Claude, Command, Config, Param, Sequential, Task
 
 format = Task("uv run ruff format {paths}", mutates=True, paths=".")
 format_check = Task("uv run ruff format --check {paths}", paths=".")
@@ -28,10 +28,10 @@ coverage = Task(
 
 nix = Task("nix flake check --all-systems --print-build-logs")
 
-release = Sequential(
+release = Command(
 	"uv run .github/scripts/release.py {version}",
 	"git push origin main {version}",
-	matrix={"version": ("0.0.0",)},
+	params={"version": Param(str, help="the release version, digits and dots")},
 	help="assert clean synced main, bump VERSION, commit, tag, and push release",
 )
 

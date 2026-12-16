@@ -7,7 +7,7 @@ from __future__ import annotations
 
 from typing import Annotated, Any, Final, Literal
 
-from pydantic import BaseModel, ConfigDict, Field
+from pydantic import BaseModel, ConfigDict, Field, StrictFloat, StrictInt, StrictStr
 
 from ..core.jobs import JOBS_UNIT
 
@@ -163,12 +163,24 @@ class TaskInfo(BaseModel):
 	"""That leaf's mean observed duration."""
 
 
+class ParamInfo(BaseModel):
+	"""One Command param; `default` is null when `required`."""
+
+	name: str
+	type: Literal["str", "int", "float"]
+	required: bool
+	default: str | int | float | None = None
+	help: str | None = None
+
+
 class CommandInfo(BaseModel):
 	"""One Command, as `camas_list` reports it."""
 
 	name: str
 	help: str | None = None
 	command_preview: str
+	params: tuple[ParamInfo, ...] = ()
+	"""What camas_command's `params` fills, in this order."""
 
 
 class ListResponse(BaseModel):
@@ -378,6 +390,11 @@ class CommandRequest(BaseModel):
 		default=None,
 		description="Text written to stdin, which then closes; a single-leaf or Pipe command "
 		"only. Omitted: stdin is empty.",
+	)
+	params: dict[str, StrictStr | StrictInt | StrictFloat] = Field(
+		default_factory=dict,
+		description="Values for the Command's params, by name (camas_list reports them). A "
+		"string parses as the CLI token would; a number fills only an int or float param.",
 	)
 	verbosity: Literal["summary", "failures", "full"] = Field(
 		default="full",

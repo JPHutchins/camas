@@ -5,10 +5,13 @@
 
 from __future__ import annotations
 
+import builtins
+import re
+from collections import OrderedDict
 from dataclasses import dataclass
 from pathlib import Path
 from types import MappingProxyType
-from typing import TYPE_CHECKING, Final, TypeAlias
+from typing import TYPE_CHECKING, Final, Generic, TypeAlias, TypeVar, overload
 
 from .task import Parallel, Pipe, ProjectRef, Sequential, Task
 
@@ -19,9 +22,156 @@ if TYPE_CHECKING:
 CommandBody: TypeAlias = Task | Pipe | Sequential
 """The root node of a `Command` body."""
 
+CommandStep: TypeAlias = "str | tuple[str, ...] | CommandBody"
+"""One step of a `Command`; a string or argv tuple becomes a `Task`."""
+
+ParamValue: TypeAlias = str | int | float
+"""A filled param's value."""
+
+T = TypeVar("T", str, int, float)
+
 NEVER_COMPOSES: Final = "a Command never composes into a task tree"
 
 _EMPTY_ENV: Mapping[str, str] = MappingProxyType({})
+
+
+@dataclass(frozen=True, slots=True)
+class Required:
+	"""The `default` of a param the CLI or MCP must fill.
+
+	>>> Required() == REQUIRED
+	True
+	"""
+
+
+REQUIRED: Final = Required()
+
+ACCEPTED_VALUES: Final[Mapping[type, tuple[type, ...]]] = MappingProxyType(
+	{str: (str,), int: (int,), float: (int, float)}
+)
+
+
+@dataclass(frozen=True, slots=True, init=False, repr=False)
+class Param(Generic[T]):
+	"""A typed value the CLI or MCP fills for a `Command`, substituted at `{name}`.
+
+	>>> Param(str, "nrf52840", help="the target chip")
+	Param(str, 'nrf52840', help='the target chip')
+	>>> Param(int)
+	Param(int)
+	>>> Param(float, 1).default
+	1.0
+	>>> Param(int, "x")  # type: ignore[arg-type]  # ty: ignore[no-matching-overload]
+	Traceback (most recent call last):
+	    ...
+	TypeError: a Param(int) default must be an int, got 'x'
+	>>> Param(bool, True)
+	Traceback (most recent call last):
+	    ...
+	TypeError: a Param type is str, int or float, not bool
+
+	Raises:
+		TypeError: when `type` is not `str`, `int` or `float`, or `default` does not match it.
+	"""
+
+	type: builtins.type[T]
+	"""What a CLI token or MCP string parses with: `str`, `int` or `float`."""
+	default: T | Required
+	"""The value when none is given; without one, the param is required."""
+	help: str | None
+	"""A description of the param."""
+
+	@overload
+	def __init__(
+		self: Param[str], type: builtins.type[str], *, help: str | None = None
+	) -> None: ...
+	@overload
+	def __init__(
+		self: Param[str], type: builtins.type[str], default: str, *, help: str | None = None
+	) -> None: ...
+	@overload
+	def __init__(
+		self: Param[int], type: builtins.type[int], *, help: str | None = None
+	) -> None: ...
+	@overload
+	def __init__(
+		self: Param[int], type: builtins.type[int], default: int, *, help: str | None = None
+	) -> None: ...
+	@overload
+	def __init__(
+		self: Param[float], type: builtins.type[float], *, help: str | None = None
+	) -> None: ...
+	@overload
+	def __init__(
+		self: Param[float], type: builtins.type[float], default: float, *, help: str | None = None
+	) -> None: ...
+	def __init__(
+		self,
+		type: builtins.type[str | int | float],
+		default: ParamValue | Required = REQUIRED,
+		*,
+		help: str | None = None,
+	) -> None:
+		if type not in ACCEPTED_VALUES:
+			raise TypeError(
+				f"a Param type is str, int or float, not {getattr(type, '__name__', repr(type))}"
+			)
+		if (
+			not isinstance(default, Required)
+			and builtins.type(default) not in ACCEPTED_VALUES[type]
+		):
+			raise TypeError(
+				f"a Param({type.__name__}) default must be {'an' if type is int else 'a'} "
+				f"{type.__name__}, got {default!r}"
+			)
+		put = object.__setattr__
+		put(self, "type", type)
+		put(
+			self,
+			"default",
+			float(default) if type is float and not isinstance(default, Required) else default,
+		)
+		put(self, "help", help)
+
+	def __repr__(self) -> str:
+		parts = (
+			self.type.__name__,
+			*([] if isinstance(self.default, Required) else [repr(self.default)]),
+			*([f"help={self.help!r}"] if self.help is not None else []),
+		)
+		return f"Param({', '.join(parts)})"
+
+
+AnyParam: TypeAlias = "Param[str] | Param[int] | Param[float]"
+"""A `Param` of any value type."""
+
+_NO_PARAMS: Mapping[str, AnyParam] = MappingProxyType({})
+
+_PARAM_NAME: Final = re.compile(r"[^\W\d_]\w*")
+
+
+def params_problem(params: Mapping[str, AnyParam]) -> str | None:
+	"""
+	>>> params_problem({"chip": Param(str), "speed": Param(int, 4000)})
+	>>> params_problem({"my-chip": Param(str)})
+	"a param name is a letter then letters, digits or _, not 'my-chip'"
+	>>> params_problem({"_x": Param(str)})
+	"a param name is a letter then letters, digits or _, not '_x'"
+	>>> params_problem({"speed": Param(int, 4000), "chip": Param(str)})
+	"required param 'chip' follows an optional one"
+	"""
+	misnamed: Final = next((name for name in params if not _PARAM_NAME.fullmatch(name)), None)
+	if misnamed is not None:
+		return f"a param name is a letter then letters, digits or _, not {misnamed!r}"
+	required: Final = tuple(isinstance(param.default, Required) for param in params.values())
+	return next(
+		(
+			f"required param {name!r} follows an optional one"
+			for index, name in enumerate(params)
+			if required[index] and not all(required[:index])
+		),
+		None,
+	)
 
 
 def body_problem(node: object) -> str | None:
@@ -68,19 +218,25 @@ class Command:
 	True
 	>>> Command(Task("build") + Task("flash")).body == Sequential("build", "flash")
 	True
+	>>> Command("build", ("probe-rs", "run")).body == Sequential("build", Task(("probe-rs", "run")))
+	True
 	>>> Command(Parallel("a", "b"))  # type: ignore[arg-type]
 	Traceback (most recent call last):
 	    ...
 	ValueError: a Command body cannot hold a Parallel: its children would share one terminal
 	>>> hash(Command("a", env={"K": "v"})) == hash(Command("a", env={"K": "v"}))
 	True
+	>>> dict(Command("probe-rs run --chip {chip}", params={"chip": Param(str, "nrf52840")}).params)
+	{'chip': Param(str, 'nrf52840')}
 
 	Raises:
-		ValueError: when the body holds a `Parallel`, a fan-out, or a `Project`.
+		ValueError: when the body holds a `Parallel`, a fan-out, or a `Project`, or a param is
+			misnamed or required after an optional one.
 	"""
 
 	body: CommandBody
-	"""What runs, attached to the terminal; a string or argv tuple becomes a `Task`."""
+	"""What runs, attached to the terminal; a string or argv tuple becomes a `Task`, and
+	several steps a `Sequential`."""
 	name: str | None
 	"""Renames a module-level binding."""
 	env: Mapping[str, str]
@@ -89,18 +245,22 @@ class Command:
 	"""A default working directory for the body's leaves."""
 	help: str | None
 	"""A description of the command."""
+	params: Mapping[str, AnyParam]
+	"""Typed values the CLI and MCP fill, by position in this order or by name."""
 
 	def __init__(
 		self,
-		body: str | tuple[str, ...] | CommandBody,
-		*,
+		body: CommandStep,
+		/,
+		*steps: CommandStep,
 		name: str | None = None,
 		env: Mapping[str, str] = _EMPTY_ENV,
 		cwd: str | Path | None = None,
 		help: str | None = None,
+		params: Mapping[str, AnyParam] = _NO_PARAMS,
 	) -> None:
-		node: Final = Task(body) if isinstance(body, (str, tuple)) else body
-		problem: Final = body_problem(node)
+		node: Final = _as_body(body) if not steps else Sequential(*map(_as_body, (body, *steps)))
+		problem: Final = body_problem(node) or params_problem(params)
 		if problem is not None:
 			raise ValueError(problem)
 		put = object.__setattr__
@@ -109,9 +269,19 @@ class Command:
 		put(self, "env", env)
 		put(self, "cwd", Path(cwd) if isinstance(cwd, str) else cwd)
 		put(self, "help", help)
+		put(self, "params", MappingProxyType(OrderedDict(params)))
 
 	def __hash__(self) -> int:
-		return hash((self.body, self.name, tuple(sorted(self.env.items())), self.cwd, self.help))
+		return hash(
+			(
+				self.body,
+				self.name,
+				tuple(sorted(self.env.items())),
+				self.cwd,
+				self.help,
+				tuple(self.params.items()),
+			)
+		)
 
 	def __repr__(self) -> str:
 		parts = (
@@ -120,5 +290,20 @@ class Command:
 			f"env={dict(self.env)!r}",
 			f"cwd={self.cwd!r}",
 			*([f"help={self.help!r}"] if self.help is not None else []),
+			*([f"params={dict(self.params)!r}"] if self.params else []),
 		)
 		return f"Command({', '.join(parts)})"
+
+
+def _as_body(step: CommandStep) -> CommandBody:
+	return Task(step) if isinstance(step, (str, tuple)) else step
+
+
+def rebodied(command: Command, body: CommandBody, *, name: str | None, cwd: Path | None) -> Command:
+	"""
+	>>> rebodied(Command("a", params={"x": Param(str)}), Task("b"), name="n", cwd=None)
+	Command(body=Task(cmd='b', name=None, env={}, cwd=None), name='n', env={}, cwd=None, params={'x': Param(str)})
+	"""
+	return Command(
+		body, name=name, env=command.env, cwd=cwd, help=command.help, params=command.params
+	)

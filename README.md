@@ -616,14 +616,35 @@ Commands can be made up of `Task`s, `Pipe`s, or `Sequential`s of those. They can
 
 When you run a command it behaves as if you typed the program yourself. Ctrl-C goes to the program, and camas exits with the program's exit code. Agents use `camas_command` to run commands.
 
+A command can take params that will replace `{variables}`. Declare a params mapping of name -> [`Param`](#param), and write `{name}` where its value goes: in the command, in `env=`, or in `cwd=`. A param with a default is optional; one without is required.
+
+```python
+from camas import Command, Param
+
+deploy = Command(
+  "terraform apply -parallelism={parallelism}",
+  cwd="infra/{environment}",
+  env={"TF_VAR_region": "{region}"},
+  params={
+    "environment": Param(str, help="staging or production"),
+    "region": Param(str, "us-west-2"),
+    "parallelism": Param(int, 10),
+  },
+)
+```
+
+Give params by position, in the order they are declared, or by flag: `camas deploy staging`, `camas deploy --environment staging` and `camas deploy --environment=staging` do the same thing. `camas deploy --help` lists the params.
+
 <hr>
 <details><summary>Worked example</summary>
 
 ```python
-from camas import Command, Task
+from camas import Command, Param, Task
 build = Task(("python", "-c", "print('built')"))
 flash = Command(
-    build + Task(("python", "-c", "print('flashed')")),
+    build,
+    ("python", "-c", "import sys; print('flashed', sys.argv[1])", "{chip}"),
+    params={"chip": Param(str, "nrf52840", help="the target chip")},
     help="Build, then flash the board",
 )
 monitor = Command(("python", "-c", "import sys; print('monitor', *sys.argv[1:])"))
@@ -631,8 +652,9 @@ monitor = Command(("python", "-c", "import sys; print('monitor', *sys.argv[1:])"
 
 ```console
 $ camas --list
-$ camas flash --dry-run
+$ camas flash --dry-run --chip=nrf5340
 $ camas flash
+$ camas flash nrf5340
 $ camas monitor -- --baud 115200
 $ camas 'build | flash'
 ```
@@ -643,9 +665,11 @@ $ camas 'build | flash'
 <details><summary>Reference</summary>
 
 - [`Command`](#command) and [`CommandBody`](#commandbody): the fields, and what a body may hold
+- [`Param`](#param): a param's type, default and help
 - [`camas_command`](#camas_command) and [`camas_list`](#camas_list): the MCP tools
 - [Path scoping](#path-scoping): a Command never runs scoped, so `{paths}` takes the node's `paths=`, or `.`
 - [#368](https://github.com/JPHutchins/camas/issues/368): the design, its prior art, and its decision record
+- [#396](https://github.com/JPHutchins/camas/issues/396): the design and decision record for params
 - [`uv run`'s signal handling](https://github.com/astral-sh/uv/blob/main/crates/uv-command-support/src/child.rs): the model for how camas relays Ctrl-C and other signals
 - [Cracauer, "Proper handling of SIGINT/SIGQUIT"](https://web.archive.org/web/2023/https://www.cons.org/cracauer/sigint.html): why camas exits by the signal the program died of
 
@@ -659,6 +683,7 @@ An agent runs a `Command` with the [`camas_command`](#camas_command) MCP tool, n
 - `camas_list` reports Commands under `commands`, apart from `tasks`. `camas_run` refuses a Command's name and points to `camas_command`.
 - `camas_command` is a separate tool, marked destructive, so permission to run `camas_run` does not extend to it: Claude Code's permission rules match MCP tools by name, not by arguments.
 - `input=` is written to the program's stdin to answer its prompts, for a single-`Task` or `Pipe` body. `args=` are passed through like `--`, for a single-`Task` body. The report defaults to `verbosity="full"`, all output, where `camas_run` defaults to `"failures"`.
+- `params=` fills a Command's params by name, such as `{"version": "0.1.33"}`. A string is read the way the CLI reads a value, so `"5"` fills an `int` param. A number fills only an `int` or `float` param, and an `int` param refuses `1.5`. `true` and `false` are refused. A missing required param, an unknown name, or a value of the wrong type is an error before anything runs. `camas_list` reports each Command's `params`: name, type, whether it is required, default, and help.
 - A Command must exit on its own: there is no interactive session and no timeout ([#66](https://github.com/JPHutchins/camas/issues/66)), so a program that runs until Ctrl-C, like a dev server or a log monitor, does not return.
 - No `Config` task can hold a Command, so `check`, CI, the gate, and the fix hook never run one.
 - On the CLI under an agent, `camas flash` still runs attached, with the agent's pipe as its terminal.
@@ -1470,15 +1495,17 @@ A side-effectful action or interactive program, run attached to the terminal.
 
 Raises:
 
-- `ValueError`: when the body holds a `Parallel`, a fan-out, or a `Project`.
+- `ValueError`: when the body holds a `Parallel`, a fan-out, or a `Project`, or a param is misnamed or required after an optional one.
 
 | `Command` | Type | Default | |
 |---|---|---|---|
-| `body` | `str \| tuple[str, ...] \| CommandBody` → `CommandBody` | required | What runs, attached to the terminal; a string or argv tuple becomes a `Task`. |
+| `body` | `CommandStep` → `CommandBody` | required | What runs, attached to the terminal; a string or argv tuple becomes a `Task`, and several steps a `Sequential`. |
+| `*steps` | `CommandStep` |  |  |
 | `name` | `str \| None` | `None` | Renames a module-level binding. |
 | `env` | `Mapping[str, str]` | `MappingProxyType({})` | Variables the body's leaves inherit. |
 | `cwd` | `str \| Path \| None` → `Path \| None` | `None` | A default working directory for the body's leaves. |
 | `help` | `str \| None` | `None` | A description of the command. |
+| `params` | `Mapping[str, AnyParam]` | `MappingProxyType({})` | Typed values the CLI and MCP fill, by position in this order or by name. |
 
 <hr>
 <details><summary><code>Command</code> examples</summary>
@@ -1490,12 +1517,53 @@ Command(body=Task(cmd='cargo run --release', name=None, env={}, cwd=None), name=
 True
 >>> Command(Task("build") + Task("flash")).body == Sequential("build", "flash")
 True
+>>> Command("build", ("probe-rs", "run")).body == Sequential("build", Task(("probe-rs", "run")))
+True
 >>> Command(Parallel("a", "b"))  # type: ignore[arg-type]
 Traceback (most recent call last):
     ...
 ValueError: a Command body cannot hold a Parallel: its children would share one terminal
 >>> hash(Command("a", env={"K": "v"})) == hash(Command("a", env={"K": "v"}))
 True
+>>> dict(Command("probe-rs run --chip {chip}", params={"chip": Param(str, "nrf52840")}).params)
+{'chip': Param(str, 'nrf52840')}
+```
+
+</details>
+<hr>
+
+#### `Param`
+
+A typed value the CLI or MCP fills for a `Command`, substituted at `{name}`.
+
+Raises:
+
+- `TypeError`: when `type` is not `str`, `int` or `float`, or `default` does not match it.
+
+| `Param` | Type | Default | |
+|---|---|---|---|
+| `type` | `builtins.type[str \| int \| float]` → `builtins.type[T]` | required | What a CLI token or MCP string parses with: `str`, `int` or `float`. |
+| `default` | `ParamValue \| Required` → `T \| Required` | `Required()` | The value when none is given; without one, the param is required. |
+| `help` | `str \| None` | `None` | A description of the param. |
+
+<hr>
+<details><summary><code>Param</code> examples</summary>
+
+```pycon
+>>> Param(str, "nrf52840", help="the target chip")
+Param(str, 'nrf52840', help='the target chip')
+>>> Param(int)
+Param(int)
+>>> Param(float, 1).default
+1.0
+>>> Param(int, "x")  # type: ignore[arg-type]  # ty: ignore[no-matching-overload]
+Traceback (most recent call last):
+    ...
+TypeError: a Param(int) default must be an int, got 'x'
+>>> Param(bool, True)
+Traceback (most recent call last):
+    ...
+TypeError: a Param type is str, int or float, not bool
 ```
 
 </details>
@@ -2226,6 +2294,7 @@ from camas import (
     Config,
     Effect,
     Parallel,
+    Param,
     Pipe,
     Project,
     Sequential,
@@ -2239,6 +2308,7 @@ from camas import (
 ```python
 from camas.v0 import (
     Command,
+    Param,
     Agent,
     Claude,
     Config,
@@ -2277,7 +2347,8 @@ positional arguments:
 
 options:
   -h, --help            show this help message and exit
-  --version             show program's version number and exit
+  --version             show camas's version and exit; after a task or command name, --version
+                        fills that node's version axis or param
   --dry-run             print the task tree without executing
   --github-matrix [SHAPE]
                         emit the task's fan-out as GitHub Actions strategy.matrix JSON and exit

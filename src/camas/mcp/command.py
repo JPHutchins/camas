@@ -17,6 +17,7 @@ from mcp import types
 from pydantic import ValidationError
 
 from ..core.execution import run
+from ..core.params import Surface, filled
 from ..core.task import did_you_mean
 from ..main.command import command_node
 from ..main.state import LoadErr, LoadOk
@@ -58,9 +59,16 @@ def resolve_command(commands: Mapping[str, Command], req: wire.CommandRequest) -
 	Task(cmd='cargo run -q', name=None, env={}, cwd=None)
 	>>> resolve_command({"flash": Command("probe-rs run {paths}")}, wire.CommandRequest(name="flash"))
 	Task(cmd='probe-rs run .', name=None, env={}, cwd=None)
+	>>> from camas.v0.command import Param
+	>>> resolve_command(
+	...     {"flash": Command("probe-rs --speed {speed}", params={"speed": Param(int)})},
+	...     wire.CommandRequest(name="flash", params={"speed": "4000"}),
+	... )
+	Task(cmd=('probe-rs', '--speed', '4000'), name=None, env={}, cwd=None)
 
 	Raises:
-		ValueError: on an unknown name, or `input` for a `Sequential` body.
+		ValueError: on an unknown name, `input` for a `Sequential` body, or params that do not
+			fill the Command's.
 	"""
 	if req.name not in commands:
 		known: Final = ", ".join(sorted(commands)) or "none"
@@ -70,7 +78,9 @@ def resolve_command(commands: Mapping[str, Command], req: wire.CommandRequest) -
 	command: Final = commands[req.name]
 	if req.input is not None and not isinstance(command.body, (Task, Pipe)):
 		raise ValueError("input applies to a single-leaf or Pipe command")
-	return command_node(command, tuple(req.args))
+	return command_node(
+		command, tuple(req.args), filled(req.name, command.params, (), req.params, Surface.MCP)
+	)
 
 
 @contextmanager

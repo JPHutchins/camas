@@ -2,10 +2,7 @@
 # SPDX-License-Identifier: MIT
 # SPDX-FileCopyrightText: 2026 JP Hutchins
 
-"""Cut a release: assert a clean, synced main; write VERSION; commit; tag.
-
-Pushing (main + the tag) is left to the operator — the tag push publishes.
-"""
+"""Cut a release: assert a clean, synced main; write VERSION; commit; tag."""
 
 from __future__ import annotations
 
@@ -53,7 +50,6 @@ def main(argv: list[str]) -> None:
 	git("commit", "--quiet", "-m", f"release: {version}", "--", str(version_file))
 	git("tag", version)
 	print(f"release: {current} -> {version} committed and tagged")
-	print(f"publish with: git push origin main {version}")
 
 
 if __name__ == "__main__":

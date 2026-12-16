@@ -81,12 +81,12 @@ def test_dispatch_unfilled_required_axis_errors(capsys: pytest.CaptureFixture[st
 def test_dispatch_reserved_required_axis_hints_matrix_flag(
 	capsys: pytest.CaptureFixture[str],
 ) -> None:
-	task = Sequential(Task("echo {version}"), matrix={"version": ()})
+	task = Sequential(Task("echo {jobs}"), matrix={"jobs": ()})
 	with pytest.raises(SystemExit, match="2"):
-		dispatch(_state({"release": task}), ["release"])
+		dispatch(_state({"build": task}), ["build"])
 	err = capsys.readouterr().err
-	assert "matrix axis 'version' is required but unset" in err
-	assert "--matrix version=VALUE" in err
+	assert "matrix axis 'jobs' is required but unset" in err
+	assert "--matrix jobs=VALUE" in err
 
 
 def test_dispatch_required_axis_filled_by_override_runs(capsys: pytest.CaptureFixture[str]) -> None:

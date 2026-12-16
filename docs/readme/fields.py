@@ -180,10 +180,26 @@ def init_of(cls: ast.ClassDef) -> ast.FunctionDef | None:
 		(
 			statement
 			for statement in cls.body
-			if isinstance(statement, ast.FunctionDef) and statement.name == "__init__"
+			if isinstance(statement, ast.FunctionDef)
+			and statement.name == "__init__"
+			and not any(overloaded(decorator) for decorator in statement.decorator_list)
 		),
 		None,
 	)
+
+
+def overloaded(decorator: ast.expr) -> bool:
+	"""
+	>>> overloaded(ast.Name("overload")), overloaded(ast.Attribute(ast.Name("typing"), "overload"))
+	(True, True)
+	>>> overloaded(ast.Name("cache"))
+	False
+	"""
+	match decorator:
+		case ast.Name(id="overload") | ast.Attribute(attr="overload"):
+			return True
+		case _:
+			return False
 
 
 def parameters(init: ast.FunctionDef, source: str) -> dict[str, Parameter]:

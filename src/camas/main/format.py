@@ -121,19 +121,27 @@ def format_fanout(node: TaskNode) -> str:
 	return f"  [{'matrix: ' if axes else ''}{' '.join((*axes, *coupled))}]"
 
 
-def format_required_axes_error(names: tuple[str, ...]) -> str:
+def format_required_axes_error(names: tuple[str, ...], *, named: bool = True) -> str:
 	"""
 	>>> format_required_axes_error(("PY",))
 	"matrix axis 'PY' is required but unset — provide it with --PY VALUE"
 	>>> format_required_axes_error(("version",))
+	"matrix axis 'version' is required but unset — provide it with --version VALUE"
+	>>> format_required_axes_error(("version",), named=False)
 	"matrix axis 'version' is required but unset — provide it with --matrix version=VALUE"
+	>>> format_required_axes_error(("jobs",))
+	"matrix axis 'jobs' is required but unset — provide it with --matrix jobs=VALUE"
 	>>> format_required_axes_error(("a", "b"))
 	"matrix axes 'a', 'b' are required but unset — provide them with --a VALUE --b VALUE"
 	"""
-	from .parser import is_reserved_axis
+	from .parser import NODE_VERSION, is_reserved_axis
 
 	def hint(name: str) -> str:
-		return f"--matrix {name}=VALUE" if is_reserved_axis(name) else f"--{name} VALUE"
+		return (
+			f"--matrix {name}=VALUE"
+			if is_reserved_axis(name) or (name == NODE_VERSION and not named)
+			else f"--{name} VALUE"
+		)
 
 	plural = len(names) > 1
 	return (
