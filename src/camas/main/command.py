@@ -17,7 +17,7 @@ else:  # pragma: no cover
 from ..core.attached import Exited, Signaled, die_of, run_attached, scoped_body
 from ..core.color import BOLD_CYAN, CAMAS_VIOLET
 from ..core.gate import strip_agent_only_pipes
-from ..core.params import substituted
+from ..core.params import Surface, spelled, substituted
 from ..core.render import color_on, print_tree
 from ..core.scope import PATHS_TOKEN, with_default_paths
 from ..core.traversal import flatten_leaves
@@ -92,7 +92,7 @@ def refused_flag(
 	"""
 	return next(
 		(
-			f"--{dest}" if dest in axes else f"--{dest.replace('_', '-')}"
+			f"--{dest}" if dest in axes else spelled(dest, Surface.CLI)
 			for dest, value in vars(args).items()
 			if dest not in TOLERATED_ARGUMENTS
 			and not dest.startswith(PARAM_DEST)

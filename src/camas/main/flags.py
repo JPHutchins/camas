@@ -6,6 +6,7 @@ from __future__ import annotations
 from typing import TYPE_CHECKING, Final
 
 from ..core.matrix import overridable_axes
+from ..core.params import Surface, spelled
 from .params import add_param_flags
 from .parser import NODE_VERSION, RESERVED_FLAGS, is_reserved_axis, valued_flags
 
@@ -60,11 +61,13 @@ def add_node_flags(
 	*,
 	node_version: bool,
 ) -> dict[str, tuple[str, ...]]:
-	claimed: Final = {*params, *(() if node_version else (NODE_VERSION,))}
+	claimed: Final = {
+		spelled(name, Surface.CLI) for name in (*params, *(() if node_version else (NODE_VERSION,)))
+	}
 	axes: Final = {
 		name: values
 		for name, values in (overridable_axes(node) if node is not None else {}).items()
-		if not is_reserved_axis(name) and name.replace("-", "_") not in claimed
+		if not is_reserved_axis(name) and spelled(name, Surface.CLI) not in claimed
 	}
 	for name, values in axes.items():
 		parser.add_argument(
@@ -98,12 +101,13 @@ def reject_reserved_params(commands: Mapping[str, Command]) -> None:
 			(name, param)
 			for name, command in sorted(commands.items())
 			for param in command.params
-			if param != NODE_VERSION and param.replace("_", "-") in RESERVED_FLAGS
+			if param != NODE_VERSION
+			and spelled(param, Surface.CLI).removeprefix("--") in RESERVED_FLAGS
 		),
 		None,
 	)
 	if clash is not None:
 		raise ValueError(
 			f"command {clash[0]!r} param {clash[1]!r} clashes with camas's "
-			f"--{clash[1].replace('_', '-')} flag; rename it"
+			f"{spelled(clash[1], Surface.CLI)} flag; rename it"
 		)

@@ -285,7 +285,8 @@ def dispatch(state: TasksState, argv: list[str] | None = None) -> None:
 			print_command_help(split.head[0], commands[head_command])
 			sys.exit(0)
 
-	parser: Final = build_parser(state, camas_version=not version_after_name(head))
+	node_version: Final = version_after_name(head)
+	parser: Final = build_parser(state, camas_version=not node_version)
 
 	lenient_args: Final = parser.parse_known_args(head)[0]
 	if lenient_args.init:
@@ -324,7 +325,6 @@ def dispatch(state: TasksState, argv: list[str] | None = None) -> None:
 			naming_warnings=naming_warnings,
 			commands=commands,
 		):
-			args, _leftover = parser.parse_known_args(head)
 			in_github: Final = os.environ.get("GITHUB_ACTIONS") == "true"
 			in_agent: Final = running_under_agent()
 			effective_config: Final = config if config is not None else Config()
@@ -333,13 +333,13 @@ def dispatch(state: TasksState, argv: list[str] | None = None) -> None:
 			)
 			default_node: Final = effective_config.bare_task(github=in_github)
 			axis_node: Final = (
-				tasks[args.expression]
-				if isinstance(args.expression, str) and args.expression in tasks
+				tasks[lenient_args.expression]
+				if isinstance(lenient_args.expression, str) and lenient_args.expression in tasks
 				else default_node
 			)
 			named_command: Final = (
-				command_name(args.expression, commands)
-				if isinstance(args.expression, str)
+				command_name(lenient_args.expression, commands)
+				if isinstance(lenient_args.expression, str)
 				else None
 			)
 			command: Final = commands[named_command] if named_command is not None else None
@@ -347,7 +347,7 @@ def dispatch(state: TasksState, argv: list[str] | None = None) -> None:
 				parser,
 				axis_node,
 				command.params if command is not None else {},
-				node_version=version_after_name(head),
+				node_version=node_version,
 			)
 			args, extras = (
 				parser.parse_known_args(head)
