@@ -41,6 +41,8 @@ PLACEHOLDER: Final = re.compile(r"\{\w+\}")
 
 SHELL_UNEXPANDED_PLACEHOLDER: Final = re.compile(r"(?<!\$)\{\w+\}")
 
+SHELL_EXPANDED_PLACEHOLDER: Final = re.compile(r"\$(\{\w+\})")
+
 TOLERATED_ARGUMENTS: Final = frozenset({"expression", "dry_run", "verbose"})
 
 
@@ -236,6 +238,14 @@ def placeholder_warnings(commands: Mapping[str, Command]) -> tuple[str, ...]:
 	... )
 	("command 'flash' declares param 'speed' but its body never uses {speed}",)
 	>>> placeholder_warnings({"echo": Command("sh -c 'echo ${x}'", params={"x": Param(str)})})
+	("command 'echo' writes param 'x' as ${x}, so its value follows a literal $",)
+	>>> placeholder_warnings({"echo": Command("sh -c 'echo ${x} {x}'", params={"x": Param(str)})})
+	("command 'echo' writes param 'x' as ${x}, so its value follows a literal $",)
+	>>> placeholder_warnings({"echo": Command("echo '$'{x}", params={"x": Param(str)})})
+	()
+	>>> placeholder_warnings({"cd": Command("sh -c 'cd ${HOME}'")})
+	()
+	>>> placeholder_warnings({"cd": Command("cd", env={"X": "${x}"}, params={"x": Param(str)})})
 	()
 	"""
 	return tuple(
@@ -251,6 +261,7 @@ def command_placeholder_warnings(
 	unexpanded: Final = {token for text in unexpanded_texts for token in PLACEHOLDER.findall(text)}
 	declared: Final = {f"{{{param}}}" for param in command.params}
 	used: Final = {*PLACEHOLDER.findall(cmd_text), *unexpanded}
+	dollar_written: Final = set(SHELL_EXPANDED_PLACEHOLDER.findall(cmd_text))
 	return (
 		*(
 			f"command {name!r} runs {token} literally: declare it in params= to fill it"
@@ -263,6 +274,11 @@ def command_placeholder_warnings(
 			f"command {name!r} declares param {param!r} but its body never uses {{{param}}}"
 			for param in command.params
 			if f"{{{param}}}" not in used
+		),
+		*(
+			f"command {name!r} writes param {param!r} as ${{{param}}}, so its value follows a literal $"
+			for param in command.params
+			if f"{{{param}}}" in dollar_written
 		),
 	)
 
