@@ -6,6 +6,7 @@
 from __future__ import annotations
 
 import importlib.metadata
+import re
 from pathlib import Path
 from textwrap import dedent
 from typing import TYPE_CHECKING, Any
@@ -97,11 +98,11 @@ def test_param_names_and_order_are_checked() -> None:
 	with pytest.raises(ValueError, match="required param 'chip' follows an optional one"):
 		Command("x", params={"speed": Param(int, 1), "chip": Param(str)})
 	for bad in ("my-chip", "1chip", "chip name", "_x", "a\u0301"):
-		with pytest.raises(ValueError) as raised:
+		with pytest.raises(
+			ValueError,
+			match=f"^{re.escape(f'a param name is a letter then letters, digits or _, not {bad!r}')}$",
+		):
 			Command("x", params={bad: Param(str)})
-		assert (
-			str(raised.value) == f"a param name is a letter then letters, digits or _, not {bad!r}"
-		)
 	for good in ("chip", "CHIP", "DRY_RUN", "時間", "x2"):
 		assert tuple(Command("x {" + good + "}", params={good: Param(str)}).params) == (good,)
 
