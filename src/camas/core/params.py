@@ -29,7 +29,7 @@ if TYPE_CHECKING:
 	from ..v0.task import TaskNode
 
 
-PARAM_TOKEN: Final = re.compile(r"\{(\w+)\}")
+PARAM_TOKEN: Final = re.compile(r"(?<!\$)\{(\w+)\}")
 
 
 class Surface(Enum):
@@ -184,7 +184,13 @@ def substituted(node: TaskNode, values: Mapping[str, ParamValue]) -> TaskNode:
 	('a', '{y}')
 	>>> substituted(Pipe("gen {UNDECLARED}", "cat"), {"x": "1"}) == Pipe("gen {UNDECLARED}", "cat")
 	True
+	>>> substituted(Task("sh -c 'echo ${x} {x}'"), {"x": 1}).cmd  # type: ignore[union-attr]
+	('sh', '-c', 'echo ${x} 1')
+	>>> (node := Task("echo {x}")) is substituted(node, {})
+	True
 	"""
+	if not values:
+		return node
 	texts: Final = {name: str(value) for name, value in values.items()}
 	match node:
 		case Task(cmd=cmd, env=env, cwd=cwd):
