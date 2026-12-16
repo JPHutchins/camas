@@ -41,7 +41,7 @@ PLACEHOLDER: Final = re.compile(r"\{\w+\}")
 
 SHELL_UNEXPANDED_PLACEHOLDER: Final = re.compile(r"(?<!\$)\{\w+\}")
 
-SHELL_EXPANDED_PLACEHOLDER: Final = re.compile(r"\$(\{\w+\})")
+SHELL_EXPANDED_PLACEHOLDER: Final = re.compile(r"(?<!\\)\$(\{\w+\})")
 
 TOLERATED_ARGUMENTS: Final = frozenset({"expression", "dry_run", "verbose"})
 
@@ -220,7 +220,7 @@ def summary(command: Command, color: bool) -> str:
 
 
 def placeholder_warnings(commands: Mapping[str, Command]) -> tuple[str, ...]:
-	"""
+	r"""
 	>>> from camas.v0.command import Command, Param
 	>>> placeholder_warnings({"flash": Command("probe-rs run --chip {CHIP} {paths}")})
 	("command 'flash' runs {CHIP} literally: declare it in params= to fill it",)
@@ -242,6 +242,8 @@ def placeholder_warnings(commands: Mapping[str, Command]) -> tuple[str, ...]:
 	>>> placeholder_warnings({"echo": Command("sh -c 'echo ${x} {x}'", params={"x": Param(str)})})
 	("command 'echo' writes param 'x' as ${x}, so its value follows a literal $",)
 	>>> placeholder_warnings({"echo": Command("echo '$'{x}", params={"x": Param(str)})})
+	()
+	>>> placeholder_warnings({"echo": Command("sh -c 'echo \\${x}'", params={"x": Param(str)})})
 	()
 	>>> placeholder_warnings({"cd": Command("sh -c 'cd ${HOME}'")})
 	()
