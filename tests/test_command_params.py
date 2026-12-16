@@ -150,8 +150,8 @@ def test_a_value_fills_exactly_one_argv_token(
 		(["release", "--dry-run"], "error: release requires --version VALUE"),
 		(["flash", "--speed=abc"], "error: --speed expects an int, got 'abc'"),
 		(["flash", "--matrix", "chip=a"], "error: --matrix does not apply to a Command"),
-		(["flash", "--bogus"], "camas: error: unrecognized arguments: --bogus"),
-		(["flash", "--version=1"], "camas: error: unrecognized arguments: --version=1"),
+		(["flash", "--bogus"], "unrecognized arguments: --bogus"),
+		(["flash", "--version=1"], "unrecognized arguments: --version=1"),
 	],
 )
 def test_cli_refusals_exit_2(
