@@ -7,7 +7,7 @@ from typing import TYPE_CHECKING, Final
 
 from ..core.matrix import overridable_axes
 from .params import add_param_flags
-from .parser import NODE_VERSION, RESERVED_FLAGS, is_reserved_axis
+from .parser import NODE_VERSION, RESERVED_FLAGS, is_reserved_axis, valued_flags
 
 if TYPE_CHECKING:
 	import argparse
@@ -15,11 +15,6 @@ if TYPE_CHECKING:
 
 	from ..v0.command import AnyParam, Command
 	from ..v0.task import TaskNode
-
-
-VALUED_FLAGS: Final = frozenset(
-	{"--matrix", "--jobs", "--under", "--paths", "--effects", "--github-matrix"}
-)
 
 
 def version_after_name(head: Sequence[str]) -> bool:
@@ -43,7 +38,7 @@ def name_index(head: Sequence[str], start: int) -> int | None:
 	if not head[start].startswith("-"):
 		return start
 	valued: Final = (
-		head[start] in VALUED_FLAGS
+		head[start] in valued_flags()
 		and start + 1 < len(head)
 		and not head[start + 1].startswith("-")
 	)

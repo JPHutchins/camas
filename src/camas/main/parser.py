@@ -4,6 +4,7 @@
 from __future__ import annotations
 
 import argparse
+import functools
 import importlib.metadata
 import os
 import re
@@ -194,6 +195,11 @@ class CamasArgumentParser(argparse.ArgumentParser):
 		sections.append(format_reference(color))
 		return "\n\n".join(sections) + "\n"
 
+	def valued_flags(self) -> frozenset[str]:
+		return frozenset(
+			flag for action in self._actions if action.nargs != 0 for flag in action.option_strings
+		)
+
 
 def build_parser(
 	state: TasksState = EMPTY_STATE, *, camas_version: bool = True
@@ -331,6 +337,15 @@ def build_parser(
 		"The camas_gate MCP tool scopes the agent fix node and the checks this way",
 	)
 	return parser
+
+
+@functools.cache
+def valued_flags() -> frozenset[str]:
+	"""
+	>>> sorted(valued_flags())
+	['--effects', '--github-matrix', '--jobs', '--matrix', '--paths', '--under']
+	"""
+	return build_parser().valued_flags()
 
 
 RESERVED_FLAGS: Final = frozenset(
