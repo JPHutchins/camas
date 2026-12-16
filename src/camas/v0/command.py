@@ -81,19 +81,27 @@ class Param(Generic[T]):
 
 	@overload
 	def __init__(
-		self: Param[str], type: builtins.type[str], default: str = ..., *, help: str | None = None
+		self: Param[str], type: builtins.type[str], *, help: str | None = None
 	) -> None: ...
 	@overload
 	def __init__(
-		self: Param[int], type: builtins.type[int], default: int = ..., *, help: str | None = None
+		self: Param[str], type: builtins.type[str], default: str, *, help: str | None = None
 	) -> None: ...
 	@overload
 	def __init__(
-		self: Param[float],
-		type: builtins.type[float],
-		default: float = ...,
-		*,
-		help: str | None = None,
+		self: Param[int], type: builtins.type[int], *, help: str | None = None
+	) -> None: ...
+	@overload
+	def __init__(
+		self: Param[int], type: builtins.type[int], default: int, *, help: str | None = None
+	) -> None: ...
+	@overload
+	def __init__(
+		self: Param[float], type: builtins.type[float], *, help: str | None = None
+	) -> None: ...
+	@overload
+	def __init__(
+		self: Param[float], type: builtins.type[float], default: float, *, help: str | None = None
 	) -> None: ...
 	def __init__(
 		self,
