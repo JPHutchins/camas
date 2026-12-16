@@ -25,7 +25,7 @@ from ..v0.task import Task
 from .argv import apply_passthrough
 from .color import maybe_color
 from .format import colorize_summary, task_summary
-from .params import PARAM_DEST, cli_values, params_listing, unknown_flags, usage_params
+from .params import PARAM_DEST, cli_values, params_listing, usage_params
 
 if TYPE_CHECKING:
 	import argparse
@@ -67,9 +67,6 @@ def run_command_cli(
 	if refused is not None:
 		print(f"error: {refused} does not apply to a Command", file=sys.stderr)
 		sys.exit(2)
-	unknown: Final = unknown_flags(extras)
-	if unknown:
-		parser.error(f"unrecognized arguments: {' '.join(unknown)}")
 	try:
 		node: Final = command_node(
 			command, passthrough, cli_values(args.expression, command, args, extras)

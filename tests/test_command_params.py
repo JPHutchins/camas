@@ -175,6 +175,38 @@ def test_cli_refusals_exit_2(
 	assert message in capsys.readouterr().err
 
 
+@pytest.mark.parametrize("preview", ["--list", "--tree", "--check", "--effects"])
+def test_an_unknown_flag_is_refused_before_a_preview_exits(
+	preview: str, capsys: pytest.CaptureFixture[str]
+) -> None:
+	assert _exit_code(STATE, ["flash", "--bogus", preview]) == 2
+	assert "unrecognized arguments: --bogus" in capsys.readouterr().err
+
+
+@pytest.mark.parametrize(
+	("argv", "expected"),
+	[
+		(["release", "-"], "1|-"),
+		(["ratio", "-1e5"], "1|-100000.0"),
+		(["ratio", "-inf"], "1|-inf"),
+	],
+)
+def test_a_dash_led_number_or_a_lone_dash_is_a_positional_value(
+	argv: list[str], expected: str, capfd: pytest.CaptureFixture[str]
+) -> None:
+	ratio = Command(Task(("python", "-c", PRINT_ARGS, "{ratio}")), params={"ratio": Param(float)})
+	assert _exit_code(_state({"release": RELEASE, "ratio": ratio}), argv) == 0
+	assert capfd.readouterr().out.splitlines() == [expected]
+
+
+@pytest.mark.parametrize("flag", ["-x", "--bogus"])
+def test_a_dash_led_non_number_is_still_an_unknown_flag(
+	flag: str, capsys: pytest.CaptureFixture[str]
+) -> None:
+	assert _exit_code(STATE, ["release", flag]) == 2
+	assert f"unrecognized arguments: {flag}" in capsys.readouterr().err
+
+
 def test_a_param_sharing_a_default_axis_name_wins_over_the_axis(
 	capfd: pytest.CaptureFixture[str],
 ) -> None:

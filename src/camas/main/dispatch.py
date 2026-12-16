@@ -64,6 +64,7 @@ from .format import (
 )
 from .github_matrix import emit as emit_github_matrix
 from .init import write_starter_tasks_py
+from .params import reject_unknown_flags
 from .parser import build_parser, normalize_github_matrix, resolve_jobs
 from .state import EMPTY_STATE, LoadErr, LoadOk, TasksState
 from .tasks import load_tasks
@@ -353,6 +354,7 @@ def dispatch(state: TasksState, argv: list[str] | None = None) -> None:
 				if command is not None
 				else (parser.parse_args(head), [])
 			)
+			reject_unknown_flags(parser, extras)
 
 			if args.list:
 				print_task_summary_listing(

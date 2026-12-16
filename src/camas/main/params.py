@@ -4,7 +4,7 @@
 from __future__ import annotations
 
 import argparse
-import re
+from contextlib import suppress
 from typing import TYPE_CHECKING, Final
 
 from ..core.params import Surface, filled, spelled
@@ -17,8 +17,6 @@ if TYPE_CHECKING:
 
 
 PARAM_DEST: Final = "param:"
-
-NEGATIVE_NUMBER: Final = re.compile(r"-\d+$|-\d*\.\d+$")
 
 
 def flag_spellings(name: str) -> tuple[str, ...]:
@@ -40,14 +38,31 @@ def add_param_flags(parser: argparse.ArgumentParser, params: Mapping[str, AnyPar
 		)
 
 
+def reject_unknown_flags(parser: argparse.ArgumentParser, extras: Sequence[str]) -> None:
+	unknown: Final = unknown_flags(extras)
+	if unknown:
+		parser.error(f"unrecognized arguments: {' '.join(unknown)}")
+
+
 def unknown_flags(extras: Sequence[str]) -> tuple[str, ...]:
 	"""
-	>>> unknown_flags(["0.1.31", "-5", "-.5", "--bogus", "-x"])
+	>>> unknown_flags(["0.1.31", "-5", "-.5", "-1e5", "-inf", "-", "--bogus", "-x"])
 	('--bogus', '-x')
 	"""
-	return tuple(
-		token for token in extras if token.startswith("-") and not NEGATIVE_NUMBER.match(token)
-	)
+	return tuple(token for token in extras if token.startswith("-") and not is_value(token))
+
+
+def is_value(token: str) -> bool:
+	"""
+	>>> is_value("-"), is_value("-1e5"), is_value("-nan"), is_value("-x"), is_value("-1x")
+	(True, True, True, False, False)
+	"""
+	if token == "-":
+		return True
+	with suppress(ValueError):
+		float(token)
+		return True
+	return False
 
 
 def cli_values(
