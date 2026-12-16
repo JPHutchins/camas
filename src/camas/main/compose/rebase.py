@@ -12,11 +12,11 @@ if sys.version_info >= (3, 11):
 else:  # pragma: no cover
 	from typing_extensions import assert_never
 
-from ...v0.command import rebodied
+from ...v0.command import retasked
 from ...v0.task import Group, Task, rebuilt
 
 if TYPE_CHECKING:
-	from ...v0.command import Command, CommandBody
+	from ...v0.command import Command, CommandTask
 	from ...v0.task import PathScope, TaskNode, WhenPredicate
 
 
@@ -225,12 +225,15 @@ def rebase_command(command: Command, rel: PurePosixPath, namespace: str) -> Comm
 	>>> rebased = rebase_command(
 	...     Command(Task("cargo run", cwd="fw"), name="run"), PurePosixPath("apps/x"), "x"
 	... )
-	>>> rebased.name, rebased.cwd == Path("apps/x"), rebased.body.cwd == Path("apps/x/fw")
+	>>> rebased.name, rebased.cwd == Path("apps/x"), rebased.tasks[0].cwd == Path("apps/x/fw")
 	('x.run', True, True)
 	"""
-	return rebodied(
+	return retasked(
 		command,
-		cast("CommandBody", rebase_tree(command.body, rel, namespace, is_root=False)),
+		tuple(
+			cast("CommandTask", rebase_tree(task, rel, namespace, is_root=False))
+			for task in command.tasks
+		),
 		name=qualify(command.name, namespace),
 		cwd=rebase_cwd(command.cwd, rel, is_root=True),
 	)

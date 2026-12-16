@@ -19,11 +19,11 @@ if TYPE_CHECKING:
 	from collections.abc import Mapping
 
 
-CommandBody: TypeAlias = Task | Pipe | Sequential
-"""The root node of a `Command` body."""
+CommandTask: TypeAlias = Task | Pipe | Sequential
+"""A task a `Command` runs."""
 
-CommandStep: TypeAlias = "str | tuple[str, ...] | CommandBody"
-"""One step of a `Command`; a string or argv tuple becomes a `Task`."""
+CommandStep: TypeAlias = "str | tuple[str, ...] | CommandTask"
+"""One task of a `Command`; a string or argv tuple becomes a `Task`."""
 
 ParamValue: TypeAlias = str | int | float
 """A filled param's value."""
@@ -174,38 +174,47 @@ def params_problem(params: Mapping[str, AnyParam]) -> str | None:
 	)
 
 
-def body_problem(node: object) -> str | None:
+def task_problem(node: object) -> str | None:
 	"""
-	>>> body_problem(Sequential("build", Pipe("gen", "upper")))
-	>>> body_problem(Sequential("a", Parallel("b", "c")))
-	'a Command body cannot hold a Parallel: its children would share one terminal'
-	>>> body_problem(Sequential("t {X}", matrix={"X": ("1",)}))
-	'a Command body cannot fan out: matrix= and variants= expand to a Parallel'
+	>>> task_problem(Sequential("build", Pipe("gen", "upper")))
+	>>> task_problem(Sequential("a", Parallel("b", "c")))
+	'a Command cannot hold a Parallel: its children would share one terminal'
+	>>> task_problem(Sequential("t {X}", matrix={"X": ("1",)}))
+	'a Command cannot fan out: matrix= and variants= expand to a Parallel'
 	>>> from camas.v0.task import Project
-	>>> body_problem(Sequential(Project("libs")))
-	'a Command body cannot hold a Project'
+	>>> task_problem(Sequential(Project("libs")))
+	'a Command cannot hold a Project'
 	>>> from camas.v0.task import Group
-	>>> body_problem(Group("a"))
-	'a Command body holds Task, Pipe, and Sequential nodes, not Group'
+	>>> task_problem(Group("a"))
+	'a Command holds Task, Pipe, and Sequential nodes, not Group'
 	"""
 	match node:
 		case Task():
 			return None
 		case Parallel():
-			return "a Command body cannot hold a Parallel: its children would share one terminal"
+			return "a Command cannot hold a Parallel: its children would share one terminal"
 		case (
 			Sequential(matrix=None, variants=None, tasks=children)
 			| Pipe(matrix=None, variants=None, tasks=children)
 		):
-			return next((p for p in map(body_problem, children) if p is not None), None)
+			return next((p for p in map(task_problem, children) if p is not None), None)
 		case Sequential() | Pipe():
-			return "a Command body cannot fan out: matrix= and variants= expand to a Parallel"
+			return "a Command cannot fan out: matrix= and variants= expand to a Parallel"
 		case ProjectRef():
-			return "a Command body cannot hold a Project"
+			return "a Command cannot hold a Project"
 		case _:
-			return (
-				f"a Command body holds Task, Pipe, and Sequential nodes, not {type(node).__name__}"
-			)
+			return f"a Command holds Task, Pipe, and Sequential nodes, not {type(node).__name__}"
+
+
+def tasks_problem(tasks: tuple[CommandTask, ...]) -> str | None:
+	"""
+	>>> tasks_problem((Task("a"), Sequential("b")))
+	>>> tasks_problem(())
+	'a Command needs at least one task'
+	"""
+	if not tasks:
+		return "a Command needs at least one task"
+	return next((p for p in map(task_problem, tasks) if p is not None), None)
 
 
 @dataclass(frozen=True, slots=True, init=False, repr=False)
@@ -213,36 +222,39 @@ class Command:
 	"""A side-effectful action or interactive program, run attached to the terminal.
 
 	>>> Command("cargo run --release")
-	Command(body=Task(cmd='cargo run --release', name=None, env={}, cwd=None), name=None, env={}, cwd=None)
+	Command(tasks=(Task(cmd='cargo run --release', name=None, env={}, cwd=None),), name=None, env={}, cwd=None)
 	>>> Command(("cargo", "run"), cwd="fw").cwd == Path("fw")
 	True
-	>>> Command(Task("build") + Task("flash")).body == Sequential("build", "flash")
+	>>> Command(Task("build") + Task("flash")).tasks == (Sequential("build", "flash"),)
 	True
-	>>> Command("build", ("probe-rs", "run")).body == Sequential("build", Task(("probe-rs", "run")))
+	>>> Command("build", ("probe-rs", "run")).tasks == (Task("build"), Task(("probe-rs", "run")))
 	True
 	>>> Command(Parallel("a", "b"))  # type: ignore[arg-type]
 	Traceback (most recent call last):
 	    ...
-	ValueError: a Command body cannot hold a Parallel: its children would share one terminal
+	ValueError: a Command cannot hold a Parallel: its children would share one terminal
+	>>> Command()
+	Traceback (most recent call last):
+	    ...
+	ValueError: a Command needs at least one task
 	>>> hash(Command("a", env={"K": "v"})) == hash(Command("a", env={"K": "v"}))
 	True
 	>>> dict(Command("probe-rs run --chip {chip}", params={"chip": Param(str, "nrf52840")}).params)
 	{'chip': Param(str, 'nrf52840')}
 
 	Raises:
-		ValueError: when the body holds a `Parallel`, a fan-out, or a `Project`, or a param is
-			misnamed or required after an optional one.
+		ValueError: when there are no tasks, a task holds a `Parallel`, a fan-out, or a
+			`Project`, or a param is misnamed or required after an optional one.
 	"""
 
-	body: CommandBody
-	"""What runs, attached to the terminal; a string or argv tuple becomes a `Task`, and
-	several steps a `Sequential`."""
+	tasks: tuple[CommandTask, ...]
+	"""What runs in order, attached to the terminal; a string or argv tuple becomes a `Task`."""
 	name: str | None
 	"""Renames a module-level binding."""
 	env: Mapping[str, str]
-	"""Variables the body's leaves inherit."""
+	"""Variables the tasks' leaves inherit."""
 	cwd: Path | None
-	"""A default working directory for the body's leaves."""
+	"""A default working directory for the tasks' leaves."""
 	help: str | None
 	"""A description of the command."""
 	params: Mapping[str, AnyParam]
@@ -250,21 +262,19 @@ class Command:
 
 	def __init__(
 		self,
-		body: CommandStep,
-		/,
-		*steps: CommandStep,
+		*tasks: CommandStep,
 		name: str | None = None,
 		env: Mapping[str, str] = _EMPTY_ENV,
 		cwd: str | Path | None = None,
 		help: str | None = None,
 		params: Mapping[str, AnyParam] = _NO_PARAMS,
 	) -> None:
-		node: Final = _as_body(body) if not steps else Sequential(*map(_as_body, (body, *steps)))
-		problem: Final = body_problem(node) or params_problem(params)
+		coerced: Final = tuple(map(_as_task, tasks))
+		problem: Final = tasks_problem(coerced) or params_problem(params)
 		if problem is not None:
 			raise ValueError(problem)
 		put = object.__setattr__
-		put(self, "body", node)
+		put(self, "tasks", coerced)
 		put(self, "name", name)
 		put(self, "env", env)
 		put(self, "cwd", Path(cwd) if isinstance(cwd, str) else cwd)
@@ -274,7 +284,7 @@ class Command:
 	def __hash__(self) -> int:
 		return hash(
 			(
-				self.body,
+				self.tasks,
 				self.name,
 				tuple(sorted(self.env.items())),
 				self.cwd,
@@ -285,7 +295,7 @@ class Command:
 
 	def __repr__(self) -> str:
 		parts = (
-			f"body={self.body!r}",
+			f"tasks={self.tasks!r}",
 			f"name={self.name!r}",
 			f"env={dict(self.env)!r}",
 			f"cwd={self.cwd!r}",
@@ -295,15 +305,17 @@ class Command:
 		return f"Command({', '.join(parts)})"
 
 
-def _as_body(step: CommandStep) -> CommandBody:
+def _as_task(step: CommandStep) -> CommandTask:
 	return Task(step) if isinstance(step, (str, tuple)) else step
 
 
-def rebodied(command: Command, body: CommandBody, *, name: str | None, cwd: Path | None) -> Command:
+def retasked(
+	command: Command, tasks: tuple[CommandTask, ...], *, name: str | None, cwd: Path | None
+) -> Command:
 	"""
-	>>> rebodied(Command("a", params={"x": Param(str)}), Task("b"), name="n", cwd=None)
-	Command(body=Task(cmd='b', name=None, env={}, cwd=None), name='n', env={}, cwd=None, params={'x': Param(str)})
+	>>> retasked(Command("a", params={"x": Param(str)}), (Task("b"),), name="n", cwd=None)
+	Command(tasks=(Task(cmd='b', name=None, env={}, cwd=None),), name='n', env={}, cwd=None, params={'x': Param(str)})
 	"""
 	return Command(
-		body, name=name, env=command.env, cwd=cwd, help=command.help, params=command.params
+		*tasks, name=name, env=command.env, cwd=cwd, help=command.help, params=command.params
 	)

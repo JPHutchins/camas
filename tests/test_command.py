@@ -18,7 +18,7 @@ from camas.main import command as command_cli
 from camas.main.compose import load_py_tasks_state, state_from_scope
 from camas.main.dispatch import dispatch
 from camas.main.state import LoadErr, LoadOk
-from camas.v0.command import body_problem
+from camas.v0.command import task_problem
 from camas.v0.task import Project
 
 if TYPE_CHECKING:
@@ -40,10 +40,10 @@ def _state(commands: Mapping[str, Command], tasks: Mapping[str, TaskNode] | None
 	)
 
 
-def test_body_coerces_and_rejects_what_cannot_share_a_terminal() -> None:
-	assert Command(("cargo", "run")).body == Task(("cargo", "run"))
-	assert body_problem(Command("x")) == (
-		"a Command body holds Task, Pipe, and Sequential nodes, not Command"
+def test_tasks_coerce_and_reject_what_cannot_share_a_terminal() -> None:
+	assert Command(("cargo", "run")).tasks == (Task(("cargo", "run")),)
+	assert task_problem(Command("x")) == (
+		"a Command holds Task, Pipe, and Sequential nodes, not Command"
 	)
 	with pytest.raises(ValueError, match="cannot hold a Parallel"):
 		Command(Sequential("a", Parallel("b", "c")))

@@ -140,9 +140,9 @@ diagnostics = Pipe(
 	agent_only=True,
 )
 
-# Command(body) is a side-effectful action or interactive program: on the CLI it runs attached
+# Command(*tasks) is a side-effectful action or interactive program: on the CLI it runs attached
 # to the terminal, as if typed; over MCP, camas_command runs it. It never composes into a task.
-# Several steps run in sequence. Each Param in params= fills {name} with one typed value: by
+# Its tasks run in sequence. Each Param in params= fills {name} with one typed value: by
 # position or flag on the CLI (camas greet_interactively --greeting=hey), by name over MCP.
 greet_interactively = Command(
 	Task("python -c \"input('name? ')\""),

@@ -5,6 +5,7 @@ from __future__ import annotations
 
 from typing import TYPE_CHECKING, Final
 
+from ..core.attached import command_root
 from ..core.gate import strip_agent_only_pipes
 from ..core.matrix import declared_variants, expand_matrix, overridable_axes
 from ..core.timings import estimate
@@ -48,7 +49,7 @@ def to_list_response(
 			wire.CommandInfo(
 				name=name,
 				help=command.help,
-				command_preview=to_expression(strip_agent_only_pipes(command.body)),
+				command_preview=to_expression(strip_agent_only_pipes(command_root(command))),
 				params=tuple(param_info(param, value) for param, value in command.params.items()),
 			)
 			for name, command in sorted(commands.items())

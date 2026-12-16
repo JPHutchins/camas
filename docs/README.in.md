@@ -390,7 +390,7 @@ Give params by position, in the order they are declared, or by flag: `camas depl
 
 <details><summary>Reference</summary>
 
-- [`Command`](#command) and [`CommandBody`](#commandbody): the fields, and what a body may hold
+- [`Command`](#command) and [`CommandTask`](#commandtask): the fields, and what a Command may hold
 - [`Param`](#param): a param's type, default and help
 - [`camas_command`](#camas_command) and [`camas_list`](#camas_list): the MCP tools
 - [Path scoping](#path-scoping): a Command never runs scoped, so `{paths}` takes the node's `paths=`, or `.`
@@ -407,7 +407,7 @@ An agent runs a `Command` with the [`camas_command`](#camas_command) MCP tool, n
 
 - `camas_list` reports Commands under `commands`, apart from `tasks`. `camas_run` refuses a Command's name and points to `camas_command`.
 - `camas_command` is a separate tool, marked destructive, so permission to run `camas_run` does not extend to it: Claude Code's permission rules match MCP tools by name, not by arguments.
-- `input=` is written to the program's stdin to answer its prompts, for a single-`Task` or `Pipe` body. `args=` are passed through like `--`, for a single-`Task` body. The report defaults to `verbosity="full"`, all output, where `camas_run` defaults to `"failures"`.
+- `input=` is written to the program's stdin to answer its prompts, for a Command of a single `Task` or `Pipe`. `args=` are passed through like `--`, for a Command of a single `Task`. The report defaults to `verbosity="full"`, all output, where `camas_run` defaults to `"failures"`.
 - `params=` fills a Command's params by name, such as `{"version": "0.1.33"}`. A string is read the way the CLI reads a value, so `"5"` fills an `int` param. A number fills only an `int` or `float` param, and an `int` param refuses `1.5`. `true` and `false` are refused. A missing required param, an unknown name, or a value of the wrong type is an error before anything runs. `camas_list` reports each Command's `params`: name, type, whether it is required, default, and help.
 - A Command must exit on its own: there is no interactive session and no timeout ([#66](https://github.com/JPHutchins/camas/issues/66)), so a program that runs until Ctrl-C, like a dev server or a log monitor, does not return.
 - No `Config` task can hold a Command, so `check`, CI, the gate, and the fix hook never run one.
@@ -1052,9 +1052,9 @@ Pipe the stdout of one task into the stdin of the next.
 
 <!-- GENERATED: fields camas.v0.command.Param -->
 
-##### `CommandBody`
+##### `CommandTask`
 
-<!-- GENERATED: alias camas.v0.command.CommandBody -->
+<!-- GENERATED: alias camas.v0.command.CommandTask -->
 
 #### `TaskNode`
 

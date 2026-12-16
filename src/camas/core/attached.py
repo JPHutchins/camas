@@ -17,7 +17,7 @@ if sys.version_info >= (3, 11):
 else:  # pragma: no cover
 	from typing_extensions import assert_never
 
-from ..v0.command import body_problem
+from ..v0.command import task_problem
 from ..v0.completion import NOT_FOUND_RC
 from ..v0.task import STAGE_MESSAGE, Parallel, Pipe, Sequential, Task
 from .execution import (
@@ -65,15 +65,30 @@ else:
 FORWARDABLE: Final = FORWARDED | FORWARDED_OFF_TTY
 
 
-def scoped_body(command: Command) -> TaskNode:
+def scoped_tasks(command: Command) -> TaskNode:
 	"""
 	>>> from pathlib import Path
 	>>> from camas.v0.command import Command
-	>>> leaf = scoped_body(Command(Task("run", env={"A": "1"}), env={"B": "2"}, cwd="fw"))
+	>>> leaf = scoped_tasks(Command(Task("run", env={"A": "1"}), env={"B": "2"}, cwd="fw"))
 	>>> leaf.env, leaf.cwd == Path("fw")  # type: ignore[union-attr]
 	({'B': '2', 'A': '1'}, True)
 	"""
-	return expand_matrix(command.body, command.env, command.cwd)
+	return expand_matrix(command_root(command), command.env, command.cwd)
+
+
+def command_root(command: Command) -> TaskNode:
+	"""
+	>>> from camas.v0.command import Command
+	>>> command_root(Command("pytest"))
+	Task(cmd='pytest', name=None, env={}, cwd=None)
+	>>> command_root(Command("build", "flash", name="ship")) == Sequential("build", "flash", name="ship")
+	True
+	"""
+	match command.tasks:
+		case (task,):
+			return task
+		case tasks:
+			return Sequential(*tasks, name=command.name)
 
 
 def attached_steps(node: TaskNode) -> tuple[Step, ...]:
@@ -83,7 +98,7 @@ def attached_steps(node: TaskNode) -> tuple[Step, ...]:
 	>>> attached_steps(Parallel("a"))
 	Traceback (most recent call last):
 	    ...
-	ValueError: a Command body cannot hold a Parallel: its children would share one terminal
+	ValueError: a Command cannot hold a Parallel: its children would share one terminal
 
 	Raises:
 		ValueError: on a `Parallel`.
@@ -94,7 +109,7 @@ def attached_steps(node: TaskNode) -> tuple[Step, ...]:
 		case Sequential(tasks=children):
 			return tuple(step for child in children for step in attached_steps(child))
 		case Parallel():
-			raise ValueError(body_problem(node))
+			raise ValueError(task_problem(node))
 		case _:
 			assert_never(node)
 

@@ -1,7 +1,7 @@
 # SPDX-License-Identifier: MIT
 # SPDX-FileCopyrightText: 2026 JP Hutchins
 
-"""Filling a Command's params and substituting their values into its body."""
+"""Filling a Command's params and substituting their values into its tasks."""
 
 from __future__ import annotations
 

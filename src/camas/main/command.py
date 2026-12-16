@@ -14,7 +14,7 @@ if sys.version_info >= (3, 11):
 else:  # pragma: no cover
 	from typing_extensions import assert_never
 
-from ..core.attached import Exited, Signaled, die_of, run_attached, scoped_body
+from ..core.attached import Exited, Signaled, command_root, die_of, run_attached, scoped_tasks
 from ..core.color import BOLD_CYAN, CAMAS_VIOLET
 from ..core.gate import strip_agent_only_pipes
 from ..core.params import Surface, spelled, substituted
@@ -135,18 +135,18 @@ def command_node(
 	>>> command_node(Command("flash {paths} --chip {chip}"), ("-v",), {"chip": "a b"})
 	Task(cmd=('flash', '.', '--chip', 'a b', '-v'), name=None, env={}, cwd=None)
 	"""
-	scoped: Final = substituted(with_default_paths(collapsed_body(command)), values)
+	scoped: Final = substituted(with_default_paths(collapsed_tasks(command)), values)
 	return apply_passthrough(scoped, passthrough) if passthrough else scoped
 
 
-def collapsed_body(command: Command) -> TaskNode:
+def collapsed_tasks(command: Command) -> TaskNode:
 	"""
 	>>> from camas.v0.command import Command
 	>>> from camas.v0.task import Pipe
-	>>> collapsed_body(Command(Pipe("lint", "sarif", agent_only=True))) == Pipe("lint")
+	>>> collapsed_tasks(Command(Pipe("lint", "sarif", agent_only=True))) == Pipe("lint")
 	True
 	"""
-	return strip_agent_only_pipes(scoped_body(command))
+	return strip_agent_only_pipes(scoped_tasks(command))
 
 
 def exit_with(outcome: Outcome) -> NoReturn:
@@ -160,7 +160,7 @@ def exit_with(outcome: Outcome) -> NoReturn:
 
 
 def print_command_help(name: str, command: Command) -> None:
-	passthrough: Final = " [-- ARG ...]" if isinstance(command.body, Task) else ""
+	passthrough: Final = " [-- ARG ...]" if isinstance(command_root(command), Task) else ""
 	print(f"usage: camas {name} [-h] [--dry-run]{usage_params(command.params)}{passthrough}")
 	if command.help is not None:
 		print()
@@ -168,7 +168,7 @@ def print_command_help(name: str, command: Command) -> None:
 	for line in ("", *params_listing(command.params)) if command.params else ():
 		print(line)
 	print()
-	print_tree(collapsed_body(command), show_cmd=True)
+	print_tree(collapsed_tasks(command), show_cmd=True)
 
 
 def print_command_trees(commands: Mapping[str, Command]) -> None:
@@ -177,7 +177,7 @@ def print_command_trees(commands: Mapping[str, Command]) -> None:
 	for name, command in sorted(commands.items()):
 		print()
 		print(maybe_color(name, BOLD_CYAN, color_on()))
-		print_tree(collapsed_body(command), show_cmd=True)
+		print_tree(collapsed_tasks(command), show_cmd=True)
 
 
 def format_command_listing(commands: Mapping[str, Command], color: bool) -> str:
@@ -214,7 +214,9 @@ def summary(command: Command, color: bool) -> str:
 	"""
 	if command.help is not None:
 		return command.help
-	return colorize_summary(task_summary(strip_agent_only_pipes(command.body), frozenset()), color)
+	return colorize_summary(
+		task_summary(strip_agent_only_pipes(command_root(command)), frozenset()), color
+	)
 
 
 def placeholder_warnings(commands: Mapping[str, Command]) -> tuple[str, ...]:
@@ -234,7 +236,7 @@ def placeholder_warnings(commands: Mapping[str, Command]) -> tuple[str, ...]:
 	>>> placeholder_warnings(
 	...     {"flash": Command("probe-rs --chip {chip}", params={"chip": Param(str), "speed": Param(int, 1)})}
 	... )
-	("command 'flash' declares param 'speed' but its body never uses {speed}",)
+	("command 'flash' declares param 'speed' but its tasks never use {speed}",)
 	>>> placeholder_warnings({"echo": Command("sh -c 'echo ${x}'", params={"x": Param(str)})})
 	()
 	"""
@@ -260,7 +262,7 @@ def command_placeholder_warnings(
 			)
 		),
 		*(
-			f"command {name!r} declares param {param!r} but its body never uses {{{param}}}"
+			f"command {name!r} declares param {param!r} but its tasks never use {{{param}}}"
 			for param in command.params
 			if f"{{{param}}}" not in used
 		),
@@ -268,8 +270,8 @@ def command_placeholder_warnings(
 
 
 def scanned_texts(command: Command) -> tuple[str, tuple[str, ...]]:
-	body: Final = collapsed_body(command)
-	return task_summary(body, frozenset()), (
-		*(value for info in flatten_leaves(body) for value in info.task.env.values()),
-		*(str(info.task.cwd) for info in flatten_leaves(body) if info.task.cwd is not None),
+	tree: Final = collapsed_tasks(command)
+	return task_summary(tree, frozenset()), (
+		*(value for info in flatten_leaves(tree) for value in info.task.env.values()),
+		*(str(info.task.cwd) for info in flatten_leaves(tree) if info.task.cwd is not None),
 	)

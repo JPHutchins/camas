@@ -14,7 +14,7 @@ else:  # pragma: no cover
 	import tomli as tomllib
 	from typing_extensions import assert_never
 
-from ..v0.command import Command, CommandBody, rebodied
+from ..v0.command import Command, CommandTask, retasked
 from ..v0.config import Agent, Config
 from ..v0.effect import Effect
 from ..v0.task import Group, Parallel, Pipe, Sequential, Task, TaskNode, rebuilt, reject_refs
@@ -200,11 +200,14 @@ def name_scope_commands(scope: Mapping[str, object]) -> dict[str, Command]:
 	>>> build = Task("cargo build")
 	>>> flash = Command(build + "probe-rs download")
 	>>> named = name_scope_commands({"build": build, "flash": flash})["flash"]
-	>>> named.name, named.body.name, named.body.tasks[0].name  # type: ignore[union-attr]
+	>>> named.name, named.tasks[0].name, named.tasks[0].tasks[0].name  # type: ignore[union-attr]
 	('flash', 'flash', 'build')
 	>>> relabeled = name_scope_commands({"flash": Command("probe-rs run", name="board")})["flash"]
-	>>> relabeled.name, relabeled.body.name
+	>>> relabeled.name, relabeled.tasks[0].name
 	('board', 'board')
+	>>> both = name_scope_commands({"ship": Command("build", "flash")})["ship"]
+	>>> both.name, [task.name for task in both.tasks]
+	('ship', [None, None])
 	"""
 	commands: Final = {
 		name: val
@@ -223,9 +226,12 @@ def name_scope_commands(scope: Mapping[str, object]) -> dict[str, Command]:
 def labeled_command(
 	command: Command, label: str, promote: Callable[[TaskNode], TaskNode]
 ) -> Command:
-	return rebodied(
+	promoted: Final = tuple(cast("CommandTask", promote(task)) for task in command.tasks)
+	return retasked(
 		command,
-		cast("CommandBody", assign_key_name(promote(command.body), label)),
+		(cast("CommandTask", assign_key_name(promoted[0], label)),)
+		if len(promoted) == 1
+		else promoted,
 		name=label,
 		cwd=command.cwd,
 	)
