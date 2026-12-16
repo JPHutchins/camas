@@ -242,6 +242,7 @@ def placeholder_warnings(commands: Mapping[str, Command]) -> tuple[str, ...]:
 	return tuple(
 		warning
 		for name, command in sorted(commands.items())
+		for used in (placeholders(command, PLACEHOLDER),)
 		for warning in (
 			*(
 				f"command {name!r} runs {token} literally: declare it in params= to fill it"
@@ -250,7 +251,7 @@ def placeholder_warnings(commands: Mapping[str, Command]) -> tuple[str, ...]:
 			*(
 				f"command {name!r} declares param {param!r} but its body never uses {{{param}}}"
 				for param in command.params
-				if f"{{{param}}}" not in placeholders(command, PLACEHOLDER)
+				if f"{{{param}}}" not in used
 			),
 		)
 	)
