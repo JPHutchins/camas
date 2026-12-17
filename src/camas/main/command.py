@@ -337,7 +337,8 @@ def placeholder_warnings(commands: Mapping[str, Command]) -> tuple[str, ...]:
 	>>> placeholder_warnings({"flash": flash, "ship": Command(flash, "pytest {chip}")})
 	("command 'ship' runs {chip} literally: declare it in params= to fill it",)
 	>>> bare = Command("probe-rs run --chip {chip}")
-	>>> placeholder_warnings({"flash": bare, "ship": Command(bare, "pytest")})
+	>>> from camas.main.tasks import name_scope_commands
+	>>> placeholder_warnings(name_scope_commands({"flash": bare, "ship": Command(bare, "pytest")}))
 	("command 'flash' runs {chip} literally: declare it in params= to fill it",)
 	"""
 	keys: Final = {command.name: key for key, command in commands.items() if command.name}
