@@ -17,7 +17,7 @@ if sys.version_info >= (3, 11):
 else:  # pragma: no cover
 	from typing_extensions import assert_type
 
-from camas import Command, Parallel, Param, Pipe, Sequential, Task
+from camas import Command, Parallel, Param, Pipe, Project, Sequential, Task
 from camas.core.attached import scoped_tasks
 from camas.core.traversal import flatten_leaves
 from camas.main.command import command_node, format_command_listing, placeholder_warnings
@@ -285,6 +285,7 @@ def test_a_command_on_the_right_of_plus_makes_a_command() -> None:
 
 REFUSED: tuple[tuple[Callable[[Any], object], type[Exception], str], ...] = (
 	(lambda c: Parallel("a", "b") + c, ValueError, "a Command cannot hold a Parallel"),
+	(lambda c: Project("libs") + c, ValueError, "a Command cannot hold a Project"),
 	(lambda c: c.extend(("pytest", "hil")), TypeError, "ambiguous with a tuple command"),
 	(lambda c: c | Task("a"), TypeError, "unsupported operand"),
 	(lambda c: c > Task("a"), TypeError, "not supported"),

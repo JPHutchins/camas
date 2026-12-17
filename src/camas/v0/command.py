@@ -13,7 +13,7 @@ from pathlib import Path
 from types import MappingProxyType
 from typing import TYPE_CHECKING, Final, Generic, TypeAlias, TypeVar, cast, overload
 
-from .task import Parallel, Pipe, ProjectRef, Sequential, Task, operands
+from .task import Parallel, Pipe, ProjectRef, Sequential, Task, operands, without
 
 if TYPE_CHECKING:
 	from collections.abc import Mapping, Sequence
@@ -351,15 +351,8 @@ class Command:
 		Traceback (most recent call last):
 		    ...
 		ValueError: a Command needs at least one task
-
-		Raises:
-			ValueError: when one of `nodes` is not a direct task, or no task would be left.
 		"""
-		targets = _operand_tasks(nodes)
-		absent = next((target for target in targets if target not in self.tasks), None)
-		if absent is not None:
-			raise ValueError(f"cannot remove {absent!r}: not a direct task")
-		return _rebuilt(self, tuple(task for task in self.tasks if task not in targets))
+		return _rebuilt(self, without(self.tasks, _operand_tasks(nodes), "task"))
 
 	def __add__(self, other: CommandNodes) -> Command:
 		"""Run `other` after this Command, extending a plain Command rather than nesting it.
@@ -402,14 +395,7 @@ def _plain(command: Command) -> bool:
 
 
 def _rebuilt(command: Command, tasks: tuple[CommandTask, ...]) -> Command:
-	return Command(
-		*tasks,
-		name=command.name,
-		env=command.env,
-		cwd=command.cwd,
-		help=command.help,
-		params=command.params,
-	)
+	return retasked(command, tasks, name=command.name, cwd=command.cwd)
 
 
 def _as_task(step: CommandStep) -> CommandTask:

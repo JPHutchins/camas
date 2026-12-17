@@ -482,15 +482,8 @@ class Group:
 		Traceback (most recent call last):
 		    ...
 		ValueError: cannot remove Task(cmd='b', name=None, env={}, cwd=None): not a direct child
-
-		Raises:
-			ValueError: when one of `nodes` is not a direct child.
 		"""
-		targets = _children(nodes)
-		absent = next((target for target in targets if target not in self.tasks), None)
-		if absent is not None:
-			raise ValueError(f"cannot remove {absent!r}: not a direct child")
-		return rebuilt(self, *(child for child in _nodes(self.tasks) if child not in targets))
+		return rebuilt(self, *without(_nodes(self.tasks), _children(nodes), "child"))
 
 	def __sub__(self, other: Nodes) -> Self:
 		return self.remove(other)
@@ -759,6 +752,8 @@ class ProjectRef:
 		return _composed(Parallel, cast("TaskNode", self), other)
 
 	def __add__(self, other: Nodes) -> Sequential:
+		if _is_command(other):
+			return NotImplemented
 		return _composed(Sequential, cast("TaskNode", self), other)
 
 	def __gt__(self, other: Nodes) -> Pipe:
@@ -838,6 +833,25 @@ def operands(nodes: object, kept: type[K]) -> tuple[TaskNode | K, ...]:
 	(Task(cmd='a', name=None, env={}, cwd=None),)
 	"""
 	return tuple(item if isinstance(item, kept) else _node(item) for item in _items(nodes))
+
+
+def without(members: tuple[K, ...], targets: tuple[K, ...], noun: str) -> tuple[K, ...]:
+	"""`members` without those equal to one of `targets`.
+
+	>>> without(("a", "b", "a"), ("a",), "task")
+	('b',)
+	>>> without(("a",), ("c",), "task")
+	Traceback (most recent call last):
+	    ...
+	ValueError: cannot remove 'c': not a direct task
+
+	Raises:
+		ValueError: when one of `targets` is not among `members`.
+	"""
+	absent = next((target for target in targets if target not in members), None)
+	if absent is not None:
+		raise ValueError(f"cannot remove {absent!r}: not a direct {noun}")
+	return tuple(member for member in members if member not in targets)
 
 
 def _is_command(other: object) -> bool:

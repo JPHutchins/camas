@@ -228,7 +228,8 @@ def exit_with(outcome: Outcome) -> NoReturn:
 
 
 def print_command_help(name: str, command: Command) -> None:
-	passthrough: Final = " [-- ARG ...]" if isinstance(command_root(command), Task) else ""
+	root: Final = command_root(command)
+	passthrough: Final = " [-- ARG ...]" if isinstance(root, Task) else ""
 	params: Final = surfaced_params(command)
 	print(
 		f"usage: camas {name} [-h] [--dry-run]{usage_params(params, command.params)}{passthrough}"
@@ -239,7 +240,7 @@ def print_command_help(name: str, command: Command) -> None:
 	for line in ("", *params_listing(params, command.params)) if params else ():
 		print(line)
 	print()
-	print_tree(collapsed_tasks(command), show_cmd=True)
+	print_tree(strip_agent_only_pipes(expand_matrix(root, command.env, command.cwd)), show_cmd=True)
 
 
 def print_command_trees(commands: Mapping[str, Command]) -> None:
