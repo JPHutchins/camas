@@ -5,13 +5,19 @@
 
 from __future__ import annotations
 
+import sys
 from pathlib import Path, PurePosixPath
 from textwrap import dedent
-from typing import TYPE_CHECKING
+from typing import TYPE_CHECKING, Any
 
 import pytest
 
-from camas import Command, Param, Task
+if sys.version_info >= (3, 11):
+	from typing import assert_type
+else:  # pragma: no cover
+	from typing_extensions import assert_type
+
+from camas import Command, Parallel, Param, Pipe, Sequential, Task
 from camas.core.attached import scoped_tasks
 from camas.core.traversal import flatten_leaves
 from camas.main.command import command_node
@@ -25,6 +31,8 @@ from camas.mcp.serve import Compat, Session
 from camas.v0.command import NEVER_COMPOSES, surfaced_params
 
 if TYPE_CHECKING:
+	from collections.abc import Callable
+
 	from mcp import types
 
 	from camas.main.state import TasksState
@@ -232,3 +240,56 @@ def test_param_identity_survives_loading_and_rebasing(tmp_path: Path) -> None:
 	assert rebased_inner.params["chip"] is rebased.params["chip"] is ship.params["chip"]
 	assert rebased_inner.cwd is None
 	assert rebased.cwd == Path("apps/x")
+
+
+def test_plus_nests_a_command_with_fields_and_extends_a_plain_one() -> None:
+	assert Command(BUILD_FW, FLASH) == BUILD_FW + FLASH
+	assert Command(BUILD_FW, FLASH, Task("pytest hil")) == SHIP + "pytest hil"
+	assert Command(BUILD_FW, FLASH, Task("a"), Task("b")) == SHIP + (Task("a"), Task("b"))  # noqa: RUF005
+	assert (SHIP + FLASH).params == {}
+
+
+def test_extend_and_remove_keep_the_command_scope() -> None:
+	scoped = Command("a", env={"K": "v"}, cwd="fw", help="h", name="n", params={"chip": CHIP})
+	extended = scoped.extend(FLASH)
+	assert extended.tasks == (Task("a"), FLASH)
+	assert (extended.name, dict(extended.env), extended.cwd, extended.help) == (
+		"n",
+		{"K": "v"},
+		Path("fw"),
+		"h",
+	)
+	assert extended.params["chip"] is CHIP
+	assert extended - FLASH == scoped
+	assert Command(FLASH) == SHIP - BUILD_FW
+	with pytest.raises(ValueError, match="not a direct task"):
+		SHIP.remove("pytest")
+	with pytest.raises(ValueError, match="a Command needs at least one task"):
+		FLASH.remove(FLASH.tasks)
+
+
+def test_a_command_on_the_right_of_plus_makes_a_command() -> None:
+	assert Command("build", FLASH) == assert_type(Task("build") + FLASH, Command)
+	assert Command(Sequential("a", "b"), FLASH) == assert_type(
+		Sequential("a", "b") + FLASH, Command
+	)
+	assert Command(Pipe("gen", "upper"), FLASH) == assert_type(
+		Pipe("gen", "upper") + FLASH, Command
+	)
+	assert Command("build", FLASH) == assert_type("build" + FLASH, Command)
+
+
+REFUSED: tuple[tuple[Callable[[Any], object], type[Exception], str], ...] = (
+	(lambda c: Parallel("a", "b") + c, ValueError, "a Command cannot hold a Parallel"),
+	(lambda c: c.extend(("pytest", "hil")), TypeError, "ambiguous with a tuple command"),
+	(lambda c: c | Task("a"), TypeError, "unsupported operand"),
+	(lambda c: c > Task("a"), TypeError, "not supported"),
+)
+
+
+@pytest.mark.parametrize(("operate", "error", "message"), REFUSED)
+def test_a_command_refuses_a_parallel_an_ambiguous_tuple_and_pipe_or_parallel_operators(
+	operate: Callable[[Any], object], error: type[Exception], message: str
+) -> None:
+	with pytest.raises(error, match=message):
+		operate(FLASH)

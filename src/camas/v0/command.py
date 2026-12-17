@@ -11,12 +11,12 @@ from collections import OrderedDict
 from dataclasses import dataclass
 from pathlib import Path
 from types import MappingProxyType
-from typing import TYPE_CHECKING, Final, Generic, TypeAlias, TypeVar, overload
+from typing import TYPE_CHECKING, Final, Generic, TypeAlias, TypeVar, cast, overload
 
-from .task import Parallel, Pipe, ProjectRef, Sequential, Task
+from .task import Parallel, Pipe, ProjectRef, Sequential, Task, operands
 
 if TYPE_CHECKING:
-	from collections.abc import Mapping
+	from collections.abc import Mapping, Sequence
 
 
 CommandTask: TypeAlias = "Task | Pipe | Sequential | Command"
@@ -24,6 +24,9 @@ CommandTask: TypeAlias = "Task | Pipe | Sequential | Command"
 
 CommandStep: TypeAlias = "str | tuple[str, ...] | CommandTask"
 """One task of a `Command`; a string or argv tuple becomes a `Task`."""
+
+CommandNodes: TypeAlias = "CommandTask | str | Sequence[CommandTask]"
+"""One task or a sequence of tasks, by the rules of `Nodes`."""
 
 ParamValue: TypeAlias = str | int | float
 """A filled param's value."""
@@ -320,6 +323,93 @@ class Command:
 			*([f"params={dict(self.params)!r}"] if self.params else []),
 		)
 		return f"Command({', '.join(parts)})"
+
+	def extend(self, nodes: CommandNodes) -> Command:
+		"""This Command with `nodes` appended inside its scope.
+
+		>>> Command("a", cwd="fw").extend((Task("b"), Task("c"))) == Command("a", "b", "c", cwd="fw")
+		True
+		>>> Command("a").extend(Command("b")).tasks[1] == Command("b")
+		True
+		>>> Command("a").extend(("b", "c"))
+		Traceback (most recent call last):
+		    ...
+		TypeError: cannot compose 'b' from a sequence: a str there is ambiguous with a tuple command — pass Task((...)) for one command or Task(...) for each
+		"""
+		return _rebuilt(self, (*self.tasks, *_operand_tasks(nodes)))
+
+	def remove(self, nodes: CommandNodes) -> Command:
+		"""This Command without its direct tasks equal to one of `nodes`.
+
+		>>> Command("a", "b", "a").remove("a") == Command("b")
+		True
+		>>> Command("a", "b").remove("c")
+		Traceback (most recent call last):
+		    ...
+		ValueError: cannot remove Task(cmd='c', name=None, env={}, cwd=None): not a direct task
+		>>> Command("a").remove("a")
+		Traceback (most recent call last):
+		    ...
+		ValueError: a Command needs at least one task
+
+		Raises:
+			ValueError: when one of `nodes` is not a direct task, or no task would be left.
+		"""
+		targets = _operand_tasks(nodes)
+		absent = next((target for target in targets if target not in self.tasks), None)
+		if absent is not None:
+			raise ValueError(f"cannot remove {absent!r}: not a direct task")
+		return _rebuilt(self, tuple(task for task in self.tasks if task not in targets))
+
+	def __add__(self, other: CommandNodes) -> Command:
+		"""Run `other` after this Command, extending a plain Command rather than nesting it.
+
+		>>> Command("a") + "b" == Command("a", "b")
+		True
+		>>> Command("a", cwd="fw") + "b" == Command(Command("a", cwd="fw"), "b")
+		True
+		"""
+		return (self if _plain(self) else Command(self)).extend(other)
+
+	def __radd__(self, other: CommandNodes) -> Command:
+		"""Run this Command after `other`.
+
+		>>> Task("build") + Command("flash") == Command("build", Command("flash"))
+		True
+		>>> Parallel("a", "b") + Command("flash")
+		Traceback (most recent call last):
+		    ...
+		ValueError: a Command cannot hold a Parallel: its children would share one terminal
+		"""
+		return Command(*_operand_tasks(other), self)
+
+	def __sub__(self, other: CommandNodes) -> Command:
+		return self.remove(other)
+
+
+def _operand_tasks(nodes: object) -> tuple[CommandTask, ...]:
+	return cast("tuple[CommandTask, ...]", operands(nodes, Command))
+
+
+def _plain(command: Command) -> bool:
+	return (
+		command.name is None
+		and not command.env
+		and command.cwd is None
+		and command.help is None
+		and not command.params
+	)
+
+
+def _rebuilt(command: Command, tasks: tuple[CommandTask, ...]) -> Command:
+	return Command(
+		*tasks,
+		name=command.name,
+		env=command.env,
+		cwd=command.cwd,
+		help=command.help,
+		params=command.params,
+	)
 
 
 def _as_task(step: CommandStep) -> CommandTask:

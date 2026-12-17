@@ -60,7 +60,6 @@ COMPOSERS: tuple[Callable[[Any], object], ...] = (
 	lambda c: Sequential("a", c),
 	lambda c: Pipe("a", c),
 	lambda c: Task("a") | c,
-	lambda c: Task("a") + c,
 	lambda c: Task("a") > c,
 	lambda c: Parallel("a").extend(c),
 )
