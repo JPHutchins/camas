@@ -6,6 +6,7 @@ from __future__ import annotations
 import ast
 import re
 import sys
+from collections import Counter
 from contextlib import suppress
 from pathlib import Path
 from typing import TYPE_CHECKING, Final, NoReturn, cast
@@ -333,7 +334,7 @@ def placeholder_warnings(commands: Mapping[str, Command]) -> tuple[str, ...]:
 	>>> placeholder_warnings({"ship": Command(flash, "pytest {board}", params={"chip": chip})})
 	("command 'ship' runs {board} literally: declare it in params= to fill it",)
 	>>> placeholder_warnings({"ship": Command(Command("flash {chip}"), "pytest")})
-	("command 'ship' runs {chip} literally: declare it in params= to fill it",)
+	("command 'ship' runs {chip} literally: declare it in the params= of the inner Command that runs it",)
 	>>> placeholder_warnings({"flash": flash, "ship": Command(flash, "pytest {chip}")})
 	("command 'ship' runs {chip} literally: declare it in params= to fill it",)
 	>>> bare = Command("probe-rs run --chip {chip}")
@@ -341,40 +342,57 @@ def placeholder_warnings(commands: Mapping[str, Command]) -> tuple[str, ...]:
 	>>> placeholder_warnings(name_scope_commands({"flash": bare, "ship": Command(bare, "pytest")}))
 	("command 'flash' runs {chip} literally: declare it in params= to fill it",)
 	"""
-	keys: Final = {command.name: key for key, command in commands.items() if command.name}
+	names: Final = Counter(command.name for command in commands.values() if command.name)
+	keys: Final = {
+		command.name: key
+		for key, command in commands.items()
+		if command.name and names[command.name] == 1
+	}
 	return tuple(
 		dict.fromkeys(
 			warning
 			for key, command in sorted(commands.items())
-			for warning in scope_warnings(key, command, keys)
+			for warning in scope_warnings(key, command, keys, inner=False)
 		)
 	)
 
 
-def scope_warnings(label: str, command: Command, keys: Mapping[str, str]) -> tuple[str, ...]:
-	"""A Command's own-scope warnings under `label`, then each inner Command's under its own
-	name (as listed in `keys`), or under `label` when it has none.
+def scope_warnings(
+	label: str, command: Command, keys: Mapping[str, str], *, inner: bool
+) -> tuple[str, ...]:
+	"""A Command's own-scope warnings under `label`, then each inner Command's: under the one
+	key its name is listed under in `keys`, else under `label` as an inner Command.
 
-	>>> inner = Command("probe {x}", name="flash")
-	>>> scope_warnings("ship", Command(inner, Command("run {y}")), {"flash": "f"})
-	("command 'f' runs {x} literally: declare it in params= to fill it", "command 'ship' runs {y} literally: declare it in params= to fill it")
+	>>> listed = Command("probe {x}", name="flash")
+	>>> unlisted = Command("run {y}", name="helper")
+	>>> for warning in scope_warnings("ship", Command(listed, unlisted), {"flash": "f"}, inner=False):
+	...     print(warning)
+	command 'f' runs {x} literally: declare it in params= to fill it
+	command 'ship' runs {y} literally: declare it in the params= of the inner Command that runs it
 	"""
 	return (
-		*command_placeholder_warnings(label, command, *scanned_texts(command)),
+		*command_placeholder_warnings(label, command, *scanned_texts(command), inner=inner),
 		*(
 			warning
 			for task in command.tasks
 			if isinstance(task, Command)
-			for warning in scope_warnings(
-				keys.get(task.name, task.name) if task.name else label, task, keys
+			for warning in (
+				scope_warnings(keys[task.name], task, keys, inner=False)
+				if task.name is not None and task.name in keys
+				else scope_warnings(label, task, keys, inner=True)
 			)
 		),
 	)
 
 
 def command_placeholder_warnings(
-	name: str, command: Command, cmd_text: str, unexpanded_texts: Sequence[str]
+	name: str, command: Command, cmd_text: str, unexpanded_texts: Sequence[str], *, inner: bool
 ) -> tuple[str, ...]:
+	"""
+	>>> from camas.v0.command import Param
+	>>> command_placeholder_warnings("ship", Command("run", params={"x": Param(str)}), "run", (), inner=True)
+	("command 'ship' has an inner Command that declares param 'x' but never uses {x}",)
+	"""
 	unexpanded: Final = {token for text in unexpanded_texts for token in PLACEHOLDER.findall(text)}
 	declared: Final = {f"{{{param}}}" for param in command.params}
 	used: Final = {
@@ -389,14 +407,24 @@ def command_placeholder_warnings(
 	}
 	return (
 		*(
-			f"command {name!r} runs {token} literally: declare it in params= to fill it"
+			f"command {name!r} runs {token} literally: "
+			+ (
+				"declare it in the params= of the inner Command that runs it"
+				if inner
+				else "declare it in params= to fill it"
+			)
 			for token in sorted(
 				{*SHELL_UNEXPANDED_PLACEHOLDER.findall(cmd_text), *unexpanded}
 				- {PATHS_TOKEN, *declared}
 			)
 		),
 		*(
-			f"command {name!r} declares param {param!r} but its tasks never use {{{param}}}"
+			(
+				f"command {name!r} has an inner Command that declares param {param!r} "
+				f"but never uses {{{param}}}"
+				if inner
+				else f"command {name!r} declares param {param!r} but its tasks never use {{{param}}}"
+			)
 			for param in command.params
 			if f"{{{param}}}" not in used
 		),

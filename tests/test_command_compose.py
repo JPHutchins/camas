@@ -387,3 +387,31 @@ def test_camas_list_previews_a_nested_command_like_a_flat_one() -> None:
 	assert format_command_listing(nested.commands, color=False) == format_command_listing(
 		flat.commands, color=False
 	)
+
+
+def test_an_inner_command_reports_under_a_listed_key_only_when_its_name_is_unique() -> None:
+	first = Command("probe {x}", name="flash")
+	second = Command("probe {y}", name="flash")
+	assert placeholder_warnings(
+		{"one": first, "two": second, "ship": Command(first, "pytest")}
+	) == (
+		"command 'one' runs {x} literally: declare it in params= to fill it",
+		"command 'ship' runs {x} literally: declare it in the params= of the inner Command that runs it",
+		"command 'two' runs {y} literally: declare it in params= to fill it",
+	)
+
+
+def test_an_unlisted_named_inner_command_reports_under_its_runnable_encloser() -> None:
+	speed = Param(int, 1)
+	helper = Command("probe {chip}", "run", name="helper", params={"speed": speed})
+	assert placeholder_warnings({"ship": Command(helper, "pytest")}) == (
+		"command 'ship' runs {chip} literally: declare it in the params= of the inner Command that runs it",
+		"command 'ship' has an inner Command that declares param 'speed' but never uses {speed}",
+	)
+
+
+def test_a_doubling_command_dag_validates_each_inner_command_once() -> None:
+	command = Command("probe {x}", params={"x": Param(str)})
+	for _ in range(25):
+		command = Command(command, command)
+	assert list(surfaced_params(command)) == ["x"]

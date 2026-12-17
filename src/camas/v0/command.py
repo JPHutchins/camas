@@ -9,6 +9,7 @@ import builtins
 import re
 from collections import OrderedDict
 from dataclasses import dataclass
+from functools import reduce
 from pathlib import Path
 from types import MappingProxyType
 from typing import TYPE_CHECKING, Final, Generic, TypeAlias, TypeVar, cast, overload
@@ -430,13 +431,28 @@ def declared_params(
 ) -> tuple[tuple[str, AnyParam], ...]:
 	return (
 		*params.items(),
-		*(
-			pair
-			for task in tasks
-			if isinstance(task, Command)
-			for pair in declared_params(task.params, task.tasks)
-		),
+		*(pair for command in inner_commands(tasks) for pair in command.params.items()),
 	)
+
+
+def inner_commands(tasks: tuple[CommandTask, ...]) -> tuple[Command, ...]:
+	"""Every Command among `tasks` at any depth, in walk order, each object once.
+
+	>>> flash = Command("probe-rs run")
+	>>> inner_commands((flash, Command(flash, flash))) == (flash, Command(flash, flash))
+	True
+	"""
+	return tuple(reduce(_visited, _commands(tasks), dict[int, Command]()).values())
+
+
+def _visited(seen: dict[int, Command], command: Command) -> dict[int, Command]:
+	if id(command) in seen:
+		return seen
+	return reduce(_visited, _commands(command.tasks), {**seen, id(command): command})
+
+
+def _commands(tasks: tuple[CommandTask, ...]) -> tuple[Command, ...]:
+	return tuple(task for task in tasks if isinstance(task, Command))
 
 
 def shared_params_problem(declared: tuple[tuple[str, AnyParam], ...]) -> str | None:
