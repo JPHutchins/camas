@@ -73,12 +73,12 @@ async def test_camas_command_feeds_input_and_args(tmp_path: Path) -> None:
 
 
 async def test_camas_command_collapses_an_agent_only_pipe_to_its_producer(tmp_path: Path) -> None:
-	body = Pipe(
+	report = Pipe(
 		Task(("python", "-c", "print('produced')")),
 		Task(("python", "-c", "import sys; sys.stdin.read(); print('converted')")),
 		agent_only=True,
 	)
-	session = _session({"report": Command(body)}, tmp_path, config=Config(leaf_color=False))
+	session = _session({"report": Command(report)}, tmp_path, config=Config(leaf_color=False))
 	result = await serve.call(session, "camas_command", {"name": "report"})
 	assert result.isError is False
 	assert "produced" in _text(result)

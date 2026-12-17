@@ -56,12 +56,12 @@ FLASH = Command(
 STATE = _state({"release": RELEASE, "flash": FLASH})
 
 
-def test_steps_become_a_sequential_and_one_step_is_unchanged() -> None:
-	assert Command("a", "b").body == Sequential("a", "b")
-	assert Command("a").body == Task("a")
-	assert Command(("a", "b")).body == Task(("a", "b"))
-	with pytest.raises(TypeError):
-		Command()  # type: ignore[call-arg]  # ty: ignore[missing-argument]
+def test_tasks_are_kept_in_order_and_one_task_is_not_unwrapped() -> None:
+	assert Command("a", "b").tasks == (Task("a"), Task("b"))
+	assert Command("a").tasks == (Task("a"),)
+	assert Command(("a", "b")).tasks == (Task(("a", "b")),)
+	with pytest.raises(ValueError, match="a Command needs at least one task"):
+		Command()
 
 
 def test_param_types_and_defaults_are_checked() -> None:
@@ -290,7 +290,7 @@ def test_check_warns_about_undeclared_and_unused_params() -> None:
 	)
 	assert placeholder_warnings({"flash": command}) == (
 		"command 'flash' runs {CHIP} literally: declare it in params= to fill it",
-		"command 'flash' declares param 'speed' but its body never uses {speed}",
+		"command 'flash' declares param 'speed' but its tasks never use {speed}",
 	)
 
 

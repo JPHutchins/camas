@@ -16,11 +16,13 @@ else:  # pragma: no cover
 from mcp import types
 from pydantic import ValidationError
 
+from ..core.attached import command_shape
 from ..core.execution import run
 from ..core.params import Surface, filled
 from ..core.task import did_you_mean
 from ..main.command import command_node
 from ..main.state import LoadErr, LoadOk
+from ..v0.command import surfaced_params
 from ..v0.task import Pipe, Task
 from . import wire
 from .result import to_run_response
@@ -67,7 +69,7 @@ def resolve_command(commands: Mapping[str, Command], req: wire.CommandRequest) -
 	Task(cmd=('probe-rs', '--speed', '4000'), name=None, env={}, cwd=None)
 
 	Raises:
-		ValueError: on an unknown name, `input` for a `Sequential` body, or params that do not
+		ValueError: on an unknown name, `input` for a `Sequential`, or params that do not
 			fill the Command's.
 	"""
 	if req.name not in commands:
@@ -76,10 +78,12 @@ def resolve_command(commands: Mapping[str, Command], req: wire.CommandRequest) -
 			f"no command named {req.name!r}{did_you_mean(req.name, commands)} (known: {known})"
 		)
 	command: Final = commands[req.name]
-	if req.input is not None and not isinstance(command.body, (Task, Pipe)):
+	if req.input is not None and not isinstance(command_shape(command), (Task, Pipe)):
 		raise ValueError("input applies to a single-leaf or Pipe command")
 	return command_node(
-		command, tuple(req.args), filled(req.name, command.params, (), req.params, Surface.MCP)
+		command,
+		tuple(req.args),
+		filled(req.name, surfaced_params(command), (), req.params, Surface.MCP),
 	)
 
 

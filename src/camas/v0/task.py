@@ -350,11 +350,13 @@ class Task:
 		return _composed(Parallel, self, other)
 
 	def __add__(self, other: Nodes) -> Sequential:
-		"""Compose in sequence; `+` binds tighter than `|`.
+		"""Compose in sequence; `+` binds tighter than `|`; a `Command` on the right makes a `Command`.
 
 		>>> (Task("build") + Task("test")).tasks == (Task("build"), Task("test"))
 		True
 		"""
+		if _is_command(other):
+			return NotImplemented
 		return _composed(Sequential, self, other)
 
 	def __gt__(self, other: Nodes) -> Pipe:
@@ -480,15 +482,11 @@ class Group:
 		Traceback (most recent call last):
 		    ...
 		ValueError: cannot remove Task(cmd='b', name=None, env={}, cwd=None): not a direct child
-
-		Raises:
-			ValueError: when one of `nodes` is not a direct child.
 		"""
-		targets = _children(nodes)
-		absent = next((target for target in targets if target not in self.tasks), None)
-		if absent is not None:
-			raise ValueError(f"cannot remove {absent!r}: not a direct child")
-		return rebuilt(self, *(child for child in _nodes(self.tasks) if child not in targets))
+		return rebuilt(
+			self,
+			*without(tuple(map(_child, self.tasks)), tuple(map(_child, _items(nodes))), "child"),
+		)
 
 	def __sub__(self, other: Nodes) -> Self:
 		return self.remove(other)
@@ -524,6 +522,8 @@ class Sequential(Group):  # pyrefly: ignore[bad-class-definition]
 		>>> Sequential("a", cwd="w") + "b" == Sequential(Sequential("a", cwd="w"), "b")
 		True
 		"""
+		if _is_command(other):
+			return NotImplemented
 		return _composed(Sequential, self, other)
 
 	def __gt__(self, other: Nodes) -> Pipe:
@@ -567,6 +567,8 @@ class Parallel(Group):  # pyrefly: ignore[bad-class-definition]
 		>>> (check + "integration").tasks == (check, Task("integration"))
 		True
 		"""
+		if _is_command(other):
+			return NotImplemented
 		return _composed(Sequential, self, other)
 
 	def __gt__(self, other: Nodes) -> Pipe:
@@ -664,6 +666,8 @@ class Pipe(Group):
 
 	def __add__(self, other: Nodes) -> Sequential:
 		"""Compose in sequence."""
+		if _is_command(other):
+			return NotImplemented
 		return _composed(Sequential, self, other)
 
 	def __gt__(self, other: Nodes) -> Pipe:
@@ -718,6 +722,8 @@ GROUP_FIELDS: Final = ("name", "matrix", "variants", "env", "cwd", "help", "path
 
 G = TypeVar("G", bound=Group)
 
+K = TypeVar("K")
+
 
 def rebuilt(group: G, *children: TaskNode, **changes: object) -> G:
 	"""
@@ -749,6 +755,8 @@ class ProjectRef:
 		return _composed(Parallel, cast("TaskNode", self), other)
 
 	def __add__(self, other: Nodes) -> Sequential:
+		if _is_command(other):
+			return NotImplemented
 		return _composed(Sequential, cast("TaskNode", self), other)
 
 	def __gt__(self, other: Nodes) -> Pipe:
@@ -792,21 +800,67 @@ def fieldless(group: Group) -> bool:
 	)
 
 
-def _member(node: object) -> TaskNode:
+def _member(node: object) -> object:
 	if isinstance(node, str):
 		raise TypeError(
 			f"cannot compose {node!r} from a sequence: a str there is ambiguous with a tuple "
 			"command — pass Task((...)) for one command or Task(...) for each"
 		)
-	return _node(node)
+	return node
+
+
+def _items(nodes: object) -> tuple[object, ...]:
+	if _spread(nodes):
+		return tuple(_member(node) for node in cast("Sequence[object]", nodes))
+	return (nodes,)
+
+
+def _spread(nodes: object) -> bool:
+	return isinstance(nodes, Sequence) and not isinstance(
+		nodes, (str, bytes, bytearray, memoryview, range, Ref)
+	)
 
 
 def _children(nodes: Nodes) -> tuple[TaskNode, ...]:
-	if isinstance(nodes, Sequence) and not isinstance(
-		nodes, (str, bytes, bytearray, memoryview, range, Ref)
-	):
-		return tuple(_member(node) for node in nodes)
-	return (_node(nodes),)
+	return tuple(map(_node, _items(nodes)))
+
+
+def operands(nodes: object, kept: type[K]) -> tuple[TaskNode | K, ...]:
+	"""The nodes of an operand by `Nodes` rules, keeping each `kept` as it is.
+
+	>>> operands(("a", Task("b")), Task)
+	Traceback (most recent call last):
+	    ...
+	TypeError: cannot compose 'a' from a sequence: a str there is ambiguous with a tuple command — pass Task((...)) for one command or Task(...) for each
+	>>> operands("a", Task)
+	(Task(cmd='a', name=None, env={}, cwd=None),)
+	"""
+	return tuple(item if isinstance(item, kept) else _node(item) for item in _items(nodes))
+
+
+def without(members: tuple[K, ...], targets: tuple[K, ...], noun: str) -> tuple[K, ...]:
+	"""`members` without those equal to one of `targets`.
+
+	>>> without(("a", "b", "a"), ("a",), "task")
+	('b',)
+	>>> without(("a",), ("c",), "task")
+	Traceback (most recent call last):
+	    ...
+	ValueError: cannot remove 'c': not a direct task
+
+	Raises:
+		ValueError: when one of `targets` is not among `members`.
+	"""
+	absent = next((target for target in targets if target not in members), None)
+	if absent is not None:
+		raise ValueError(f"cannot remove {absent!r}: not a direct {noun}")
+	return tuple(member for member in members if member not in targets)
+
+
+def _is_command(other: object) -> bool:
+	from .command import Command
+
+	return isinstance(other, Command)
 
 
 def _plain(group: Group, kind: type[Group]) -> bool:

@@ -364,6 +364,8 @@ $ camas '--effects=(Summary(show_passing=True),)' whisper
 | `a \| b`     | `Task \| Parallel \| Sequential \| Pipe \| Project` | `Parallel(a, b)` |
 | `a + b`      | `Task \| Parallel \| Sequential \| Pipe \| Project` | `Sequential(a, b)` |
 | `a - b`      | `Parallel \| Sequential \| Pipe` | `a` with its direct child `b` removed |
+| `a + b`      | `Command` on either side | `Command(a, b)`, or `a` extended when it has no fields of its own |
+| `a - b`      | `Command` | `a` with its direct task `b` removed |
 | `a > b`      | `Task \| Pipe` | `Pipe(a, b)` |
 
 > Note: `a > b > c` is a Python comparison chain, not a pipe; write `(a > b) > c`.
@@ -612,7 +614,7 @@ The config can also be used to define context-aware defaults for continuous inte
 
 camas provides [`Command`s](#command) to compose a side-effectful action or interactive program (or sequence of programs), such as flashing a board, deploying to a remote, starting an application, or running a release. Unlike a `Task`, whose output camas captures, a `Command` keeps stdin, stdout and stderr attached to the terminal, so it does not use the effects system.
 
-Commands can be made up of `Task`s, `Pipe`s, or `Sequential`s of those. They cannot contain `Parallel`s or `matrix=`/`variants=` groups, be part of a task tree, or be any `Config` task.
+Commands can be made up of `Task`s, `Pipe`s, `Sequential`s of those, and other `Command`s. They cannot contain `Parallel`s or `matrix=`/`variants=` groups, be part of a task tree, or be any `Config` task.
 
 When you run a command it behaves as if you typed the program yourself. Ctrl-C goes to the program, and camas exits with the program's exit code. Agents use `camas_command` to run commands.
 
@@ -634,6 +636,19 @@ deploy = Command(
 ```
 
 Give params by position, in the order they are declared, or by flag: `camas deploy staging`, `camas deploy --environment staging` and `camas deploy --environment=staging` do the same thing. `camas deploy --help` lists the params.
+
+A command can run other commands, in order. Each keeps its own `env=`, `cwd=` and params. Pass one `Param` to every command that should share it:
+
+```python
+from camas import Command, Param
+
+chip = Param(str, "nrf52840", help="target chip")
+build_fw = Command("cargo build --features {chip}", params={"chip": chip})
+flash = Command("probe-rs run --chip {chip}", params={"chip": chip}, cwd="fw")
+ship = Command(build_fw, flash)
+```
+
+`camas ship --chip nrf5340` builds and flashes the nrf5340.
 
 <hr>
 <details><summary>Worked example</summary>
@@ -664,12 +679,13 @@ $ camas 'build | flash'
 
 <details><summary>Reference</summary>
 
-- [`Command`](#command) and [`CommandBody`](#commandbody): the fields, and what a body may hold
+- [`Command`](#command) and [`CommandTask`](#commandtask): the fields, and what a Command may hold
 - [`Param`](#param): a param's type, default and help
 - [`camas_command`](#camas_command) and [`camas_list`](#camas_list): the MCP tools
 - [Path scoping](#path-scoping): a Command never runs scoped, so `{paths}` takes the node's `paths=`, or `.`
 - [#368](https://github.com/JPHutchins/camas/issues/368): the design, its prior art, and its decision record
 - [#396](https://github.com/JPHutchins/camas/issues/396): the design and decision record for params
+- [#404](https://github.com/JPHutchins/camas/issues/404): the design and decision record for commands made of commands
 - [`uv run`'s signal handling](https://github.com/astral-sh/uv/blob/main/crates/uv-command-support/src/child.rs): the model for how camas relays Ctrl-C and other signals
 - [Cracauer, "Proper handling of SIGINT/SIGQUIT"](https://web.archive.org/web/2023/https://www.cons.org/cracauer/sigint.html): why camas exits by the signal the program died of
 
@@ -682,8 +698,8 @@ An agent runs a `Command` with the [`camas_command`](#camas_command) MCP tool, n
 
 - `camas_list` reports Commands under `commands`, apart from `tasks`. `camas_run` refuses a Command's name and points to `camas_command`.
 - `camas_command` is a separate tool, marked destructive, so permission to run `camas_run` does not extend to it: Claude Code's permission rules match MCP tools by name, not by arguments.
-- `input=` is written to the program's stdin to answer its prompts, for a single-`Task` or `Pipe` body. `args=` are passed through like `--`, for a single-`Task` body. The report defaults to `verbosity="full"`, all output, where `camas_run` defaults to `"failures"`.
-- `params=` fills a Command's params by name, such as `{"version": "0.1.33"}`. A string is read the way the CLI reads a value, so `"5"` fills an `int` param. A number fills only an `int` or `float` param, and an `int` param refuses `1.5`. `true` and `false` are refused. A missing required param, an unknown name, or a value of the wrong type is an error before anything runs. `camas_list` reports each Command's `params`: name, type, whether it is required, default, and help.
+- `input=` is written to the program's stdin to answer its prompts, for a Command of a single `Task` or `Pipe`. `args=` are passed through like `--`, for a Command of a single `Task`. The report defaults to `verbosity="full"`, all output, where `camas_run` defaults to `"failures"`.
+- `params=` fills a Command's params by name, such as `{"version": "0.1.33"}`. A string is read the way the CLI reads a value, so `"5"` fills an `int` param. A number fills only an `int` or `float` param, and an `int` param refuses `1.5`. `true` and `false` are refused. A missing required param, an unknown name, or a value of the wrong type is an error before anything runs. `camas_list` reports each Command's `params`, its inner Commands' included: name, type, whether it is required, default, and help.
 - A Command must exit on its own: there is no interactive session and no timeout ([#66](https://github.com/JPHutchins/camas/issues/66)), so a program that runs until Ctrl-C, like a dev server or a log monitor, does not return.
 - No `Config` task can hold a Command, so `check`, CI, the gate, and the fix hook never run one.
 - On the CLI under an agent, `camas flash` still runs attached, with the agent's pipe as its terminal.
@@ -1495,38 +1511,49 @@ A side-effectful action or interactive program, run attached to the terminal.
 
 Raises:
 
-- `ValueError`: when the body holds a `Parallel`, a fan-out, or a `Project`, or a param is misnamed or required after an optional one.
+- `ValueError`: when there are no tasks, a task holds a `Parallel`, a fan-out, or a `Project`, a param is misnamed or required after an optional one, or one name is declared by two different `Param` objects in the composed tree.
 
 | `Command` | Type | Default | |
 |---|---|---|---|
-| `body` | `CommandStep` → `CommandBody` | required | What runs, attached to the terminal; a string or argv tuple becomes a `Task`, and several steps a `Sequential`. |
-| `*steps` | `CommandStep` |  |  |
+| `*tasks` | `CommandStep` → `tuple[CommandTask, ...]` |  | What runs in order, attached to the terminal; a string or argv tuple becomes a `Task`. |
 | `name` | `str \| None` | `None` | Renames a module-level binding. |
-| `env` | `Mapping[str, str]` | `MappingProxyType({})` | Variables the body's leaves inherit. |
-| `cwd` | `str \| Path \| None` → `Path \| None` | `None` | A default working directory for the body's leaves. |
+| `env` | `Mapping[str, str]` | `MappingProxyType({})` | Variables the tasks' leaves inherit. |
+| `cwd` | `str \| Path \| None` → `Path \| None` | `None` | A default working directory for the tasks' leaves. |
 | `help` | `str \| None` | `None` | A description of the command. |
-| `params` | `Mapping[str, AnyParam]` | `MappingProxyType({})` | Typed values the CLI and MCP fill, by position in this order or by name. |
+| `params` | `Mapping[str, AnyParam]` | `MappingProxyType({})` | Typed values this Command fills in its own tasks, `env=` and `cwd=`; the CLI takes them by position in this order or by name, and an inner Command's only by name. |
 
 <hr>
 <details><summary><code>Command</code> examples</summary>
 
 ```pycon
 >>> Command("cargo run --release")
-Command(body=Task(cmd='cargo run --release', name=None, env={}, cwd=None), name=None, env={}, cwd=None)
+Command(tasks=(Task(cmd='cargo run --release', name=None, env={}, cwd=None),), name=None, env={}, cwd=None)
 >>> Command(("cargo", "run"), cwd="fw").cwd == Path("fw")
 True
->>> Command(Task("build") + Task("flash")).body == Sequential("build", "flash")
+>>> Command(Task("build") + Task("flash")).tasks == (Sequential("build", "flash"),)
 True
->>> Command("build", ("probe-rs", "run")).body == Sequential("build", Task(("probe-rs", "run")))
+>>> Command("build", ("probe-rs", "run")).tasks == (Task("build"), Task(("probe-rs", "run")))
 True
 >>> Command(Parallel("a", "b"))  # type: ignore[arg-type]
 Traceback (most recent call last):
     ...
-ValueError: a Command body cannot hold a Parallel: its children would share one terminal
+ValueError: a Command cannot hold a Parallel: its children would share one terminal
+>>> Command()
+Traceback (most recent call last):
+    ...
+ValueError: a Command needs at least one task
 >>> hash(Command("a", env={"K": "v"})) == hash(Command("a", env={"K": "v"}))
 True
 >>> dict(Command("probe-rs run --chip {chip}", params={"chip": Param(str, "nrf52840")}).params)
 {'chip': Param(str, 'nrf52840')}
+>>> chip = Param(str, help="target chip")
+>>> flash = Command("probe-rs run --chip {chip}", params={"chip": chip})
+>>> Command("cargo build --features {chip}", flash, params={"chip": chip}).tasks[1] == flash
+True
+>>> Command(flash, Command("cargo build --features {chip}", params={"chip": Param(str)}))
+Traceback (most recent call last):
+    ...
+ValueError: param 'chip' is declared by two different Param objects: declare one Param and pass it to every Command
 ```
 
 </details>
@@ -1569,13 +1596,13 @@ TypeError: a Param type is str, int or float, not bool
 </details>
 <hr>
 
-##### `CommandBody`
+##### `CommandTask`
 
 ```python
-CommandBody: TypeAlias = Task | Pipe | Sequential
+CommandTask: TypeAlias = Task | Pipe | Sequential | Command
 ```
 
-The root node of a `Command` body.
+A task a `Command` runs; an inner `Command` runs like a nested `Sequential`.
 
 #### `TaskNode`
 

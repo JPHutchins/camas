@@ -1,7 +1,7 @@
 # SPDX-License-Identifier: MIT
 # SPDX-FileCopyrightText: 2026 JP Hutchins
 
-"""Filling a Command's params and substituting their values into its body."""
+"""Filling a Command's params and substituting their values into its tasks."""
 
 from __future__ import annotations
 
@@ -32,6 +32,17 @@ if TYPE_CHECKING:
 PARAM_TOKEN: Final = re.compile(r"\{(\w+)\}")
 
 
+class Text(Enum):
+	"""A leaf's text a param fills."""
+
+	ARGV = auto()
+	ENV = auto()
+	CWD = auto()
+
+
+EVERY_TEXT: Final = frozenset(Text)
+
+
 class Surface(Enum):
 	"""Where a param's value comes from."""
 
@@ -45,6 +56,8 @@ def filled(
 	positional: Sequence[str],
 	keyword: Mapping[str, ParamValue],
 	surface: Surface,
+	*,
+	positional_names: Sequence[str] | None = None,
 ) -> dict[str, ParamValue]:
 	"""
 	>>> from camas.v0.command import Param
@@ -73,6 +86,14 @@ def filled(
 	Traceback (most recent call last):
 	    ...
 	ValueError: release has no param 'verison'; did you mean 'version'? (known: version, count)
+	>>> filled("ship", params, ("1",), {}, Surface.CLI, positional_names=())
+	Traceback (most recent call last):
+	    ...
+	ValueError: ship takes at most 0 positional values, got 1: 1
+	>>> filled("ship", params, ("1",), {}, Surface.CLI, positional_names=("count",))
+	Traceback (most recent call last):
+	    ...
+	ValueError: ship requires --version VALUE
 
 	Raises:
 		ValueError: on an unknown name, too many positional values, a param given both ways,
@@ -84,13 +105,14 @@ def filled(
 		raise ValueError(
 			f"{command} has no param {unknown!r}{did_you_mean(unknown, params)} (known: {known})"
 		)
-	if len(positional) > len(params):
+	ordered: Final = tuple(params) if positional_names is None else tuple(positional_names)
+	if len(positional) > len(ordered):
 		raise ValueError(
-			f"{command} takes at most {len(params)} positional "
-			f"value{'' if len(params) == 1 else 's'}, got {len(positional)}: "
+			f"{command} takes at most {len(ordered)} positional "
+			f"value{'' if len(ordered) == 1 else 's'}, got {len(positional)}: "
 			f"{shlex.join(positional)}"
 		)
-	by_position: Final = dict(zip(params, positional, strict=False))
+	by_position: Final = dict(zip(ordered, positional, strict=False))
 	twice: Final = next((name for name in by_position if name in keyword), None)
 	if twice is not None:
 		raise ValueError(f"{command} got {spelled(twice, surface)} both by position and by name")
@@ -174,7 +196,9 @@ def required_hint(name: str, surface: Surface) -> str:
 			assert_never(surface)
 
 
-def substituted(node: TaskNode, values: Mapping[str, ParamValue]) -> TaskNode:
+def substituted(
+	node: TaskNode, values: Mapping[str, ParamValue], texts: frozenset[Text] = EVERY_TEXT
+) -> TaskNode:
 	"""
 	>>> substituted(Task("flash --chip {chip}"), {"chip": "a b"})
 	Task(cmd=('flash', '--chip', 'a b'), name=None, env={}, cwd=None)
@@ -190,25 +214,44 @@ def substituted(node: TaskNode, values: Mapping[str, ParamValue]) -> TaskNode:
 	('echo', '$V')
 	>>> (node := Task("echo {x}")) is substituted(node, {})
 	True
+	>>> only_cwd = substituted(Task("a {x}", env={"X": "{x}"}, cwd="b/{x}"), {"x": 1}, frozenset({Text.CWD}))
+	>>> only_cwd.cmd, only_cwd.env, only_cwd.cwd.as_posix()  # type: ignore[union-attr]
+	('a {x}', {'X': '{x}'}, 'b/1')
 	"""
 	if not values:
 		return node
-	return _substituted(node, {name: str(value) for name, value in values.items()})
+	return _substituted(node, {name: str(value) for name, value in values.items()}, texts)
 
 
-def _substituted(node: TaskNode, texts: Mapping[str, str]) -> TaskNode:
+def _substituted(node: TaskNode, by_name: Mapping[str, str], texts: frozenset[Text]) -> TaskNode:
 	match node:
 		case Task(cmd=cmd, env=env, cwd=cwd):
 			return dataclasses.replace(
 				node,
-				cmd=substituted_cmd(cmd, texts),
-				env={key: substituted_text(value, texts) for key, value in env.items()},
-				cwd=Path(substituted_text(str(cwd), texts)) if cwd is not None else None,
+				cmd=substituted_cmd(cmd, by_name) if Text.ARGV in texts else cmd,
+				env=substituted_env(env, by_name) if Text.ENV in texts else env,
+				cwd=substituted_cwd(cwd, by_name) if Text.CWD in texts else cwd,
 			)
 		case Sequential() | Parallel() | Pipe():
-			return rebuilt(node, *(_substituted(child, texts) for child in node.tasks))
+			return rebuilt(node, *(_substituted(child, by_name, texts) for child in node.tasks))
 		case _:
 			assert_never(node)
+
+
+def substituted_env(env: Mapping[str, str], texts: Mapping[str, str]) -> dict[str, str]:
+	"""
+	>>> substituted_env({"K": "{x}-{y}"}, {"x": "1"})
+	{'K': '1-{y}'}
+	"""
+	return {key: substituted_text(value, texts) for key, value in env.items()}
+
+
+def substituted_cwd(cwd: Path | None, texts: Mapping[str, str]) -> Path | None:
+	"""
+	>>> substituted_cwd(Path("b/{x}"), {"x": "1"}).as_posix(), substituted_cwd(None, {"x": "1"})  # type: ignore[union-attr]
+	('b/1', None)
+	"""
+	return Path(substituted_text(str(cwd), texts)) if cwd is not None else None
 
 
 def substituted_cmd(cmd: str | tuple[str, ...], texts: Mapping[str, str]) -> str | tuple[str, ...]:

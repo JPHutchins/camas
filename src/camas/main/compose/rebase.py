@@ -5,18 +5,18 @@ from __future__ import annotations
 
 import sys
 from pathlib import Path, PurePosixPath
-from typing import TYPE_CHECKING, cast
+from typing import TYPE_CHECKING, Final, cast
 
 if sys.version_info >= (3, 11):
 	from typing import assert_never
 else:  # pragma: no cover
 	from typing_extensions import assert_never
 
-from ...v0.command import rebodied
+from ...v0.command import Command, retasked
 from ...v0.task import Group, Task, rebuilt
 
 if TYPE_CHECKING:
-	from ...v0.command import Command, CommandBody
+	from ...v0.command import CommandTask
 	from ...v0.task import PathScope, TaskNode, WhenPredicate
 
 
@@ -219,18 +219,43 @@ def rebase_tree(node: TaskNode, rel: PurePosixPath, namespace: str, *, is_root: 
 			assert_never(node)
 
 
-def rebase_command(command: Command, rel: PurePosixPath, namespace: str) -> Command:
+def rebase_command(
+	command: Command,
+	rel: PurePosixPath,
+	namespace: str,
+	*,
+	is_root: bool = True,
+	memo: dict[tuple[int, PurePosixPath, str], Command] | None = None,
+) -> Command:
 	"""
 	>>> from camas.v0.command import Command
 	>>> rebased = rebase_command(
 	...     Command(Task("cargo run", cwd="fw"), name="run"), PurePosixPath("apps/x"), "x"
 	... )
-	>>> rebased.name, rebased.cwd == Path("apps/x"), rebased.body.cwd == Path("apps/x/fw")
+	>>> rebased.name, rebased.cwd == Path("apps/x"), rebased.tasks[0].cwd == Path("apps/x/fw")
 	('x.run', True, True)
+	>>> outer = Command(Command("probe-rs run", name="flash", cwd="fw"), name="ship")
+	>>> inner = rebase_command(outer, PurePosixPath("apps/x"), "x").tasks[0]
+	>>> inner.name, inner.cwd == Path("apps/x/fw")  # type: ignore[union-attr]
+	('x.flash', True)
+	>>> shared = Command("probe-rs run")
+	>>> twice = rebase_command(Command(shared, shared), PurePosixPath("apps/x"), "x")
+	>>> twice.tasks[0] is twice.tasks[1]
+	True
 	"""
-	return rebodied(
+	seen: Final[dict[tuple[int, PurePosixPath, str], Command]] = {} if memo is None else memo
+	key: Final = (id(command), rel, namespace)
+	if not is_root and key in seen:
+		return seen[key]
+	rebased: Final = retasked(
 		command,
-		cast("CommandBody", rebase_tree(command.body, rel, namespace, is_root=False)),
+		tuple(
+			rebase_command(task, rel, namespace, is_root=False, memo=seen)
+			if isinstance(task, Command)
+			else cast("CommandTask", rebase_tree(task, rel, namespace, is_root=False))
+			for task in command.tasks
+		),
 		name=qualify(command.name, namespace),
-		cwd=rebase_cwd(command.cwd, rel, is_root=True),
+		cwd=rebase_cwd(command.cwd, rel, is_root=is_root),
 	)
+	return rebased if is_root else seen.setdefault(key, rebased)

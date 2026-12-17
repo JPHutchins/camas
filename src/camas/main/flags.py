@@ -7,6 +7,7 @@ from typing import TYPE_CHECKING, Final
 
 from ..core.matrix import overridable_axes
 from ..core.params import Surface, spelled
+from ..v0.command import surfaced_params
 from .params import add_param_flags
 from .parser import NODE_VERSION, RESERVED_FLAGS, is_reserved_axis, valued_flags
 
@@ -100,7 +101,7 @@ def reject_reserved_params(commands: Mapping[str, Command]) -> None:
 		(
 			(name, param)
 			for name, command in sorted(commands.items())
-			for param in command.params
+			for param in surfaced_params(command)
 			if param != NODE_VERSION
 			and spelled(param, Surface.CLI).removeprefix("--") in RESERVED_FLAGS
 		),

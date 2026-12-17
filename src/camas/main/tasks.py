@@ -14,7 +14,7 @@ else:  # pragma: no cover
 	import tomli as tomllib
 	from typing_extensions import assert_never
 
-from ..v0.command import Command, CommandBody, rebodied
+from ..v0.command import Command, CommandTask, retasked
 from ..v0.config import Agent, Config
 from ..v0.effect import Effect
 from ..v0.task import Group, Parallel, Pipe, Sequential, Task, TaskNode, rebuilt, reject_refs
@@ -200,11 +200,18 @@ def name_scope_commands(scope: Mapping[str, object]) -> dict[str, Command]:
 	>>> build = Task("cargo build")
 	>>> flash = Command(build + "probe-rs download")
 	>>> named = name_scope_commands({"build": build, "flash": flash})["flash"]
-	>>> named.name, named.body.name, named.body.tasks[0].name  # type: ignore[union-attr]
+	>>> named.name, named.tasks[0].name, named.tasks[0].tasks[0].name  # type: ignore[union-attr]
 	('flash', 'flash', 'build')
 	>>> relabeled = name_scope_commands({"flash": Command("probe-rs run", name="board")})["flash"]
-	>>> relabeled.name, relabeled.body.name
+	>>> relabeled.name, relabeled.tasks[0].name
 	('board', 'board')
+	>>> both = name_scope_commands({"ship": Command("build", "flash")})["ship"]
+	>>> both.name, [task.name for task in both.tasks]
+	('ship', [None, None])
+	>>> inner = Command("probe-rs run")
+	>>> ship = name_scope_commands({"flash": inner, "ship": Command(inner, Command("pytest"))})["ship"]
+	>>> [(task.name, task.tasks[0].name) for task in ship.tasks]  # type: ignore[union-attr]
+	[('flash', 'flash'), (None, None)]
 	"""
 	commands: Final = {
 		name: val
@@ -214,21 +221,54 @@ def name_scope_commands(scope: Mapping[str, object]) -> dict[str, Command]:
 	if not commands:
 		return {}
 	promote: Final = bound_name_promoter(scope_task_bindings(scope))
+	labels: Final = {id(command): name for name, command in commands.items()}
+	memo: Final[dict[tuple[int, str | None], Command]] = {}
 	return {
-		name: labeled_command(command, command.name if command.name is not None else name, promote)
+		name: labeled_command(
+			command, command.name if command.name is not None else name, promote, labels, memo
+		)
 		for name, command in commands.items()
 	}
 
 
 def labeled_command(
-	command: Command, label: str, promote: Callable[[TaskNode], TaskNode]
+	command: Command,
+	label: str | None,
+	promote: Callable[[TaskNode], TaskNode],
+	labels: Mapping[int, str],
+	memo: dict[tuple[int, str | None], Command],
 ) -> Command:
-	return rebodied(
-		command,
-		cast("CommandBody", assign_key_name(promote(command.body), label)),
-		name=label,
-		cwd=command.cwd,
-	)
+	"""This Command labeled, each distinct (Command, label) once, so a shared inner Command
+	stays one object.
+
+	>>> inner = Command("probe-rs run")
+	>>> ship = name_scope_commands({"ship": Command(inner, inner)})["ship"]
+	>>> ship.tasks[0] is ship.tasks[1]
+	True
+	"""
+	key: Final = (id(command), label)
+	if key not in memo:
+		promoted = tuple(
+			labeled_command(
+				task,
+				task.name if task.name is not None else labels.get(id(task)),
+				promote,
+				labels,
+				memo,
+			)
+			if isinstance(task, Command)
+			else cast("CommandTask", promote(task))
+			for task in command.tasks
+		)
+		memo[key] = retasked(
+			command,
+			(cast("CommandTask", assign_key_name(promoted[0], label)),)
+			if len(promoted) == 1 and label is not None and not isinstance(promoted[0], Command)
+			else promoted,
+			name=label,
+			cwd=command.cwd,
+		)
+	return memo[key]
 
 
 def bound_name_promoter(bindings: Mapping[str, TaskNode]) -> Callable[[TaskNode], TaskNode]:

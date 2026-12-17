@@ -5,11 +5,13 @@
 
 from __future__ import annotations
 
+import dataclasses
 import os
 import signal
 import subprocess
 import sys
 from contextlib import contextmanager, suppress
+from functools import partial
 from typing import TYPE_CHECKING, Final, NamedTuple, NoReturn, TypeAlias
 
 if sys.version_info >= (3, 11):
@@ -17,9 +19,9 @@ if sys.version_info >= (3, 11):
 else:  # pragma: no cover
 	from typing_extensions import assert_never
 
-from ..v0.command import body_problem
+from ..v0.command import Command, task_problem
 from ..v0.completion import NOT_FOUND_RC
-from ..v0.task import STAGE_MESSAGE, Parallel, Pipe, Sequential, Task
+from ..v0.task import STAGE_MESSAGE, Parallel, Pipe, Sequential, Task, rebuilt
 from .execution import (
 	UnstartableCommandError,
 	command_argv,
@@ -31,11 +33,10 @@ from .execution import (
 from .matrix import expand_matrix
 
 if TYPE_CHECKING:
-	from collections.abc import Generator, Sequence
+	from collections.abc import Callable, Generator, Sequence
 	from pathlib import Path
 	from types import FrameType
 
-	from ..v0.command import Command
 	from ..v0.task import TaskNode
 
 
@@ -65,15 +66,87 @@ else:
 FORWARDABLE: Final = FORWARDED | FORWARDED_OFF_TTY
 
 
-def scoped_body(command: Command) -> TaskNode:
+def scoped_tasks(command: Command) -> TaskNode:
 	"""
 	>>> from pathlib import Path
 	>>> from camas.v0.command import Command
-	>>> leaf = scoped_body(Command(Task("run", env={"A": "1"}), env={"B": "2"}, cwd="fw"))
+	>>> leaf = scoped_tasks(Command(Task("run", env={"A": "1"}), env={"B": "2"}, cwd="fw"))
 	>>> leaf.env, leaf.cwd == Path("fw")  # type: ignore[union-attr]
 	({'B': '2', 'A': '1'}, True)
 	"""
-	return expand_matrix(command.body, command.env, command.cwd)
+	return _scoped(command, {})
+
+
+def _scoped(command: Command, seen: dict[int, TaskNode]) -> TaskNode:
+	return expand_matrix(_root(command, seen), command.env, command.cwd)
+
+
+def command_root(command: Command) -> TaskNode:
+	"""
+	>>> from camas.v0.command import Command
+	>>> command_root(Command("pytest"))
+	Task(cmd='pytest', name=None, env={}, cwd=None)
+	>>> command_root(Command("build", "flash", name="ship")) == Sequential("build", "flash", name="ship")
+	True
+	>>> command_root(Command(Command("pytest", env={"K": "v"})))
+	Task(cmd='pytest', name=None, env={'K': 'v'}, cwd=None)
+	>>> command_root(Command("probe-rs run", name="flash")).name
+	'flash'
+	>>> shared = Command("probe")
+	>>> command_root(Command(shared, shared)) == Sequential("probe", "probe")
+	True
+	"""
+	return _root(command, {})
+
+
+def _root(command: Command, seen: dict[int, TaskNode]) -> TaskNode:
+	if id(command) not in seen:
+		seen[id(command)] = lowered(command, partial(_scoped, seen=seen))
+	return seen[id(command)]
+
+
+def command_shape(command: Command) -> TaskNode:
+	"""A Command's tasks as one node, inner Commands lowered without their `env=` or `cwd=`.
+
+	>>> from camas.v0.command import Command
+	>>> command_shape(Command(Command("probe-rs run", cwd="fw"))) == command_shape(Command("probe-rs run", cwd="fw"))
+	True
+	>>> command_shape(Command(Command("a", "b", name="build", env={"K": "v"}), "c")) == Sequential(
+	...     Sequential("a", "b", name="build"), "c"
+	... )
+	True
+	"""
+	return _shape(command, {})
+
+
+def _shape(command: Command, seen: dict[int, TaskNode]) -> TaskNode:
+	if id(command) not in seen:
+		seen[id(command)] = lowered(command, partial(_shape, seen=seen))
+	return seen[id(command)]
+
+
+def lowered(command: Command, inner: Callable[[Command], TaskNode]) -> TaskNode:
+	match tuple(inner(task) if isinstance(task, Command) else task for task in command.tasks):
+		case (task,):
+			return named(task, command.name)
+		case tasks:
+			return Sequential(*tasks, name=command.name)
+
+
+def named(node: TaskNode, name: str | None) -> TaskNode:
+	"""
+	>>> named(Task("a", name="kept"), "flash").name, named(Sequential("a"), "flash").name
+	('kept', 'flash')
+	"""
+	match node:
+		case _ if name is None or node.name is not None:
+			return node
+		case Task():
+			return dataclasses.replace(node, name=name)
+		case Sequential() | Parallel() | Pipe():
+			return rebuilt(node, *node.tasks, name=name)
+		case _:
+			assert_never(node)
 
 
 def attached_steps(node: TaskNode) -> tuple[Step, ...]:
@@ -83,7 +156,7 @@ def attached_steps(node: TaskNode) -> tuple[Step, ...]:
 	>>> attached_steps(Parallel("a"))
 	Traceback (most recent call last):
 	    ...
-	ValueError: a Command body cannot hold a Parallel: its children would share one terminal
+	ValueError: a Command cannot hold a Parallel: its children would share one terminal
 
 	Raises:
 		ValueError: on a `Parallel`.
@@ -94,7 +167,7 @@ def attached_steps(node: TaskNode) -> tuple[Step, ...]:
 		case Sequential(tasks=children):
 			return tuple(step for child in children for step in attached_steps(child))
 		case Parallel():
-			raise ValueError(body_problem(node))
+			raise ValueError(task_problem(node))
 		case _:
 			assert_never(node)
 

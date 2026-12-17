@@ -236,7 +236,7 @@ Coupled `variants=`, a pin that filters them, and `--github-matrix`:
 	'{"include":[{"TARGET":"wasm","TOOL":"emcc"},{"TARGET":"native","TOOL":"clang"}]}'
 
 `Command`s run attached, print nothing of camas's own, take `--` arguments on a
-single-`Task` body, and never compose into a task tree:
+single `Task`, and never compose into a task tree:
 
 	>>> with tempfile.TemporaryDirectory() as tmp:
 	...     camas = make_camas(tmp)
