@@ -18,9 +18,14 @@ else:  # pragma: no cover
 	from typing_extensions import assert_type
 
 from camas import Command, Parallel, Param, Pipe, Project, Sequential, Task, by_suffix
-from camas.core.attached import scoped_tasks
+from camas.core.attached import command_shape, scoped_tasks
 from camas.core.traversal import flatten_leaves
-from camas.main.command import command_node, format_command_listing, placeholder_warnings
+from camas.main.command import (
+	command_node,
+	filled_command,
+	format_command_listing,
+	placeholder_warnings,
+)
 from camas.main.compose import load_py_tasks_state, state_from_scope
 from camas.main.compose.rebase import rebase_command
 from camas.main.dispatch import dispatch
@@ -109,6 +114,10 @@ def test_an_inner_command_keeps_its_binding_name_in_dry_run_and_list(
 	assert "flash: " in tree
 	assert [task.name for task in state.commands["ship"].tasks] == ["build_fw", "flash"]
 	assert "  ship      build_fw, flash" in format_command_listing(state.commands, color=False)
+	single = _loaded({"flash": FLASH, "ship": Command(FLASH)}).commands
+	assert "  ship   flash" in format_command_listing(single, color=False)
+	anonymous = _loaded({"ship": Command(Command("probe-rs run"))}).commands
+	assert "  ship  probe-rs run" in format_command_listing(anonymous, color=False)
 
 
 async def test_camas_command_reports_inner_leaves_by_their_binding_name(tmp_path: Path) -> None:
@@ -420,3 +429,5 @@ def test_a_doubling_command_dag_is_built_loaded_checked_and_rebased_per_distinct
 	assert placeholder_warnings({"deep": loaded}) == ()
 	rebased = rebase_command(loaded, PurePosixPath("apps/x"), "x")
 	assert list(surfaced_params(rebased)) == ["x"]
+	assert command_shape(loaded).name == "deep"
+	assert isinstance(filled_command(loaded, {"x": "1"}).tasks[0], Command)

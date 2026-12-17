@@ -225,7 +225,7 @@ def rebase_command(
 	namespace: str,
 	*,
 	is_root: bool = True,
-	memo: dict[int, Command] | None = None,
+	memo: dict[tuple[int, PurePosixPath, str], Command] | None = None,
 ) -> Command:
 	"""
 	>>> from camas.v0.command import Command
@@ -243,9 +243,10 @@ def rebase_command(
 	>>> twice.tasks[0] is twice.tasks[1]
 	True
 	"""
-	seen: Final[dict[int, Command]] = {} if memo is None else memo
-	if not is_root and id(command) in seen:
-		return seen[id(command)]
+	seen: Final[dict[tuple[int, PurePosixPath, str], Command]] = {} if memo is None else memo
+	key: Final = (id(command), rel, namespace)
+	if not is_root and key in seen:
+		return seen[key]
 	rebased: Final = retasked(
 		command,
 		tuple(
@@ -257,4 +258,4 @@ def rebase_command(
 		name=qualify(command.name, namespace),
 		cwd=rebase_cwd(command.cwd, rel, is_root=is_root),
 	)
-	return rebased if is_root else seen.setdefault(id(command), rebased)
+	return rebased if is_root else seen.setdefault(key, rebased)

@@ -40,7 +40,7 @@ from ..core.render import color_on, print_tree
 from ..core.scope import PATHS_TOKEN, with_default_paths
 from ..core.traversal import flatten_leaves
 from ..v0.command import Command, surfaced_params
-from ..v0.task import Task
+from ..v0.task import Sequential, Task
 from .argv import apply_passthrough
 from .color import maybe_color
 from .format import colorize_summary, task_summary
@@ -163,7 +163,10 @@ def command_node(
 
 
 def filled_command(
-	command: Command, values: Mapping[str, ParamValue], inherited_cwd: Path | None = None
+	command: Command,
+	values: Mapping[str, ParamValue],
+	inherited_cwd: Path | None = None,
+	memo: dict[tuple[int, Path | None], Command] | None = None,
 ) -> Command:
 	"""This Command with each scope filled by its own params: its tasks, `env=` and `cwd=`.
 
@@ -177,14 +180,31 @@ def filled_command(
 	>>> scoped = Command(Command(Task("ruff check {paths}", paths="fw/src")), cwd="fw")
 	>>> filled_command(scoped, {}).tasks[0].tasks[0].cmd  # type: ignore[union-attr]
 	'ruff check src'
+	>>> shared = Command("probe")
+	>>> twice = filled_command(Command(shared, shared), {})
+	>>> twice.tasks[0] is twice.tasks[1]
+	True
 	"""
+	seen: Final[dict[tuple[int, Path | None], Command]] = {} if memo is None else memo
+	key: Final = (id(command), inherited_cwd)
+	if key not in seen:
+		seen[key] = _filled_command(command, values, inherited_cwd, seen)
+	return seen[key]
+
+
+def _filled_command(
+	command: Command,
+	values: Mapping[str, ParamValue],
+	inherited_cwd: Path | None,
+	seen: dict[tuple[int, Path | None], Command],
+) -> Command:
 	own: Final = {name: values[name] for name in command.params if name in values}
 	texts: Final = {name: str(value) for name, value in own.items()}
 	cwd: Final = substituted_cwd(command.cwd, texts)
 	effective_cwd: Final = cwd if cwd is not None else inherited_cwd
 	return Command(
 		*(
-			filled_command(task, values, effective_cwd)
+			filled_command(task, values, effective_cwd, seen)
 			if isinstance(task, Command)
 			else filled_task(task, own, effective_cwd)
 			for task in command.tasks
@@ -302,12 +322,18 @@ def summary(command: Command, color: bool, labels: frozenset[str] = frozenset())
 	'lint'
 	>>> summary(Command(Command("probe-rs run", name="flash"), "pytest"), False, frozenset({"flash"}))
 	'flash, pytest'
+	>>> summary(Command(Command("probe-rs run", name="flash"), name="ship"), False, frozenset({"flash"}))
+	'flash'
 	"""
 	if command.help is not None:
 		return command.help
-	return colorize_summary(
-		task_summary(strip_agent_only_pipes(command_shape(command)), labels), color
-	)
+	shape: Final = command_shape(command)
+	match command.tasks:
+		case (Command(name=str()),):
+			listed: TaskNode = Sequential(shape, name=command.name)
+		case _:
+			listed = shape
+	return colorize_summary(task_summary(strip_agent_only_pipes(listed), labels), color)
 
 
 def placeholder_warnings(commands: Mapping[str, Command]) -> tuple[str, ...]:

@@ -16,7 +16,7 @@ else:  # pragma: no cover
 from mcp import types
 from pydantic import ValidationError
 
-from ..core.attached import command_root
+from ..core.attached import command_shape
 from ..core.execution import run
 from ..core.params import Surface, filled
 from ..core.task import did_you_mean
@@ -78,7 +78,7 @@ def resolve_command(commands: Mapping[str, Command], req: wire.CommandRequest) -
 			f"no command named {req.name!r}{did_you_mean(req.name, commands)} (known: {known})"
 		)
 	command: Final = commands[req.name]
-	if req.input is not None and not isinstance(command_root(command), (Task, Pipe)):
+	if req.input is not None and not isinstance(command_shape(command), (Task, Pipe)):
 		raise ValueError("input applies to a single-leaf or Pipe command")
 	return command_node(
 		command,

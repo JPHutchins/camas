@@ -11,6 +11,7 @@ import signal
 import subprocess
 import sys
 from contextlib import contextmanager, suppress
+from functools import partial
 from typing import TYPE_CHECKING, Final, NamedTuple, NoReturn, TypeAlias
 
 if sys.version_info >= (3, 11):
@@ -73,7 +74,11 @@ def scoped_tasks(command: Command) -> TaskNode:
 	>>> leaf.env, leaf.cwd == Path("fw")  # type: ignore[union-attr]
 	({'B': '2', 'A': '1'}, True)
 	"""
-	return expand_matrix(command_root(command), command.env, command.cwd)
+	return _scoped(command, {})
+
+
+def _scoped(command: Command, seen: dict[int, TaskNode]) -> TaskNode:
+	return expand_matrix(_root(command, seen), command.env, command.cwd)
 
 
 def command_root(command: Command) -> TaskNode:
@@ -88,7 +93,13 @@ def command_root(command: Command) -> TaskNode:
 	>>> command_root(Command("probe-rs run", name="flash")).name
 	'flash'
 	"""
-	return lowered(command, scoped_tasks)
+	return _root(command, {})
+
+
+def _root(command: Command, seen: dict[int, TaskNode]) -> TaskNode:
+	if id(command) not in seen:
+		seen[id(command)] = lowered(command, partial(_scoped, seen=seen))
+	return seen[id(command)]
 
 
 def command_shape(command: Command) -> TaskNode:
@@ -102,7 +113,13 @@ def command_shape(command: Command) -> TaskNode:
 	... )
 	True
 	"""
-	return lowered(command, command_shape)
+	return _shape(command, {})
+
+
+def _shape(command: Command, seen: dict[int, TaskNode]) -> TaskNode:
+	if id(command) not in seen:
+		seen[id(command)] = lowered(command, partial(_shape, seen=seen))
+	return seen[id(command)]
 
 
 def lowered(command: Command, inner: Callable[[Command], TaskNode]) -> TaskNode:
