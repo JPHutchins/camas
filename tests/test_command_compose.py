@@ -25,6 +25,7 @@ from camas.main.compose import load_py_tasks_state, state_from_scope
 from camas.main.compose.rebase import rebase_command
 from camas.main.dispatch import dispatch
 from camas.main.state import LoadOk
+from camas.main.tasks import name_scope_commands
 from camas.mcp import serve
 from camas.mcp.catalog import to_list_response
 from camas.mcp.serve import Compat, Session
@@ -332,4 +333,12 @@ def test_a_loaded_or_rebased_listed_inner_command_is_warned_once() -> None:
 	}
 	assert placeholder_warnings(rebased) == (
 		"command 'x.flash' runs {chip} literally: declare it in params= to fill it",
+	)
+
+
+def test_a_named_inline_copy_that_differs_from_the_listed_command_is_warned() -> None:
+	listed = Command("probe {chip}", params={"chip": CHIP}, name="flash")
+	inline = Command(Command("probe {chip}", name="flash"), "pytest")
+	assert placeholder_warnings(name_scope_commands({"flash": listed, "ship": inline})) == (
+		"command 'ship' runs {chip} literally: declare it in params= to fill it",
 	)

@@ -229,18 +229,29 @@ def _substituted(node: TaskNode, by_name: Mapping[str, str], texts: frozenset[Te
 			return dataclasses.replace(
 				node,
 				cmd=substituted_cmd(cmd, by_name) if Text.ARGV in texts else cmd,
-				env={
-					key: substituted_text(value, by_name) if Text.ENV in texts else value
-					for key, value in env.items()
-				},
-				cwd=Path(substituted_text(str(cwd), by_name))
-				if cwd is not None and Text.CWD in texts
-				else cwd,
+				env=substituted_env(env, by_name) if Text.ENV in texts else env,
+				cwd=substituted_cwd(cwd, by_name) if Text.CWD in texts else cwd,
 			)
 		case Sequential() | Parallel() | Pipe():
 			return rebuilt(node, *(_substituted(child, by_name, texts) for child in node.tasks))
 		case _:
 			assert_never(node)
+
+
+def substituted_env(env: Mapping[str, str], texts: Mapping[str, str]) -> dict[str, str]:
+	"""
+	>>> substituted_env({"K": "{x}-{y}"}, {"x": "1"})
+	{'K': '1-{y}'}
+	"""
+	return {key: substituted_text(value, texts) for key, value in env.items()}
+
+
+def substituted_cwd(cwd: Path | None, texts: Mapping[str, str]) -> Path | None:
+	"""
+	>>> substituted_cwd(Path("b/{x}"), {"x": "1"}).as_posix(), substituted_cwd(None, {"x": "1"})  # type: ignore[union-attr]
+	('b/1', None)
+	"""
+	return Path(substituted_text(str(cwd), texts)) if cwd is not None else None
 
 
 def substituted_cmd(cmd: str | tuple[str, ...], texts: Mapping[str, str]) -> str | tuple[str, ...]:

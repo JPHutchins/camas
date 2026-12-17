@@ -267,6 +267,8 @@ def test_remove_rejects_a_node_that_is_not_a_direct_child() -> None:
 		_ = nested - b
 	with pytest.raises(ValueError, match="not a direct child"):
 		nested.remove((a, c))
+	with pytest.raises(ValueError, match=r"cannot remove Task\(cmd='missing'.*not a direct child"):
+		Sequential("a", cast("TaskNode", Ref("x"))).remove("missing")
 
 
 def test_a_ref_or_bytes_operand_is_one_value_not_a_sequence_of_nodes() -> None:

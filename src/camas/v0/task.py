@@ -483,7 +483,7 @@ class Group:
 		    ...
 		ValueError: cannot remove Task(cmd='b', name=None, env={}, cwd=None): not a direct child
 		"""
-		return rebuilt(self, *without(_nodes(self.tasks), _children(nodes), "child"))
+		return rebuilt(self, *_nodes(without(self.tasks, _children(nodes), "child")))
 
 	def __sub__(self, other: Nodes) -> Self:
 		return self.remove(other)

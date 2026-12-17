@@ -19,7 +19,14 @@ from ..core.attached import Exited, Signaled, command_root, die_of, run_attached
 from ..core.color import BOLD_CYAN, CAMAS_VIOLET
 from ..core.gate import strip_agent_only_pipes
 from ..core.matrix import expand_matrix
-from ..core.params import Surface, Text, spelled, substituted, substituted_text
+from ..core.params import (
+	Surface,
+	Text,
+	spelled,
+	substituted,
+	substituted_cwd,
+	substituted_env,
+)
 from ..core.render import color_on, print_tree
 from ..core.scope import PATHS_TOKEN, with_default_paths
 from ..core.traversal import flatten_leaves
@@ -32,7 +39,7 @@ from .params import PARAM_DEST, cli_values, params_listing, usage_params
 
 if TYPE_CHECKING:
 	import argparse
-	from collections.abc import Collection, Mapping, Sequence
+	from collections.abc import Collection, Hashable, Mapping, Sequence
 
 	from ..core.attached import Outcome
 	from ..v0.command import CommandTask, ParamValue
@@ -163,9 +170,7 @@ def filled_command(
 	"""
 	own: Final = {name: values[name] for name in command.params}
 	texts: Final = {name: str(value) for name, value in own.items()}
-	cwd: Final = (
-		Path(substituted_text(str(command.cwd), texts)) if command.cwd is not None else None
-	)
+	cwd: Final = substituted_cwd(command.cwd, texts)
 	effective_cwd: Final = cwd if cwd is not None else inherited_cwd
 	return Command(
 		*(
@@ -175,7 +180,7 @@ def filled_command(
 			for task in command.tasks
 		),
 		name=command.name,
-		env={key: substituted_text(value, texts) for key, value in command.env.items()},
+		env=substituted_env(command.env, texts),
 		cwd=cwd,
 		help=command.help,
 		params=command.params,
@@ -327,7 +332,7 @@ def placeholder_warnings(commands: Mapping[str, Command]) -> tuple[str, ...]:
 	>>> placeholder_warnings({"flash": bare, "ship": Command(bare, "pytest")})
 	("command 'flash' runs {chip} literally: declare it in params= to fill it",)
 	"""
-	listed: Final = frozenset((command.name, command.tasks) for command in commands.values())
+	listed: Final = frozenset(map(listing_key, commands.values()))
 	return tuple(
 		dict.fromkeys(
 			warning
@@ -337,15 +342,18 @@ def placeholder_warnings(commands: Mapping[str, Command]) -> tuple[str, ...]:
 	)
 
 
-def scope_warnings(
-	name: str, command: Command, listed: frozenset[tuple[str | None, tuple[CommandTask, ...]]]
-) -> tuple[str, ...]:
+def listing_key(command: Command) -> Hashable:
+	"""What a listed Command and its copy inside another share, rebasing's cwd aside."""
+	return (command.name, command.tasks, tuple(command.params.items()), tuple(command.env.items()))
+
+
+def scope_warnings(name: str, command: Command, listed: frozenset[Hashable]) -> tuple[str, ...]:
 	return (
 		*command_placeholder_warnings(name, command, *scanned_texts(command)),
 		*(
 			warning
 			for task in command.tasks
-			if isinstance(task, Command) and (task.name, task.tasks) not in listed
+			if isinstance(task, Command) and listing_key(task) not in listed
 			for warning in scope_warnings(name, task, listed)
 		),
 	)
@@ -390,8 +398,41 @@ def scanned_texts(command: Command) -> tuple[str, tuple[str, ...]]:
 	)
 	leaves: Final = tuple(info.task for task in own for info in flatten_leaves(task))
 	return " ".join(task_summary(task, frozenset()) for task in own), (
-		*command.env.values(),
-		*((str(command.cwd),) if command.cwd is not None else ()),
+		*reaching_scope_texts(command),
 		*(value for leaf in leaves for value in leaf.env.values()),
 		*(str(leaf.cwd) for leaf in leaves if leaf.cwd is not None),
+	)
+
+
+SCOPE_CWD_MARKER: Final = Path("\0cwd")
+
+
+def reaching_scope_texts(command: Command) -> tuple[str, ...]:
+	"""A Command's own `env=` values and `cwd=` that some leaf runs with.
+
+	>>> placeholder_warnings({"c": Command(Task("run", env={"K": "ok"}), env={"K": "{x}"})})
+	()
+	>>> placeholder_warnings({"c": Command(Task("run", cwd="ok"), cwd="{x}")})
+	()
+	>>> reaching_scope_texts(Command(Task("a", env={"K": "ok"}), "b", env={"K": "{x}"}, cwd="{y}"))
+	('{x}', '{y}')
+	"""
+	markers: Final = {key: f"\0{key}" for key in command.env}
+	leaves: Final = tuple(
+		info.task
+		for info in flatten_leaves(
+			collapsed_tasks(Command(*command.tasks, env=markers, cwd=SCOPE_CWD_MARKER))
+		)
+	)
+	return (
+		*(
+			value
+			for key, value in command.env.items()
+			if any(leaf.env.get(key) == markers[key] for leaf in leaves)
+		),
+		*(
+			(str(command.cwd),)
+			if command.cwd is not None and any(leaf.cwd == SCOPE_CWD_MARKER for leaf in leaves)
+			else ()
+		),
 	)
