@@ -364,6 +364,8 @@ $ camas '--effects=(Summary(show_passing=True),)' whisper
 | `a \| b`     | `Task \| Parallel \| Sequential \| Pipe \| Project` | `Parallel(a, b)` |
 | `a + b`      | `Task \| Parallel \| Sequential \| Pipe \| Project` | `Sequential(a, b)` |
 | `a - b`      | `Parallel \| Sequential \| Pipe` | `a` with its direct child `b` removed |
+| `a + b`      | `Command` on either side | `Command(a, b)`, or `a` extended when it has no fields of its own |
+| `a - b`      | `Command` | `a` with its direct task `b` removed |
 | `a > b`      | `Task \| Pipe` | `Pipe(a, b)` |
 
 > Note: `a > b > c` is a Python comparison chain, not a pipe; write `(a > b) > c`.
