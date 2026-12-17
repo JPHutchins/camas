@@ -501,7 +501,12 @@ def sets_env(key: str, command: Command) -> bool:
 
 
 def open_scopes(command: Command, closes: Callable[[Command], bool]) -> tuple[Command, ...]:
-	"""`command` and each distinct inner Command reached without passing one that `closes`."""
+	"""`command` and each distinct inner Command reached without passing one that `closes`.
+
+	>>> inner = Command("a")
+	>>> open_scopes(Command(inner, inner, Command("b", cwd="x")), lambda c: c.cwd is not None)[1] is inner
+	True
+	"""
 	return tuple(_open_scopes(command, closes, {}).values())
 
 
