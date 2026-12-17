@@ -205,17 +205,6 @@ assert (a + b) + c != Sequential(Sequential(a, b), c)
 assert (a + b + c) - c == Sequential(a, b)
 ```
 
-```python
-from camas import Command, Task
-
-build = Command("cargo build")
-flash = Command("probe-rs run", cwd="fw")
-
-assert build + flash == Command("cargo build", flash)
-assert flash + "pytest hil" == Command(flash, Task("pytest hil"))
-assert (build + flash) - flash == build
-```
-
 <details><summary>Worked example</summary>
 
 <!-- GENERATED: example camas quick -->
