@@ -32,6 +32,17 @@ if TYPE_CHECKING:
 PARAM_TOKEN: Final = re.compile(r"\{(\w+)\}")
 
 
+class Text(Enum):
+	"""A leaf's text a param fills."""
+
+	ARGV = auto()
+	ENV = auto()
+	CWD = auto()
+
+
+EVERY_TEXT: Final = frozenset(Text)
+
+
 class Surface(Enum):
 	"""Where a param's value comes from."""
 
@@ -185,7 +196,9 @@ def required_hint(name: str, surface: Surface) -> str:
 			assert_never(surface)
 
 
-def substituted(node: TaskNode, values: Mapping[str, ParamValue]) -> TaskNode:
+def substituted(
+	node: TaskNode, values: Mapping[str, ParamValue], texts: frozenset[Text] = EVERY_TEXT
+) -> TaskNode:
 	"""
 	>>> substituted(Task("flash --chip {chip}"), {"chip": "a b"})
 	Task(cmd=('flash', '--chip', 'a b'), name=None, env={}, cwd=None)
@@ -201,23 +214,31 @@ def substituted(node: TaskNode, values: Mapping[str, ParamValue]) -> TaskNode:
 	('echo', '$V')
 	>>> (node := Task("echo {x}")) is substituted(node, {})
 	True
+	>>> only_cwd = substituted(Task("a {x}", env={"X": "{x}"}, cwd="b/{x}"), {"x": 1}, frozenset({Text.CWD}))
+	>>> only_cwd.cmd, only_cwd.env, only_cwd.cwd.as_posix()  # type: ignore[union-attr]
+	('a {x}', {'X': '{x}'}, 'b/1')
 	"""
 	if not values:
 		return node
-	return _substituted(node, {name: str(value) for name, value in values.items()})
+	return _substituted(node, {name: str(value) for name, value in values.items()}, texts)
 
 
-def _substituted(node: TaskNode, texts: Mapping[str, str]) -> TaskNode:
+def _substituted(node: TaskNode, by_name: Mapping[str, str], texts: frozenset[Text]) -> TaskNode:
 	match node:
 		case Task(cmd=cmd, env=env, cwd=cwd):
 			return dataclasses.replace(
 				node,
-				cmd=substituted_cmd(cmd, texts),
-				env={key: substituted_text(value, texts) for key, value in env.items()},
-				cwd=Path(substituted_text(str(cwd), texts)) if cwd is not None else None,
+				cmd=substituted_cmd(cmd, by_name) if Text.ARGV in texts else cmd,
+				env={
+					key: substituted_text(value, by_name) if Text.ENV in texts else value
+					for key, value in env.items()
+				},
+				cwd=Path(substituted_text(str(cwd), by_name))
+				if cwd is not None and Text.CWD in texts
+				else cwd,
 			)
 		case Sequential() | Parallel() | Pipe():
-			return rebuilt(node, *(_substituted(child, texts) for child in node.tasks))
+			return rebuilt(node, *(_substituted(child, by_name, texts) for child in node.tasks))
 		case _:
 			assert_never(node)
 

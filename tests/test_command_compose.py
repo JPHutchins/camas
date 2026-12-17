@@ -20,7 +20,7 @@ else:  # pragma: no cover
 from camas import Command, Parallel, Param, Pipe, Sequential, Task
 from camas.core.attached import scoped_tasks
 from camas.core.traversal import flatten_leaves
-from camas.main.command import command_node
+from camas.main.command import command_node, format_command_listing, placeholder_warnings
 from camas.main.compose import load_py_tasks_state, state_from_scope
 from camas.main.compose.rebase import rebase_command
 from camas.main.dispatch import dispatch
@@ -69,7 +69,10 @@ def test_a_command_runs_inner_commands_in_order_at_any_depth(
 def test_a_cli_expression_holding_a_command_is_still_refused(
 	capsys: pytest.CaptureFixture[str],
 ) -> None:
-	assert _exit_code(_loaded({"flash": FLASH, "ship": SHIP}), ["flash | ship"]) == 2
+	state = _loaded({"build_fw": BUILD_FW, "flash": FLASH, "ship": SHIP})
+	assert _exit_code(state, ["flash | ship"]) == 2
+	assert NEVER_COMPOSES in capsys.readouterr().err
+	assert _exit_code(state, ["build_fw + flash"]) == 2
 	assert NEVER_COMPOSES in capsys.readouterr().err
 
 
@@ -101,9 +104,10 @@ def test_an_inner_command_keeps_its_binding_name_in_dry_run_and_list(
 	state = _loaded({"build_fw": BUILD_FW, "flash": FLASH, "ship": SHIP})
 	assert _exit_code(state, ["ship", "--dry-run"]) == 0
 	tree = capsys.readouterr().out
-	assert "build_fw" in tree
-	assert "flash" in tree
+	assert "build_fw: " in tree
+	assert "flash: " in tree
 	assert [task.name for task in state.commands["ship"].tasks] == ["build_fw", "flash"]
+	assert "  ship      build_fw, flash" in format_command_listing(state.commands, color=False)
 
 
 async def test_camas_command_reports_inner_leaves_by_their_binding_name(tmp_path: Path) -> None:
@@ -114,8 +118,8 @@ async def test_camas_command_reports_inner_leaves_by_their_binding_name(tmp_path
 	)
 	assert result.isError is False
 	text = "\n".join(getattr(content, "text", "") for content in result.content)
-	assert "build_fw" in text
-	assert "flash" in text
+	assert "ok     build_fw (" in text
+	assert "ok     flash (" in text
 
 
 def test_flash_runs_the_same_argv_inside_ship_as_alone() -> None:
@@ -303,3 +307,28 @@ def test_paths_are_rebased_to_the_command_cwd_they_run_in() -> None:
 	assert _argvs_of(command_node(rebased, (), {})) == ["ruff check ."]
 	nested = Command(Command(Task("ruff check {paths}", paths="fw/src")), cwd="fw")
 	assert _argvs_of(command_node(nested, (), {})) == ["ruff check src"]
+
+
+def test_each_scope_text_is_filled_once_and_only_by_its_own_params() -> None:
+	a, b, chip = Param(str), Param(str), Param(str)
+	twice = Command(Task(("run",)), cwd="d/{a}", params={"a": a, "b": b})
+	assert command_node(twice, (), {"a": "{b}", "b": "Z"}).cwd == Path("d/{b}")
+	inner_fills_outer = Command(
+		Command(Task(("probe",)), params={"chip": chip}), cwd="boards/{chip}"
+	)
+	assert command_node(inner_fills_outer, (), {"chip": "nrf"}).cwd == Path("boards/{chip}")
+
+
+def test_a_loaded_or_rebased_listed_inner_command_is_warned_once() -> None:
+	flash = Command("probe-rs run --chip {chip}")
+	state = _loaded({"flash": flash, "ship": Command(flash, "pytest")})
+	assert placeholder_warnings(state.commands) == (
+		"command 'flash' runs {chip} literally: declare it in params= to fill it",
+	)
+	rebased = {
+		f"x.{name}": rebase_command(command, PurePosixPath("apps/x"), "x")
+		for name, command in state.commands.items()
+	}
+	assert placeholder_warnings(rebased) == (
+		"command 'x.flash' runs {chip} literally: declare it in params= to fill it",
+	)

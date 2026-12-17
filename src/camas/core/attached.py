@@ -5,6 +5,7 @@
 
 from __future__ import annotations
 
+import dataclasses
 import os
 import signal
 import subprocess
@@ -19,7 +20,7 @@ else:  # pragma: no cover
 
 from ..v0.command import Command, task_problem
 from ..v0.completion import NOT_FOUND_RC
-from ..v0.task import STAGE_MESSAGE, Parallel, Pipe, Sequential, Task
+from ..v0.task import STAGE_MESSAGE, Parallel, Pipe, Sequential, Task, rebuilt
 from .execution import (
 	UnstartableCommandError,
 	command_argv,
@@ -84,14 +85,32 @@ def command_root(command: Command) -> TaskNode:
 	True
 	>>> command_root(Command(Command("pytest", env={"K": "v"})))
 	Task(cmd='pytest', name=None, env={'K': 'v'}, cwd=None)
+	>>> command_root(Command("probe-rs run", name="flash")).name
+	'flash'
 	"""
 	match tuple(
 		scoped_tasks(task) if isinstance(task, Command) else task for task in command.tasks
 	):
 		case (task,):
-			return task
+			return named(task, command.name)
 		case tasks:
 			return Sequential(*tasks, name=command.name)
+
+
+def named(node: TaskNode, name: str | None) -> TaskNode:
+	"""
+	>>> named(Task("a", name="kept"), "flash").name, named(Sequential("a"), "flash").name
+	('kept', 'flash')
+	"""
+	match node:
+		case _ if name is None or node.name is not None:
+			return node
+		case Task():
+			return dataclasses.replace(node, name=name)
+		case Sequential() | Parallel() | Pipe():
+			return rebuilt(node, *node.tasks, name=name)
+		case _:
+			assert_never(node)
 
 
 def attached_steps(node: TaskNode) -> tuple[Step, ...]:

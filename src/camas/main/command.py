@@ -19,7 +19,7 @@ from ..core.attached import Exited, Signaled, command_root, die_of, run_attached
 from ..core.color import BOLD_CYAN, CAMAS_VIOLET
 from ..core.gate import strip_agent_only_pipes
 from ..core.matrix import expand_matrix
-from ..core.params import Surface, spelled, substituted, substituted_text
+from ..core.params import Surface, Text, spelled, substituted, substituted_text
 from ..core.render import color_on, print_tree
 from ..core.scope import PATHS_TOKEN, with_default_paths
 from ..core.traversal import flatten_leaves
@@ -171,15 +171,7 @@ def filled_command(
 		*(
 			filled_command(task, values, effective_cwd)
 			if isinstance(task, Command)
-			else cast(
-				"CommandTask",
-				substituted(
-					with_default_paths(
-						strip_agent_only_pipes(expand_matrix(task, None, effective_cwd))
-					),
-					own,
-				),
-			)
+			else filled_task(task, own, effective_cwd)
 			for task in command.tasks
 		),
 		name=command.name,
@@ -187,6 +179,31 @@ def filled_command(
 		cwd=cwd,
 		help=command.help,
 		params=command.params,
+	)
+
+
+def filled_task(
+	task: TaskNode, own: Mapping[str, ParamValue], effective_cwd: Path | None
+) -> CommandTask:
+	"""
+	>>> from pathlib import Path
+	>>> filled_task(Task("ruff {paths} {x}", paths="fw/src"), {"x": "{paths}"}, Path("fw")).cmd
+	('ruff', 'src', '{paths}')
+	>>> filled_task(Task("probe", cwd="b/{x}"), {"x": "1"}, Path("d/{x}")).cwd.as_posix()  # type: ignore[union-attr]
+	'b/1'
+	>>> filled_task(Task("probe"), {"x": "1"}, Path("d/{x}")).cwd.as_posix()  # type: ignore[union-attr]
+	'd/{x}'
+	"""
+	at_own_cwd: Final = substituted(expand_matrix(task), own, frozenset({Text.CWD}))
+	return cast(
+		"CommandTask",
+		substituted(
+			with_default_paths(
+				strip_agent_only_pipes(expand_matrix(at_own_cwd, None, effective_cwd))
+			),
+			own,
+			frozenset({Text.ARGV, Text.ENV}),
+		),
 	)
 
 
@@ -246,18 +263,20 @@ def format_command_listing(commands: Mapping[str, Command], color: bool) -> str:
 	if not commands:
 		return ""
 	width: Final = max(map(len, commands))
+	labels: Final = frozenset(command.name for command in commands.values() if command.name)
 	return "\n".join(
 		(
 			maybe_color("Commands:", CAMAS_VIOLET, color),
 			*(
-				f"  {maybe_color(name.ljust(width), BOLD_CYAN, color)}  {summary(command, color)}"
+				f"  {maybe_color(name.ljust(width), BOLD_CYAN, color)}  "
+				f"{summary(command, color, labels)}"
 				for name, command in sorted(commands.items())
 			),
 		)
 	)
 
 
-def summary(command: Command, color: bool) -> str:
+def summary(command: Command, color: bool, labels: frozenset[str] = frozenset()) -> str:
 	"""
 	>>> from camas.v0.command import Command
 	>>> from camas.v0.task import Pipe
@@ -265,11 +284,13 @@ def summary(command: Command, color: bool) -> str:
 	'build, gen | probe-rs run'
 	>>> summary(Command(Pipe("lint", "sarif", agent_only=True)), color=False)
 	'lint'
+	>>> summary(Command(Command("probe-rs run", name="flash"), "pytest"), False, frozenset({"flash"}))
+	'flash, pytest'
 	"""
 	if command.help is not None:
 		return command.help
 	return colorize_summary(
-		task_summary(strip_agent_only_pipes(command_root(command)), frozenset()), color
+		task_summary(strip_agent_only_pipes(command_root(command)), labels), color
 	)
 
 
@@ -305,7 +326,7 @@ def placeholder_warnings(commands: Mapping[str, Command]) -> tuple[str, ...]:
 	>>> placeholder_warnings({"flash": bare, "ship": Command(bare, "pytest")})
 	("command 'flash' runs {chip} literally: declare it in params= to fill it",)
 	"""
-	listed: Final = frozenset(commands.values())
+	listed: Final = frozenset((command.name, command.tasks) for command in commands.values())
 	return tuple(
 		dict.fromkeys(
 			warning
@@ -315,13 +336,15 @@ def placeholder_warnings(commands: Mapping[str, Command]) -> tuple[str, ...]:
 	)
 
 
-def scope_warnings(name: str, command: Command, listed: frozenset[Command]) -> tuple[str, ...]:
+def scope_warnings(
+	name: str, command: Command, listed: frozenset[tuple[str | None, tuple[CommandTask, ...]]]
+) -> tuple[str, ...]:
 	return (
 		*command_placeholder_warnings(name, command, *scanned_texts(command)),
 		*(
 			warning
 			for task in command.tasks
-			if isinstance(task, Command) and task not in listed
+			if isinstance(task, Command) and (task.name, task.tasks) not in listed
 			for warning in scope_warnings(name, task, listed)
 		),
 	)
