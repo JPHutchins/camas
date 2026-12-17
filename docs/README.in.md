@@ -203,6 +203,17 @@ assert (a + b) + c != Sequential(Sequential(a, b), c)
 assert (a + b + c) - c == Sequential(a, b)
 ```
 
+```python
+from camas import Command, Task
+
+build = Command("cargo build")
+flash = Command("probe-rs run", cwd="fw")
+
+assert build + flash == Command("cargo build", flash)
+assert flash + "pytest hil" == Command(flash, Task("pytest hil"))
+assert (build + flash) - flash == build
+```
+
 <details><summary>Worked example</summary>
 
 <!-- GENERATED: example camas quick -->
@@ -393,20 +404,7 @@ flash = Command("probe-rs run --chip {chip}", params={"chip": chip}, cwd="fw")
 ship = Command(build_fw, flash)
 ```
 
-`camas ship --chip nrf5340` fills both. An inner command's param is given by flag; list it in the outer's `params=` to give it by position too. Two different `Param` objects under one name are an error.
-
-`+` runs a command after another, and `-` removes a task:
-
-```python
-from camas import Command, Task
-
-build = Command("cargo build")
-flash = Command("probe-rs run", cwd="fw")
-
-assert build + flash == Command("cargo build", flash)
-assert flash + "pytest hil" == Command(flash, Task("pytest hil"))
-assert (build + flash) - flash == build
-```
+`camas ship --chip nrf5340` builds and flashes the nrf5340.
 
 <details><summary>Worked example</summary>
 
