@@ -17,6 +17,7 @@ import sys
 import threading
 import time
 from contextlib import suppress
+from types import ModuleType
 from typing import TYPE_CHECKING, Any, cast
 
 import pytest
@@ -37,7 +38,6 @@ if TYPE_CHECKING:
 
 
 PASS = Task(("python", "-c", "pass"), name="pass")
-_JUST_PAST_FIRST_PROBE_FIRE_S = 1.05
 _PAST_FIRST_PROBE_THAT_SAW_UNCHANGED_PACKAGE_S = 1.6
 
 
@@ -176,6 +176,37 @@ async def test_mid_call_change_arms_the_exit(
 	assert reload_exits == [1]
 
 
+def _pause_first_probe(
+	monkeypatch: pytest.MonkeyPatch, initial: dict[str, str]
+) -> tuple[asyncio.Event, threading.Event, asyncio.Event]:
+	"""Hold the first off-loop package walk until the test advances it."""
+	loop = asyncio.get_running_loop()
+	started = asyncio.Event()
+	release = threading.Event()
+	compared = asyncio.Event()
+	walks = 0
+
+	class Changed(dict[str, str]):
+		def __ne__(self, other: object) -> bool:
+			# This comparison runs on the event loop, after the worker returns.
+			compared.set()
+			return super().__ne__(other)
+
+	def snapshot() -> dict[str, str]:
+		nonlocal walks
+		walks += 1
+		if walks == 1:
+			return initial  # build_server's synchronous baseline
+		if walks == 2:
+			loop.call_soon_threadsafe(started.set)
+			assert release.wait(timeout=10), "first probe walk was not released"
+			return Changed({"changed": "1"})
+		return {"changed": "1"}
+
+	monkeypatch.setattr(serve, "package_snapshot", snapshot)
+	return started, release, compared
+
+
 async def test_call_arriving_during_the_probe_walk_survives(
 	tmp_path: Path, monkeypatch: pytest.MonkeyPatch, reload_exits: list[int], wait_until: Any
 ) -> None:
@@ -184,65 +215,81 @@ async def test_call_arriving_during_the_probe_walk_survives(
 	monkeypatch.setattr(serve, "RELOAD_EXIT_DELAY", 0.05)
 	_fake_package(tmp_path, monkeypatch)
 	session = _session({"lint": PASS}, None, tmp_path)
-	initial = serve.package_snapshot()
-	entered = 0
+	walk_started, release_walk, walk_compared = _pause_first_probe(
+		monkeypatch, serve.package_snapshot()
+	)
+	second_started = asyncio.Event()
+	release_second = asyncio.Event()
+	calls = 0
 
-	def slow_snapshot() -> dict[str, str]:
-		nonlocal entered
-		time.sleep(0.3)
-		entered += 1
-		return {"changed": "1"} if entered > 1 else initial
+	async def held_second(session: Session, name: str, arguments: dict[str, Any]) -> Any:
+		nonlocal calls
+		calls += 1
+		if calls == 2:
+			second_started.set()
+			await release_second.wait()
+		return await _dispatch(session, name, arguments)
 
-	monkeypatch.setattr(serve, "package_snapshot", slow_snapshot)
-	monkeypatch.setattr(serve, "call", functools.partial(_slow_call, [0]))
+	monkeypatch.setattr(serve, "call", held_second)
 	async with create_connected_server_and_client_session(serve.build_server(session)) as client:
-		first = asyncio.create_task(client.call_tool("camas_list", {}))
-		await asyncio.sleep(0.4)
-		second = asyncio.create_task(client.call_tool("camas_list", {}))
-		assert not (await first).isError
-		await asyncio.sleep(0.3)
-		assert reload_exits == []
-		assert not (await second).isError
-		await wait_until(lambda: bool(reload_exits))
+		try:
+			assert not (await client.call_tool("camas_list", {})).isError
+			await asyncio.wait_for(walk_started.wait(), 5)
+			second = asyncio.create_task(client.call_tool("camas_list", {}))
+			await asyncio.wait_for(second_started.wait(), 5)
+			release_walk.set()
+			await asyncio.wait_for(walk_compared.wait(), 5)
+			assert reload_exits == []
+			release_second.set()
+			assert not (await second).isError
+			await wait_until(lambda: bool(reload_exits))
+		finally:
+			release_second.set()
+			release_walk.set()
 	assert reload_exits == [1]
 
 
 async def test_call_completing_during_the_probe_walk_keeps_its_flush_window(
 	tmp_path: Path, monkeypatch: pytest.MonkeyPatch, reload_exits: list[int], wait_until: Any
 ) -> None:
-	"""The flush-window contract, pinned directly: the exit fires no sooner than
-	``RELOAD_EXIT_DELAY`` after the last call completes — a probe spawned before a call never
-	decides the exit for a session that has seen a call since."""
-	monkeypatch.setattr(serve, "RELOAD_EXIT_DELAY", 1.0)
+	"""A probe spawned before a call cannot exit while the call's new flush window is open."""
 	_fake_package(tmp_path, monkeypatch)
 	session = _session({"lint": PASS}, None, tmp_path)
-	initial = serve.package_snapshot()
-	entered = 0
-	exit_times: list[float] = []
-	loop = asyncio.get_running_loop()
+	walk_started, release_walk, _ = _pause_first_probe(monkeypatch, serve.package_snapshot())
+	flush_started = asyncio.Event()
+	release_flush = asyncio.Event()
+	probes: list[asyncio.Task[Any]] = []
 
-	def slow_snapshot() -> dict[str, str]:
-		nonlocal entered
-		time.sleep(0.5)
-		entered += 1
-		return {"changed": "1"} if entered > 1 else initial
+	async def wait_for_flush(delay: float) -> None:
+		assert delay == serve.RELOAD_EXIT_DELAY
+		probe = asyncio.current_task()
+		assert probe is not None
+		probes.append(probe)
+		if len(probes) == 2:
+			flush_started.set()
+			await release_flush.wait()
 
-	monkeypatch.setattr(serve, "package_snapshot", slow_snapshot)
-
-	def record_exit() -> None:
-		reload_exits.append(1)
-		exit_times.append(loop.time())
-
-	monkeypatch.setattr(serve, "exit_for_reload", record_exit)
+	# Replace only the sleep used by the server's background probe, not the
+	# client's or pytest's clock. Windows timers can wake one tick early.
+	probe_asyncio = ModuleType("asyncio")
+	vars(probe_asyncio).update(vars(asyncio))
+	monkeypatch.setattr(probe_asyncio, "sleep", wait_for_flush)
+	monkeypatch.setattr(serve, "asyncio", probe_asyncio)
 	async with create_connected_server_and_client_session(serve.build_server(session)) as client:
-		assert not (await client.call_tool("camas_list", {})).isError
-		await asyncio.sleep(_JUST_PAST_FIRST_PROBE_FIRE_S)
-		second = asyncio.create_task(client.call_tool("camas_list", {}))
-		assert not (await second).isError
-		call_end = loop.time()
-		await wait_until(lambda: bool(reload_exits), 4.0)
+		try:
+			assert not (await client.call_tool("camas_list", {})).isError
+			await asyncio.wait_for(walk_started.wait(), 5)
+			assert not (await client.call_tool("camas_list", {})).isError
+			await asyncio.wait_for(flush_started.wait(), 5)
+			release_walk.set()
+			await asyncio.wait_for(asyncio.gather(probes[0], return_exceptions=True), 5)
+			assert reload_exits == []
+			release_flush.set()
+			await wait_until(lambda: bool(reload_exits))
+		finally:
+			release_walk.set()
+			release_flush.set()
 	assert reload_exits == [1]
-	assert exit_times[0] - call_end >= serve.RELOAD_EXIT_DELAY
 
 
 async def test_exit_arms_at_call_end_not_call_entry(
