@@ -222,9 +222,10 @@ def name_scope_commands(scope: Mapping[str, object]) -> dict[str, Command]:
 		return {}
 	promote: Final = bound_name_promoter(scope_task_bindings(scope))
 	labels: Final = {id(command): name for name, command in commands.items()}
+	memo: Final[dict[tuple[int, str | None], Command]] = {}
 	return {
 		name: labeled_command(
-			command, command.name if command.name is not None else name, promote, labels
+			command, command.name if command.name is not None else name, promote, labels, memo
 		)
 		for name, command in commands.items()
 	}
@@ -235,23 +236,39 @@ def labeled_command(
 	label: str | None,
 	promote: Callable[[TaskNode], TaskNode],
 	labels: Mapping[int, str],
+	memo: dict[tuple[int, str | None], Command],
 ) -> Command:
-	promoted: Final = tuple(
-		labeled_command(
-			task, task.name if task.name is not None else labels.get(id(task)), promote, labels
+	"""This Command labeled, each distinct (Command, label) once, so a shared inner Command
+	stays one object.
+
+	>>> inner = Command("probe-rs run")
+	>>> ship = name_scope_commands({"ship": Command(inner, inner)})["ship"]
+	>>> ship.tasks[0] is ship.tasks[1]
+	True
+	"""
+	key: Final = (id(command), label)
+	if key not in memo:
+		promoted = tuple(
+			labeled_command(
+				task,
+				task.name if task.name is not None else labels.get(id(task)),
+				promote,
+				labels,
+				memo,
+			)
+			if isinstance(task, Command)
+			else cast("CommandTask", promote(task))
+			for task in command.tasks
 		)
-		if isinstance(task, Command)
-		else cast("CommandTask", promote(task))
-		for task in command.tasks
-	)
-	return retasked(
-		command,
-		(cast("CommandTask", assign_key_name(promoted[0], label)),)
-		if len(promoted) == 1 and label is not None and not isinstance(promoted[0], Command)
-		else promoted,
-		name=label,
-		cwd=command.cwd,
-	)
+		memo[key] = retasked(
+			command,
+			(cast("CommandTask", assign_key_name(promoted[0], label)),)
+			if len(promoted) == 1 and label is not None and not isinstance(promoted[0], Command)
+			else promoted,
+			name=label,
+			cwd=command.cwd,
+		)
+	return memo[key]
 
 
 def bound_name_promoter(bindings: Mapping[str, TaskNode]) -> Callable[[TaskNode], TaskNode]:

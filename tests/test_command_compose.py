@@ -410,9 +410,13 @@ def test_an_unlisted_named_inner_command_reports_under_its_runnable_encloser() -
 	)
 
 
-def test_a_doubling_command_dag_validates_each_inner_command_once() -> None:
+def test_a_doubling_command_dag_is_built_loaded_checked_and_rebased_per_distinct_command() -> None:
 	command = Command("probe {x}", params={"x": Param(str)})
 	for _ in range(25):
 		command = Command(command, command)
 	assert list(surfaced_params(command)) == ["x"]
 	assert placeholder_warnings({"deep": command}) == ()
+	loaded = _loaded({"deep": command}).commands["deep"]
+	assert placeholder_warnings({"deep": loaded}) == ()
+	rebased = rebase_command(loaded, PurePosixPath("apps/x"), "x")
+	assert list(surfaced_params(rebased)) == ["x"]

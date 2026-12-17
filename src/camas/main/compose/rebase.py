@@ -5,7 +5,7 @@ from __future__ import annotations
 
 import sys
 from pathlib import Path, PurePosixPath
-from typing import TYPE_CHECKING, cast
+from typing import TYPE_CHECKING, Final, cast
 
 if sys.version_info >= (3, 11):
 	from typing import assert_never
@@ -220,7 +220,12 @@ def rebase_tree(node: TaskNode, rel: PurePosixPath, namespace: str, *, is_root: 
 
 
 def rebase_command(
-	command: Command, rel: PurePosixPath, namespace: str, *, is_root: bool = True
+	command: Command,
+	rel: PurePosixPath,
+	namespace: str,
+	*,
+	is_root: bool = True,
+	memo: dict[int, Command] | None = None,
 ) -> Command:
 	"""
 	>>> from camas.v0.command import Command
@@ -233,11 +238,18 @@ def rebase_command(
 	>>> inner = rebase_command(outer, PurePosixPath("apps/x"), "x").tasks[0]
 	>>> inner.name, inner.cwd == Path("apps/x/fw")  # type: ignore[union-attr]
 	('x.flash', True)
+	>>> shared = Command("probe-rs run")
+	>>> twice = rebase_command(Command(shared, shared), PurePosixPath("apps/x"), "x")
+	>>> twice.tasks[0] is twice.tasks[1]
+	True
 	"""
-	return retasked(
+	seen: Final[dict[int, Command]] = {} if memo is None else memo
+	if not is_root and id(command) in seen:
+		return seen[id(command)]
+	rebased: Final = retasked(
 		command,
 		tuple(
-			rebase_command(task, rel, namespace, is_root=False)
+			rebase_command(task, rel, namespace, is_root=False, memo=seen)
 			if isinstance(task, Command)
 			else cast("CommandTask", rebase_tree(task, rel, namespace, is_root=False))
 			for task in command.tasks
@@ -245,3 +257,4 @@ def rebase_command(
 		name=qualify(command.name, namespace),
 		cwd=rebase_cwd(command.cwd, rel, is_root=is_root),
 	)
+	return rebased if is_root else seen.setdefault(id(command), rebased)
