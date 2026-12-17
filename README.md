@@ -612,7 +612,7 @@ The config can also be used to define context-aware defaults for continuous inte
 
 camas provides [`Command`s](#command) to compose a side-effectful action or interactive program (or sequence of programs), such as flashing a board, deploying to a remote, starting an application, or running a release. Unlike a `Task`, whose output camas captures, a `Command` keeps stdin, stdout and stderr attached to the terminal, so it does not use the effects system.
 
-Commands can be made up of `Task`s, `Pipe`s, or `Sequential`s of those. They cannot contain `Parallel`s or `matrix=`/`variants=` groups, be part of a task tree, or be any `Config` task.
+Commands can be made up of `Task`s, `Pipe`s, `Sequential`s of those, and other `Command`s. They cannot contain `Parallel`s or `matrix=`/`variants=` groups, be part of a task tree, or be any `Config` task.
 
 When you run a command it behaves as if you typed the program yourself. Ctrl-C goes to the program, and camas exits with the program's exit code. Agents use `camas_command` to run commands.
 
@@ -634,6 +634,32 @@ deploy = Command(
 ```
 
 Give params by position, in the order they are declared, or by flag: `camas deploy staging`, `camas deploy --environment staging` and `camas deploy --environment=staging` do the same thing. `camas deploy --help` lists the params.
+
+A command can run other commands, in order. Each keeps its own `env=`, `cwd=` and params. Pass one `Param` to every command that should share it:
+
+```python
+from camas import Command, Param
+
+chip = Param(str, "nrf52840", help="target chip")
+build_fw = Command("cargo build --features {chip}", params={"chip": chip})
+flash = Command("probe-rs run --chip {chip}", params={"chip": chip}, cwd="fw")
+ship = Command(build_fw, flash)
+```
+
+`camas ship --chip nrf5340` fills both. An inner command's param is given by flag; list it in the outer's `params=` to give it by position too. Two different `Param` objects under one name are an error.
+
+`+` runs a command after another, and `-` removes a task:
+
+```python
+from camas import Command, Task
+
+build = Command("cargo build")
+flash = Command("probe-rs run", cwd="fw")
+
+assert build + flash == Command("cargo build", flash)
+assert flash + "pytest hil" == Command(flash, Task("pytest hil"))
+assert (build + flash) - flash == build
+```
 
 <hr>
 <details><summary>Worked example</summary>
@@ -670,6 +696,7 @@ $ camas 'build | flash'
 - [Path scoping](#path-scoping): a Command never runs scoped, so `{paths}` takes the node's `paths=`, or `.`
 - [#368](https://github.com/JPHutchins/camas/issues/368): the design, its prior art, and its decision record
 - [#396](https://github.com/JPHutchins/camas/issues/396): the design and decision record for params
+- [#404](https://github.com/JPHutchins/camas/issues/404): the design and decision record for commands made of commands
 - [`uv run`'s signal handling](https://github.com/astral-sh/uv/blob/main/crates/uv-command-support/src/child.rs): the model for how camas relays Ctrl-C and other signals
 - [Cracauer, "Proper handling of SIGINT/SIGQUIT"](https://web.archive.org/web/2023/https://www.cons.org/cracauer/sigint.html): why camas exits by the signal the program died of
 
@@ -683,7 +710,7 @@ An agent runs a `Command` with the [`camas_command`](#camas_command) MCP tool, n
 - `camas_list` reports Commands under `commands`, apart from `tasks`. `camas_run` refuses a Command's name and points to `camas_command`.
 - `camas_command` is a separate tool, marked destructive, so permission to run `camas_run` does not extend to it: Claude Code's permission rules match MCP tools by name, not by arguments.
 - `input=` is written to the program's stdin to answer its prompts, for a Command of a single `Task` or `Pipe`. `args=` are passed through like `--`, for a Command of a single `Task`. The report defaults to `verbosity="full"`, all output, where `camas_run` defaults to `"failures"`.
-- `params=` fills a Command's params by name, such as `{"version": "0.1.33"}`. A string is read the way the CLI reads a value, so `"5"` fills an `int` param. A number fills only an `int` or `float` param, and an `int` param refuses `1.5`. `true` and `false` are refused. A missing required param, an unknown name, or a value of the wrong type is an error before anything runs. `camas_list` reports each Command's `params`: name, type, whether it is required, default, and help.
+- `params=` fills a Command's params by name, such as `{"version": "0.1.33"}`. A string is read the way the CLI reads a value, so `"5"` fills an `int` param. A number fills only an `int` or `float` param, and an `int` param refuses `1.5`. `true` and `false` are refused. A missing required param, an unknown name, or a value of the wrong type is an error before anything runs. `camas_list` reports each Command's `params`, its inner Commands' included: name, type, whether it is required, default, and help.
 - A Command must exit on its own: there is no interactive session and no timeout ([#66](https://github.com/JPHutchins/camas/issues/66)), so a program that runs until Ctrl-C, like a dev server or a log monitor, does not return.
 - No `Config` task can hold a Command, so `check`, CI, the gate, and the fix hook never run one.
 - On the CLI under an agent, `camas flash` still runs attached, with the agent's pipe as its terminal.
