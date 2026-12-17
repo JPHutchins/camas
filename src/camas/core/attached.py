@@ -32,7 +32,7 @@ from .execution import (
 from .matrix import expand_matrix
 
 if TYPE_CHECKING:
-	from collections.abc import Generator, Sequence
+	from collections.abc import Callable, Generator, Sequence
 	from pathlib import Path
 	from types import FrameType
 
@@ -88,9 +88,25 @@ def command_root(command: Command) -> TaskNode:
 	>>> command_root(Command("probe-rs run", name="flash")).name
 	'flash'
 	"""
-	match tuple(
-		scoped_tasks(task) if isinstance(task, Command) else task for task in command.tasks
-	):
+	return lowered(command, scoped_tasks)
+
+
+def command_shape(command: Command) -> TaskNode:
+	"""A Command's tasks as one node, inner Commands lowered without their `env=` or `cwd=`.
+
+	>>> from camas.v0.command import Command
+	>>> command_shape(Command(Command("probe-rs run", cwd="fw"))) == command_shape(Command("probe-rs run", cwd="fw"))
+	True
+	>>> command_shape(Command(Command("a", "b", name="build", env={"K": "v"}), "c")) == Sequential(
+	...     Sequential("a", "b", name="build"), "c"
+	... )
+	True
+	"""
+	return lowered(command, command_shape)
+
+
+def lowered(command: Command, inner: Callable[[Command], TaskNode]) -> TaskNode:
+	match tuple(inner(task) if isinstance(task, Command) else task for task in command.tasks):
 		case (task,):
 			return named(task, command.name)
 		case tasks:

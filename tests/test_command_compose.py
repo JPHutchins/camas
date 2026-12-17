@@ -17,7 +17,7 @@ if sys.version_info >= (3, 11):
 else:  # pragma: no cover
 	from typing_extensions import assert_type
 
-from camas import Command, Parallel, Param, Pipe, Project, Sequential, Task
+from camas import Command, Parallel, Param, Pipe, Project, Sequential, Task, by_suffix
 from camas.core.attached import scoped_tasks
 from camas.core.traversal import flatten_leaves
 from camas.main.command import command_node, format_command_listing, placeholder_warnings
@@ -336,9 +336,54 @@ def test_a_loaded_or_rebased_listed_inner_command_is_warned_once() -> None:
 	)
 
 
-def test_a_named_inline_copy_that_differs_from_the_listed_command_is_warned() -> None:
+def test_a_named_inline_copy_that_differs_from_the_listed_command_is_warned_under_its_name() -> (
+	None
+):
 	listed = Command("probe {chip}", params={"chip": CHIP}, name="flash")
 	inline = Command(Command("probe {chip}", name="flash"), "pytest")
 	assert placeholder_warnings(name_scope_commands({"flash": listed, "ship": inline})) == (
-		"command 'ship' runs {chip} literally: declare it in params= to fill it",
+		"command 'flash' runs {chip} literally: declare it in params= to fill it",
+	)
+
+
+def test_an_inner_copy_with_reordered_env_is_warned_once() -> None:
+	listed = Command("probe {x}", env={"A": "1", "B": "2"})
+	ship = Command(Command("probe {x}", env={"B": "2", "A": "1"}, name="a"), "pytest")
+	assert placeholder_warnings(name_scope_commands({"a": listed, "ship": ship})) == (
+		"command 'a' runs {x} literally: declare it in params= to fill it",
+	)
+
+
+def test_an_inner_copy_with_only_a_different_cwd_is_warned_once() -> None:
+	listed = Command(Task("probe"), name="flash", cwd="fw")
+	ship = Command(Command(Task("probe"), name="flash", cwd="boards/{chip}"), "pytest")
+	assert placeholder_warnings(name_scope_commands({"flash": listed, "ship": ship})) == (
+		"command 'flash' runs {chip} literally: declare it in params= to fill it",
+	)
+
+
+def test_a_rebased_listed_command_with_by_suffix_paths_is_warned_once() -> None:
+	flash = Command(Task("probe {chip} {paths}", paths=by_suffix((".c",))))
+	state = _loaded({"flash": flash, "ship": Command(flash, "pytest")})
+	rebased = {
+		f"x.{name}": rebase_command(command, PurePosixPath("apps/x"), "x")
+		for name, command in state.commands.items()
+	}
+	assert placeholder_warnings(rebased) == (
+		"command 'x.flash' runs {chip} literally: declare it in params= to fill it",
+	)
+
+
+def test_a_missing_value_leaves_a_declared_placeholder_literal() -> None:
+	assert command_node(Command("x {a}", params={"a": Param(str, "d")}), (), {}) == Task("x {a}")
+
+
+def test_camas_list_previews_a_nested_command_like_a_flat_one() -> None:
+	nested = _loaded({"ship": Command(Command("probe-rs run", cwd="fw"))})
+	flat = _loaded({"ship": Command("probe-rs run", cwd="fw")})
+	assert to_list_response({}, None, commands=nested.commands) == to_list_response(
+		{}, None, commands=flat.commands
+	)
+	assert format_command_listing(nested.commands, color=False) == format_command_listing(
+		flat.commands, color=False
 	)

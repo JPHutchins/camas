@@ -15,7 +15,15 @@ if sys.version_info >= (3, 11):
 else:  # pragma: no cover
 	from typing_extensions import assert_never
 
-from ..core.attached import Exited, Signaled, command_root, die_of, run_attached, scoped_tasks
+from ..core.attached import (
+	Exited,
+	Signaled,
+	command_root,
+	command_shape,
+	die_of,
+	run_attached,
+	scoped_tasks,
+)
 from ..core.color import BOLD_CYAN, CAMAS_VIOLET
 from ..core.gate import strip_agent_only_pipes
 from ..core.matrix import expand_matrix
@@ -39,7 +47,7 @@ from .params import PARAM_DEST, cli_values, params_listing, usage_params
 
 if TYPE_CHECKING:
 	import argparse
-	from collections.abc import Collection, Hashable, Mapping, Sequence
+	from collections.abc import Collection, Mapping, Sequence
 
 	from ..core.attached import Outcome
 	from ..v0.command import CommandTask, ParamValue
@@ -168,7 +176,7 @@ def filled_command(
 	>>> filled_command(scoped, {}).tasks[0].tasks[0].cmd  # type: ignore[union-attr]
 	'ruff check src'
 	"""
-	own: Final = {name: values[name] for name in command.params}
+	own: Final = {name: values[name] for name in command.params if name in values}
 	texts: Final = {name: str(value) for name, value in own.items()}
 	cwd: Final = substituted_cwd(command.cwd, texts)
 	effective_cwd: Final = cwd if cwd is not None else inherited_cwd
@@ -296,7 +304,7 @@ def summary(command: Command, color: bool, labels: frozenset[str] = frozenset())
 	if command.help is not None:
 		return command.help
 	return colorize_summary(
-		task_summary(strip_agent_only_pipes(command_root(command)), labels), color
+		task_summary(strip_agent_only_pipes(command_shape(command)), labels), color
 	)
 
 
@@ -332,29 +340,33 @@ def placeholder_warnings(commands: Mapping[str, Command]) -> tuple[str, ...]:
 	>>> placeholder_warnings({"flash": bare, "ship": Command(bare, "pytest")})
 	("command 'flash' runs {chip} literally: declare it in params= to fill it",)
 	"""
-	listed: Final = frozenset(map(listing_key, commands.values()))
+	keys: Final = {command.name: key for key, command in commands.items() if command.name}
 	return tuple(
 		dict.fromkeys(
 			warning
-			for name, command in sorted(commands.items())
-			for warning in scope_warnings(name, command, listed)
+			for key, command in sorted(commands.items())
+			for warning in scope_warnings(key, command, keys)
 		)
 	)
 
 
-def listing_key(command: Command) -> Hashable:
-	"""What a listed Command and its copy inside another share, rebasing's cwd aside."""
-	return (command.name, command.tasks, tuple(command.params.items()), tuple(command.env.items()))
+def scope_warnings(label: str, command: Command, keys: Mapping[str, str]) -> tuple[str, ...]:
+	"""A Command's own-scope warnings under `label`, then each inner Command's under its own
+	name (as listed in `keys`), or under `label` when it has none.
 
-
-def scope_warnings(name: str, command: Command, listed: frozenset[Hashable]) -> tuple[str, ...]:
+	>>> inner = Command("probe {x}", name="flash")
+	>>> scope_warnings("ship", Command(inner, Command("run {y}")), {"flash": "f"})
+	("command 'f' runs {x} literally: declare it in params= to fill it", "command 'ship' runs {y} literally: declare it in params= to fill it")
+	"""
 	return (
-		*command_placeholder_warnings(name, command, *scanned_texts(command)),
+		*command_placeholder_warnings(label, command, *scanned_texts(command)),
 		*(
 			warning
 			for task in command.tasks
-			if isinstance(task, Command) and listing_key(task) not in listed
-			for warning in scope_warnings(name, task, listed)
+			if isinstance(task, Command)
+			for warning in scope_warnings(
+				keys.get(task.name, task.name) if task.name else label, task, keys
+			)
 		),
 	)
 
