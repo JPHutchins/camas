@@ -92,6 +92,9 @@ def command_root(command: Command) -> TaskNode:
 	Task(cmd='pytest', name=None, env={'K': 'v'}, cwd=None)
 	>>> command_root(Command("probe-rs run", name="flash")).name
 	'flash'
+	>>> shared = Command("probe")
+	>>> command_root(Command(shared, shared)) == Sequential("probe", "probe")
+	True
 	"""
 	return _root(command, {})
 
