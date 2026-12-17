@@ -415,3 +415,4 @@ def test_a_doubling_command_dag_validates_each_inner_command_once() -> None:
 	for _ in range(25):
 		command = Command(command, command)
 	assert list(surfaced_params(command)) == ["x"]
+	assert placeholder_warnings({"deep": command}) == ()

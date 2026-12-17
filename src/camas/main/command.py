@@ -8,8 +8,8 @@ import re
 import sys
 from collections import Counter
 from contextlib import suppress
-from pathlib import Path
-from typing import TYPE_CHECKING, Final, NoReturn, cast
+from functools import partial, reduce
+from typing import TYPE_CHECKING, Final, NamedTuple, NoReturn, cast
 
 if sys.version_info >= (3, 11):
 	from typing import assert_never
@@ -48,7 +48,8 @@ from .params import PARAM_DEST, cli_values, params_listing, usage_params
 
 if TYPE_CHECKING:
 	import argparse
-	from collections.abc import Collection, Mapping, Sequence
+	from collections.abc import Callable, Collection, Mapping, Sequence
+	from pathlib import Path
 
 	from ..core.attached import Outcome
 	from ..v0.command import CommandTask, ParamValue
@@ -348,40 +349,55 @@ def placeholder_warnings(commands: Mapping[str, Command]) -> tuple[str, ...]:
 		for key, command in commands.items()
 		if command.name and names[command.name] == 1
 	}
+	scopes: Final = reduce(
+		lambda seen, root: warning_scopes(root, keys, seen),
+		(WarningScope(key, command, inner=False) for key, command in sorted(commands.items())),
+		dict[tuple[int, str, bool], WarningScope](),
+	)
 	return tuple(
 		dict.fromkeys(
 			warning
-			for key, command in sorted(commands.items())
-			for warning in scope_warnings(key, command, keys, inner=False)
+			for scope in scopes.values()
+			for warning in command_placeholder_warnings(
+				scope.label, scope.command, *scanned_texts(scope.command), inner=scope.inner
+			)
 		)
 	)
 
 
-def scope_warnings(
-	label: str, command: Command, keys: Mapping[str, str], *, inner: bool
-) -> tuple[str, ...]:
-	"""A Command's own-scope warnings under `label`, then each inner Command's: under the one
-	key its name is listed under in `keys`, else under `label` as an inner Command.
+class WarningScope(NamedTuple):
+	label: str
+	command: Command
+	inner: bool
+
+
+def warning_scopes(
+	scope: WarningScope,
+	keys: Mapping[str, str],
+	seen: dict[tuple[int, str, bool], WarningScope],
+) -> dict[tuple[int, str, bool], WarningScope]:
+	"""`seen` and every scope reachable from `scope`, each Command once per label: an inner
+	Command goes under the one key its name is listed under in `keys`, else under `label`.
 
 	>>> listed = Command("probe {x}", name="flash")
 	>>> unlisted = Command("run {y}", name="helper")
-	>>> for warning in scope_warnings("ship", Command(listed, unlisted), {"flash": "f"}, inner=False):
-	...     print(warning)
-	command 'f' runs {x} literally: declare it in params= to fill it
-	command 'ship' runs {y} literally: declare it in the params= of the inner Command that runs it
+	>>> scopes = warning_scopes(WarningScope("ship", Command(listed, unlisted, unlisted), False), {"flash": "f"}, {})
+	>>> [(scope.label, scope.command.name, scope.inner) for scope in scopes.values()]
+	[('ship', None, False), ('f', 'flash', False), ('ship', 'helper', True)]
 	"""
-	return (
-		*command_placeholder_warnings(label, command, *scanned_texts(command), inner=inner),
-		*(
-			warning
-			for task in command.tasks
+	identity: Final = (id(scope.command), scope.label, scope.inner)
+	if identity in seen:
+		return seen
+	return reduce(
+		lambda visited, child: warning_scopes(child, keys, visited),
+		(
+			WarningScope(keys[task.name], task, inner=False)
+			if task.name is not None and task.name in keys
+			else WarningScope(scope.label, task, inner=True)
+			for task in scope.command.tasks
 			if isinstance(task, Command)
-			for warning in (
-				scope_warnings(keys[task.name], task, keys, inner=False)
-				if task.name is not None and task.name in keys
-				else scope_warnings(label, task, keys, inner=True)
-			)
 		),
+		{**seen, identity: scope},
 	)
 
 
@@ -437,15 +453,12 @@ def scanned_texts(command: Command) -> tuple[str, tuple[str, ...]]:
 		for task in command.tasks
 		if not isinstance(task, Command)
 	)
-	leaves: Final = tuple(info.task for task in own for info in flatten_leaves(task))
+	leaves: Final = own_leaves(command)
 	return " ".join(task_summary(task, frozenset()) for task in own), (
 		*reaching_scope_texts(command),
 		*(value for leaf in leaves for value in leaf.env.values()),
 		*(str(leaf.cwd) for leaf in leaves if leaf.cwd is not None),
 	)
-
-
-SCOPE_CWD_MARKER: Final = Path("\0cwd")
 
 
 def reaching_scope_texts(command: Command) -> tuple[str, ...]:
@@ -457,23 +470,57 @@ def reaching_scope_texts(command: Command) -> tuple[str, ...]:
 	()
 	>>> reaching_scope_texts(Command(Task("a", env={"K": "ok"}), "b", env={"K": "{x}"}, cwd="{y}"))
 	('{x}', '{y}')
+	>>> reaching_scope_texts(Command(Command("a", env={"K": "in"}), env={"K": "{x}"}))
+	()
 	"""
-	markers: Final = {key: f"\0{key}" for key in command.env}
-	leaves: Final = tuple(
-		info.task
-		for info in flatten_leaves(
-			collapsed_tasks(Command(*command.tasks, env=markers, cwd=SCOPE_CWD_MARKER))
-		)
-	)
 	return (
 		*(
 			value
 			for key, value in command.env.items()
-			if any(leaf.env.get(key) == markers[key] for leaf in leaves)
+			if any(
+				key not in leaf.env
+				for scope in open_scopes(command, partial(sets_env, key))
+				for leaf in own_leaves(scope)
+			)
 		),
 		*(
 			(str(command.cwd),)
-			if command.cwd is not None and any(leaf.cwd == SCOPE_CWD_MARKER for leaf in leaves)
+			if command.cwd is not None
+			and any(
+				leaf.cwd is None
+				for scope in open_scopes(command, lambda inner: inner.cwd is not None)
+				for leaf in own_leaves(scope)
+			)
 			else ()
 		),
+	)
+
+
+def sets_env(key: str, command: Command) -> bool:
+	return key in command.env
+
+
+def open_scopes(command: Command, closes: Callable[[Command], bool]) -> tuple[Command, ...]:
+	"""`command` and each distinct inner Command reached without passing one that `closes`."""
+	return tuple(_open_scopes(command, closes, {}).values())
+
+
+def _open_scopes(
+	command: Command, closes: Callable[[Command], bool], seen: dict[int, Command]
+) -> dict[int, Command]:
+	if id(command) in seen:
+		return seen
+	return reduce(
+		lambda visited, inner: _open_scopes(inner, closes, visited),
+		(task for task in command.tasks if isinstance(task, Command) and not closes(task)),
+		{**seen, id(command): command},
+	)
+
+
+def own_leaves(command: Command) -> tuple[Task, ...]:
+	return tuple(
+		info.task
+		for task in command.tasks
+		if not isinstance(task, Command)
+		for info in flatten_leaves(strip_agent_only_pipes(expand_matrix(task)))
 	)
