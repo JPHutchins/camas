@@ -7,6 +7,7 @@ import ast
 import re
 import sys
 from contextlib import suppress
+from pathlib import Path
 from typing import TYPE_CHECKING, Final, NoReturn, cast
 
 if sys.version_info >= (3, 11):
@@ -32,7 +33,6 @@ from .params import PARAM_DEST, cli_values, params_listing, usage_params
 if TYPE_CHECKING:
 	import argparse
 	from collections.abc import Collection, Mapping, Sequence
-	from pathlib import Path
 
 	from ..core.attached import Outcome
 	from ..v0.command import CommandTask, ParamValue
@@ -145,7 +145,9 @@ def command_node(
 	return apply_passthrough(scoped, passthrough) if passthrough else scoped
 
 
-def filled_command(command: Command, values: Mapping[str, ParamValue]) -> Command:
+def filled_command(
+	command: Command, values: Mapping[str, ParamValue], inherited_cwd: Path | None = None
+) -> Command:
 	"""This Command with each scope filled by its own params: its tasks, `env=` and `cwd=`.
 
 	>>> from camas.v0.command import Param
@@ -153,24 +155,36 @@ def filled_command(command: Command, values: Mapping[str, ParamValue]) -> Comman
 	>>> inner = Command("probe {x} {y}", env={"I": "{x}"})
 	>>> outer = Command(inner, "run {x}", env={"K": "{x}"}, cwd="b/{x}", params={"x": x})
 	>>> filled = filled_command(outer, {"x": "{y}"})
-	>>> filled.tasks[0] == inner, filled.tasks[1], dict(filled.env), filled.cwd.as_posix()  # type: ignore[union-attr]
-	(True, Task(cmd=('run', '{y}'), name=None, env={}, cwd=None), {'K': '{y}'}, 'b/{y}')
+	>>> filled.tasks[0].tasks[0].cmd, filled.tasks[1].cmd, dict(filled.env), filled.cwd.as_posix()  # type: ignore[union-attr]
+	('probe {x} {y}', ('run', '{y}'), {'K': '{y}'}, 'b/{y}')
+	>>> scoped = Command(Command(Task("ruff check {paths}", paths="fw/src")), cwd="fw")
+	>>> filled_command(scoped, {}).tasks[0].tasks[0].cmd  # type: ignore[union-attr]
+	'ruff check src'
 	"""
 	own: Final = {name: values[name] for name in command.params}
 	texts: Final = {name: str(value) for name, value in own.items()}
+	cwd: Final = (
+		Path(substituted_text(str(command.cwd), texts)) if command.cwd is not None else None
+	)
+	effective_cwd: Final = cwd if cwd is not None else inherited_cwd
 	return Command(
 		*(
-			filled_command(task, values)
+			filled_command(task, values, effective_cwd)
 			if isinstance(task, Command)
 			else cast(
 				"CommandTask",
-				substituted(with_default_paths(strip_agent_only_pipes(expand_matrix(task))), own),
+				substituted(
+					with_default_paths(
+						strip_agent_only_pipes(expand_matrix(task, None, effective_cwd))
+					),
+					own,
+				),
 			)
 			for task in command.tasks
 		),
 		name=command.name,
 		env={key: substituted_text(value, texts) for key, value in command.env.items()},
-		cwd=substituted_text(str(command.cwd), texts) if command.cwd is not None else None,
+		cwd=cwd,
 		help=command.help,
 		params=command.params,
 	)

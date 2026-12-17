@@ -293,3 +293,13 @@ def test_a_command_refuses_a_parallel_an_ambiguous_tuple_and_pipe_or_parallel_op
 ) -> None:
 	with pytest.raises(error, match=message):
 		operate(FLASH)
+
+
+def test_paths_are_rebased_to_the_command_cwd_they_run_in() -> None:
+	scoped = Command(Task("ruff check {paths}", paths="fw/src"), cwd="fw")
+	assert _argvs_of(command_node(scoped, (), {})) == ["ruff check src"]
+	child = Command(Task("ruff check {paths}", paths="."))
+	rebased = rebase_command(child, PurePosixPath("apps/x"), "x")
+	assert _argvs_of(command_node(rebased, (), {})) == ["ruff check ."]
+	nested = Command(Command(Task("ruff check {paths}", paths="fw/src")), cwd="fw")
+	assert _argvs_of(command_node(nested, (), {})) == ["ruff check src"]
