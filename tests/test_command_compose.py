@@ -1,0 +1,234 @@
+# SPDX-License-Identifier: MIT
+# SPDX-FileCopyrightText: 2026 JP Hutchins
+
+"""A Command composes Commands (#404): lexical params shared by identity."""
+
+from __future__ import annotations
+
+from pathlib import Path, PurePosixPath
+from textwrap import dedent
+from typing import TYPE_CHECKING
+
+import pytest
+
+from camas import Command, Param, Task
+from camas.core.attached import scoped_tasks
+from camas.core.traversal import flatten_leaves
+from camas.main.command import command_node
+from camas.main.compose import load_py_tasks_state, state_from_scope
+from camas.main.compose.rebase import rebase_command
+from camas.main.dispatch import dispatch
+from camas.main.state import LoadOk
+from camas.mcp import serve
+from camas.mcp.catalog import to_list_response
+from camas.mcp.serve import Compat, Session
+from camas.v0.command import NEVER_COMPOSES, surfaced_params
+
+if TYPE_CHECKING:
+	from mcp import types
+
+	from camas.main.state import TasksState
+	from camas.v0.task import TaskNode
+
+PRINT_ARGS = "import sys; print(len(sys.argv) - 1, *sys.argv[1:], sep='|')"
+
+CHIP = Param(str, "nrf52840", help="target chip")
+BUILD_FW = Command(Task(("python", "-c", PRINT_ARGS, "build", "{chip}")), params={"chip": CHIP})
+FLASH = Command(Task(("python", "-c", PRINT_ARGS, "flash", "{chip}")), params={"chip": CHIP})
+SHIP = Command(BUILD_FW, FLASH)
+
+
+def _loaded(scope: dict[str, object]) -> LoadOk:
+	state = state_from_scope(scope)
+	assert isinstance(state, LoadOk)
+	return state
+
+
+def _exit_code(state: TasksState, argv: list[str]) -> object:
+	with pytest.raises(SystemExit) as exit_info:
+		dispatch(state, argv)
+	return exit_info.value.code
+
+
+def test_a_command_runs_inner_commands_in_order_at_any_depth(
+	capfd: pytest.CaptureFixture[str],
+) -> None:
+	state = _loaded({"ship": Command(SHIP, Command(Command(Task(("python", "-c", "print(3)")))))})
+	assert _exit_code(state, ["ship", "--chip", "nrf5340"]) == 0
+	assert capfd.readouterr().out.splitlines() == ["2|build|nrf5340", "2|flash|nrf5340", "3"]
+
+
+def test_a_cli_expression_holding_a_command_is_still_refused(
+	capsys: pytest.CaptureFixture[str],
+) -> None:
+	assert _exit_code(_loaded({"flash": FLASH, "ship": SHIP}), ["flash | ship"]) == 2
+	assert NEVER_COMPOSES in capsys.readouterr().err
+
+
+def test_passthrough_reaches_one_task_through_a_chain_of_one_task_commands(
+	capfd: pytest.CaptureFixture[str],
+) -> None:
+	state = _loaded({"t": Command(Command(Task(("python", "-c", PRINT_ARGS))))})
+	assert _exit_code(state, ["t", "--", "-x"]) == 0
+	assert capfd.readouterr().out.splitlines() == ["1|-x"]
+	assert _exit_code(_loaded({"ship": SHIP}), ["ship", "--", "-x"]) != 0
+
+
+def test_an_inner_command_keeps_its_env_and_cwd_as_a_nested_sequential() -> None:
+	inner = Command(Task("probe"), env={"K": "inner", "I": "i"}, cwd="fw")
+	leaf = scoped_tasks(Command(inner, env={"K": "outer", "O": "o"}, cwd="app"))
+	assert isinstance(leaf, Task)
+	assert leaf.env == {"K": "inner", "O": "o", "I": "i"}
+	assert leaf.cwd == Path("fw")
+	sibling = scoped_tasks(Command(Command("a"), "b", env={"O": "o"}, cwd="app"))
+	assert all(
+		info.task.env == {"O": "o"} and info.task.cwd == Path("app")
+		for info in flatten_leaves(sibling)
+	)
+
+
+def test_an_inner_command_keeps_its_binding_name_in_dry_run_and_list(
+	capsys: pytest.CaptureFixture[str],
+) -> None:
+	state = _loaded({"build_fw": BUILD_FW, "flash": FLASH, "ship": SHIP})
+	assert _exit_code(state, ["ship", "--dry-run"]) == 0
+	tree = capsys.readouterr().out
+	assert "build_fw" in tree
+	assert "flash" in tree
+	assert [task.name for task in state.commands["ship"].tasks] == ["build_fw", "flash"]
+
+
+async def test_camas_command_reports_inner_leaves_by_their_binding_name(tmp_path: Path) -> None:
+	state = _loaded({"build_fw": BUILD_FW, "flash": FLASH, "ship": SHIP})
+	session = Session(state._replace(source=tmp_path / "tasks.py"), tmp_path, Compat(False))
+	result: types.CallToolResult = await serve.call(
+		session, "camas_command", {"name": "ship", "params": {"chip": "nrf5340"}}
+	)
+	assert result.isError is False
+	text = "\n".join(getattr(content, "text", "") for content in result.content)
+	assert "build_fw" in text
+	assert "flash" in text
+
+
+def test_flash_runs_the_same_argv_inside_ship_as_alone() -> None:
+	inside = _argvs_of(command_node(SHIP, (), {"chip": "x"}))[1]
+	assert inside == _argvs_of(command_node(FLASH, (), {"chip": "x"}))[0]
+	assert inside == ("python", "-c", PRINT_ARGS, "flash", "x")
+
+
+def test_an_inner_undeclared_placeholder_stays_literal_though_the_outer_declares_it() -> None:
+	x = Param(str)
+	outer = Command(Command(Task(("echo", "{x}"))), Task(("echo", "{x}")), params={"x": x})
+	assert [info.task.cmd for info in flatten_leaves(command_node(outer, (), {"x": "1"}))] == [
+		("echo", "{x}"),
+		("echo", "1"),
+	]
+
+
+def test_an_outer_env_reaches_inner_leaves_already_filled() -> None:
+	x = Param(str)
+	inner = Command(Task(("echo", "{x}"), env={"L": "{x}"}))
+	node = command_node(
+		Command(inner, env={"K": "{x}"}, cwd="b/{x}", params={"x": x}), (), {"x": "1"}
+	)
+	assert isinstance(node, Task)
+	assert node.env == {"K": "1", "L": "{x}"}
+	assert node.cwd == Path("b/1")
+
+
+def test_a_filled_value_is_never_refilled_by_an_enclosing_scope() -> None:
+	elf = Param(str)
+	inner = Command(Task(("flash", "--chip", "{chip}")), params={"chip": Param(str)})
+	outer = Command(inner, Task(("load", "{elf}")), params={"elf": elf})
+	assert _argvs_of(command_node(outer, (), {"chip": "{elf}", "elf": "fw.elf"})) == [
+		("flash", "--chip", "{elf}"),
+		("load", "fw.elf"),
+	]
+
+
+def _argvs_of(node: TaskNode) -> list[str | tuple[str, ...]]:
+	return [info.task.cmd for info in flatten_leaves(node)]
+
+
+def test_params_surface_transitively_but_params_is_only_what_was_declared() -> None:
+	speed = Param(int, 4000)
+	outer = Command(Command(SHIP, params={"speed": speed}), "pytest")
+	assert dict(outer.params) == {}
+	assert dict(surfaced_params(outer)) == {"speed": speed, "chip": CHIP}
+
+
+def test_equal_but_distinct_params_under_one_name_are_refused() -> None:
+	twin = Param(str, "nrf52840", help="target chip")
+	assert twin == CHIP
+	other = Command("probe {chip}", params={"chip": twin})
+	with pytest.raises(ValueError, match="param 'chip' is declared by two different Param objects"):
+		Command(FLASH, other)
+	with pytest.raises(ValueError, match="declare one Param and pass it to every Command"):
+		Command(FLASH, params={"chip": twin})
+
+
+def test_one_value_and_the_shared_default_reach_every_command(
+	capfd: pytest.CaptureFixture[str],
+) -> None:
+	state = _loaded({"ship": SHIP})
+	assert _exit_code(state, ["ship"]) == 0
+	assert capfd.readouterr().out.splitlines() == ["2|build|nrf52840", "2|flash|nrf52840"]
+
+
+def test_an_inner_param_is_keyword_only_on_the_outer_cli(
+	capfd: pytest.CaptureFixture[str],
+) -> None:
+	state = _loaded({"ship": SHIP, "listed": Command(BUILD_FW, FLASH, params={"chip": CHIP})})
+	assert _exit_code(state, ["ship", "--chip=nrf5340"]) == 0
+	assert capfd.readouterr().out.splitlines() == ["2|build|nrf5340", "2|flash|nrf5340"]
+	assert _exit_code(state, ["ship", "nrf5340"]) == 2
+	assert "ship takes at most 0 positional values, got 1: nrf5340" in capfd.readouterr().err
+	assert _exit_code(state, ["listed", "nrf5340"]) == 0
+	assert capfd.readouterr().out.splitlines() == ["2|build|nrf5340", "2|flash|nrf5340"]
+	assert _exit_code(state, ["ship", "--help"]) == 0
+	helped = capfd.readouterr().out
+	assert "usage: camas ship [-h] [--dry-run] [--chip VALUE]\n" in helped
+	assert "  --chip  str, default 'nrf52840', by flag only  target chip\n" in helped
+
+
+def test_an_outer_command_takes_an_inner_version_by_the_collision_path(
+	capfd: pytest.CaptureFixture[str],
+) -> None:
+	release = Command(
+		Task(("python", "-c", PRINT_ARGS, "{version}")), params={"version": Param(str)}
+	)
+	state = _loaded({"both": Command(Task(("python", "-c", "print('test')")), release)})
+	assert _exit_code(state, ["both", "--version", "1.2"]) == 0
+	assert capfd.readouterr().out.splitlines() == ["test", "1|1.2"]
+
+
+async def test_camas_list_and_camas_command_use_the_surfaced_params(tmp_path: Path) -> None:
+	state = _loaded({"ship": SHIP})
+	listed = to_list_response({}, None, commands=state.commands)
+	assert [p.name for p in listed.commands[0].params] == ["chip"]
+	session = Session(state._replace(source=tmp_path / "tasks.py"), tmp_path, Compat(False))
+	result = await serve.call(session, "camas_command", {"name": "ship", "params": {"bogus": "1"}})
+	assert result.isError is True
+
+
+def test_param_identity_survives_loading_and_rebasing(tmp_path: Path) -> None:
+	(tmp_path / "tasks.py").write_text(
+		dedent("""\
+			from camas import Command, Param
+			chip = Param(str)
+			flash = Command("probe-rs run --chip {chip}", params={"chip": chip})
+			ship = Command("cargo build --features {chip}", flash, params={"chip": chip})
+			""")
+	)
+	state = load_py_tasks_state(tmp_path / "tasks.py")
+	assert isinstance(state, LoadOk)
+	ship = state.commands["ship"]
+	inner = ship.tasks[1]
+	assert isinstance(inner, Command)
+	assert inner.params["chip"] is ship.params["chip"] is state.commands["flash"].params["chip"]
+	rebased = rebase_command(ship, PurePosixPath("apps/x"), "x")
+	rebased_inner = rebased.tasks[1]
+	assert isinstance(rebased_inner, Command)
+	assert rebased_inner.params["chip"] is rebased.params["chip"] is ship.params["chip"]
+	assert rebased_inner.cwd is None
+	assert rebased.cwd == Path("apps/x")

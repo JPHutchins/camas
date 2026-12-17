@@ -30,7 +30,7 @@ from ..core.matrix import (
 from ..core.render import color_on, print_tree, render_tree_lines
 from ..core.scope import coverage_message, requested_but_unusable, to_changed, with_default_paths
 from ..core.task import did_you_mean
-from ..v0.command import NEVER_COMPOSES
+from ..v0.command import NEVER_COMPOSES, surfaced_params
 from ..v0.config import Config
 from .argv import (
 	NAME_LIKE,
@@ -346,7 +346,7 @@ def dispatch(state: TasksState, argv: list[str] | None = None) -> None:
 			augmented_axes: Final = add_node_flags(
 				parser,
 				axis_node,
-				command.params if command is not None else {},
+				surfaced_params(command) if command is not None else {},
 				node_version=node_version,
 			)
 			args, extras = (

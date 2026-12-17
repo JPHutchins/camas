@@ -45,6 +45,8 @@ def filled(
 	positional: Sequence[str],
 	keyword: Mapping[str, ParamValue],
 	surface: Surface,
+	*,
+	positional_names: Sequence[str] | None = None,
 ) -> dict[str, ParamValue]:
 	"""
 	>>> from camas.v0.command import Param
@@ -73,6 +75,14 @@ def filled(
 	Traceback (most recent call last):
 	    ...
 	ValueError: release has no param 'verison'; did you mean 'version'? (known: version, count)
+	>>> filled("ship", params, ("1",), {}, Surface.CLI, positional_names=())
+	Traceback (most recent call last):
+	    ...
+	ValueError: ship takes at most 0 positional values, got 1: 1
+	>>> filled("ship", params, ("1",), {}, Surface.CLI, positional_names=("count",))
+	Traceback (most recent call last):
+	    ...
+	ValueError: ship requires --version VALUE
 
 	Raises:
 		ValueError: on an unknown name, too many positional values, a param given both ways,
@@ -84,13 +94,14 @@ def filled(
 		raise ValueError(
 			f"{command} has no param {unknown!r}{did_you_mean(unknown, params)} (known: {known})"
 		)
-	if len(positional) > len(params):
+	ordered: Final = tuple(params) if positional_names is None else tuple(positional_names)
+	if len(positional) > len(ordered):
 		raise ValueError(
-			f"{command} takes at most {len(params)} positional "
-			f"value{'' if len(params) == 1 else 's'}, got {len(positional)}: "
+			f"{command} takes at most {len(ordered)} positional "
+			f"value{'' if len(ordered) == 1 else 's'}, got {len(positional)}: "
 			f"{shlex.join(positional)}"
 		)
-	by_position: Final = dict(zip(params, positional, strict=False))
+	by_position: Final = dict(zip(ordered, positional, strict=False))
 	twice: Final = next((name for name in by_position if name in keyword), None)
 	if twice is not None:
 		raise ValueError(f"{command} got {spelled(twice, surface)} both by position and by name")

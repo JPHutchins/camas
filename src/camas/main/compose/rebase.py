@@ -12,11 +12,11 @@ if sys.version_info >= (3, 11):
 else:  # pragma: no cover
 	from typing_extensions import assert_never
 
-from ...v0.command import retasked
+from ...v0.command import Command, retasked
 from ...v0.task import Group, Task, rebuilt
 
 if TYPE_CHECKING:
-	from ...v0.command import Command, CommandTask
+	from ...v0.command import CommandTask
 	from ...v0.task import PathScope, TaskNode, WhenPredicate
 
 
@@ -219,7 +219,9 @@ def rebase_tree(node: TaskNode, rel: PurePosixPath, namespace: str, *, is_root: 
 			assert_never(node)
 
 
-def rebase_command(command: Command, rel: PurePosixPath, namespace: str) -> Command:
+def rebase_command(
+	command: Command, rel: PurePosixPath, namespace: str, *, is_root: bool = True
+) -> Command:
 	"""
 	>>> from camas.v0.command import Command
 	>>> rebased = rebase_command(
@@ -227,13 +229,19 @@ def rebase_command(command: Command, rel: PurePosixPath, namespace: str) -> Comm
 	... )
 	>>> rebased.name, rebased.cwd == Path("apps/x"), rebased.tasks[0].cwd == Path("apps/x/fw")
 	('x.run', True, True)
+	>>> outer = Command(Command("probe-rs run", name="flash", cwd="fw"), name="ship")
+	>>> inner = rebase_command(outer, PurePosixPath("apps/x"), "x").tasks[0]
+	>>> inner.name, inner.cwd == Path("apps/x/fw")  # type: ignore[union-attr]
+	('x.flash', True)
 	"""
 	return retasked(
 		command,
 		tuple(
-			cast("CommandTask", rebase_tree(task, rel, namespace, is_root=False))
+			rebase_command(task, rel, namespace, is_root=False)
+			if isinstance(task, Command)
+			else cast("CommandTask", rebase_tree(task, rel, namespace, is_root=False))
 			for task in command.tasks
 		),
 		name=qualify(command.name, namespace),
-		cwd=rebase_cwd(command.cwd, rel, is_root=True),
+		cwd=rebase_cwd(command.cwd, rel, is_root=is_root),
 	)

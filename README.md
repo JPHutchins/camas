@@ -1495,7 +1495,7 @@ A side-effectful action or interactive program, run attached to the terminal.
 
 Raises:
 
-- `ValueError`: when there are no tasks, a task holds a `Parallel`, a fan-out, or a `Project`, or a param is misnamed or required after an optional one.
+- `ValueError`: when there are no tasks, a task holds a `Parallel`, a fan-out, or a `Project`, a param is misnamed or required after an optional one, or one name is declared by two different `Param` objects in the composed tree.
 
 | `Command` | Type | Default | |
 |---|---|---|---|
@@ -1504,7 +1504,7 @@ Raises:
 | `env` | `Mapping[str, str]` | `MappingProxyType({})` | Variables the tasks' leaves inherit. |
 | `cwd` | `str \| Path \| None` → `Path \| None` | `None` | A default working directory for the tasks' leaves. |
 | `help` | `str \| None` | `None` | A description of the command. |
-| `params` | `Mapping[str, AnyParam]` | `MappingProxyType({})` | Typed values the CLI and MCP fill, by position in this order or by name. |
+| `params` | `Mapping[str, AnyParam]` | `MappingProxyType({})` | Typed values this Command fills in its own tasks, `env=` and `cwd=`; the CLI takes them by position in this order or by name, and an inner Command's only by name. |
 
 <hr>
 <details><summary><code>Command</code> examples</summary>
@@ -1530,6 +1530,14 @@ ValueError: a Command needs at least one task
 True
 >>> dict(Command("probe-rs run --chip {chip}", params={"chip": Param(str, "nrf52840")}).params)
 {'chip': Param(str, 'nrf52840')}
+>>> chip = Param(str, help="target chip")
+>>> flash = Command("probe-rs run --chip {chip}", params={"chip": chip})
+>>> Command("cargo build --features {chip}", flash, params={"chip": chip}).tasks[1] == flash
+True
+>>> Command(flash, Command("cargo build --features {chip}", params={"chip": Param(str)}))
+Traceback (most recent call last):
+    ...
+ValueError: param 'chip' is declared by two different Param objects: declare one Param and pass it to every Command
 ```
 
 </details>
@@ -1575,10 +1583,10 @@ TypeError: a Param type is str, int or float, not bool
 ##### `CommandTask`
 
 ```python
-CommandTask: TypeAlias = Task | Pipe | Sequential
+CommandTask: TypeAlias = Task | Pipe | Sequential | Command
 ```
 
-A task a `Command` runs.
+A task a `Command` runs; an inner `Command` runs like a nested `Sequential`.
 
 #### `TaskNode`
 

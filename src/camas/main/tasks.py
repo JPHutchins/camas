@@ -208,6 +208,10 @@ def name_scope_commands(scope: Mapping[str, object]) -> dict[str, Command]:
 	>>> both = name_scope_commands({"ship": Command("build", "flash")})["ship"]
 	>>> both.name, [task.name for task in both.tasks]
 	('ship', [None, None])
+	>>> inner = Command("probe-rs run")
+	>>> ship = name_scope_commands({"flash": inner, "ship": Command(inner, Command("pytest"))})["ship"]
+	>>> [(task.name, task.tasks[0].name) for task in ship.tasks]  # type: ignore[union-attr]
+	[('flash', 'flash'), (None, None)]
 	"""
 	commands: Final = {
 		name: val
@@ -217,20 +221,33 @@ def name_scope_commands(scope: Mapping[str, object]) -> dict[str, Command]:
 	if not commands:
 		return {}
 	promote: Final = bound_name_promoter(scope_task_bindings(scope))
+	labels: Final = {id(command): name for name, command in commands.items()}
 	return {
-		name: labeled_command(command, command.name if command.name is not None else name, promote)
+		name: labeled_command(
+			command, command.name if command.name is not None else name, promote, labels
+		)
 		for name, command in commands.items()
 	}
 
 
 def labeled_command(
-	command: Command, label: str, promote: Callable[[TaskNode], TaskNode]
+	command: Command,
+	label: str | None,
+	promote: Callable[[TaskNode], TaskNode],
+	labels: Mapping[int, str],
 ) -> Command:
-	promoted: Final = tuple(cast("CommandTask", promote(task)) for task in command.tasks)
+	promoted: Final = tuple(
+		labeled_command(
+			task, task.name if task.name is not None else labels.get(id(task)), promote, labels
+		)
+		if isinstance(task, Command)
+		else cast("CommandTask", promote(task))
+		for task in command.tasks
+	)
 	return retasked(
 		command,
 		(cast("CommandTask", assign_key_name(promoted[0], label)),)
-		if len(promoted) == 1
+		if len(promoted) == 1 and label is not None and not isinstance(promoted[0], Command)
 		else promoted,
 		name=label,
 		cwd=command.cwd,

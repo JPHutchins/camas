@@ -19,8 +19,8 @@ if TYPE_CHECKING:
 	from collections.abc import Mapping
 
 
-CommandTask: TypeAlias = Task | Pipe | Sequential
-"""A task a `Command` runs."""
+CommandTask: TypeAlias = "Task | Pipe | Sequential | Command"
+"""A task a `Command` runs; an inner `Command` runs like a nested `Sequential`."""
 
 CommandStep: TypeAlias = "str | tuple[str, ...] | CommandTask"
 """One task of a `Command`; a string or argv tuple becomes a `Task`."""
@@ -186,10 +186,10 @@ def task_problem(node: object) -> str | None:
 	'a Command cannot hold a Project'
 	>>> from camas.v0.task import Group
 	>>> task_problem(Group("a"))
-	'a Command holds Task, Pipe, and Sequential nodes, not Group'
+	'a Command holds Task, Pipe, Sequential and Command nodes, not Group'
 	"""
 	match node:
-		case Task():
+		case Task() | Command():
 			return None
 		case Parallel():
 			return "a Command cannot hold a Parallel: its children would share one terminal"
@@ -203,7 +203,10 @@ def task_problem(node: object) -> str | None:
 		case ProjectRef():
 			return "a Command cannot hold a Project"
 		case _:
-			return f"a Command holds Task, Pipe, and Sequential nodes, not {type(node).__name__}"
+			return (
+				"a Command holds Task, Pipe, Sequential and Command nodes, "
+				f"not {type(node).__name__}"
+			)
 
 
 def tasks_problem(tasks: tuple[CommandTask, ...]) -> str | None:
@@ -241,10 +244,19 @@ class Command:
 	True
 	>>> dict(Command("probe-rs run --chip {chip}", params={"chip": Param(str, "nrf52840")}).params)
 	{'chip': Param(str, 'nrf52840')}
+	>>> chip = Param(str, help="target chip")
+	>>> flash = Command("probe-rs run --chip {chip}", params={"chip": chip})
+	>>> Command("cargo build --features {chip}", flash, params={"chip": chip}).tasks[1] == flash
+	True
+	>>> Command(flash, Command("cargo build --features {chip}", params={"chip": Param(str)}))
+	Traceback (most recent call last):
+	    ...
+	ValueError: param 'chip' is declared by two different Param objects: declare one Param and pass it to every Command
 
 	Raises:
 		ValueError: when there are no tasks, a task holds a `Parallel`, a fan-out, or a
-			`Project`, or a param is misnamed or required after an optional one.
+			`Project`, a param is misnamed or required after an optional one, or one name is
+			declared by two different `Param` objects in the composed tree.
 	"""
 
 	tasks: tuple[CommandTask, ...]
@@ -258,7 +270,8 @@ class Command:
 	help: str | None
 	"""A description of the command."""
 	params: Mapping[str, AnyParam]
-	"""Typed values the CLI and MCP fill, by position in this order or by name."""
+	"""Typed values this Command fills in its own tasks, `env=` and `cwd=`; the CLI takes them
+	by position in this order or by name, and an inner Command's only by name."""
 
 	def __init__(
 		self,
@@ -270,7 +283,11 @@ class Command:
 		params: Mapping[str, AnyParam] = _NO_PARAMS,
 	) -> None:
 		coerced: Final = tuple(map(_as_task, tasks))
-		problem: Final = tasks_problem(coerced) or params_problem(params)
+		problem: Final = (
+			tasks_problem(coerced)
+			or params_problem(params)
+			or shared_params_problem(declared_params(params, coerced))
+		)
 		if problem is not None:
 			raise ValueError(problem)
 		put = object.__setattr__
@@ -318,4 +335,48 @@ def retasked(
 	"""
 	return Command(
 		*tasks, name=name, env=command.env, cwd=cwd, help=command.help, params=command.params
+	)
+
+
+def surfaced_params(command: Command) -> Mapping[str, AnyParam]:
+	"""The params a Command takes on the CLI or over MCP: its own, then its inner Commands'.
+
+	>>> chip = Param(str)
+	>>> ship = Command(Command("probe-rs run --chip {chip}", params={"chip": chip}), "pytest hil")
+	>>> dict(ship.params), dict(surfaced_params(ship))
+	({}, {'chip': Param(str)})
+	"""
+	return MappingProxyType(dict(declared_params(command.params, command.tasks)))
+
+
+def declared_params(
+	params: Mapping[str, AnyParam], tasks: tuple[CommandTask, ...]
+) -> tuple[tuple[str, AnyParam], ...]:
+	return (
+		*params.items(),
+		*(
+			pair
+			for task in tasks
+			if isinstance(task, Command)
+			for pair in declared_params(task.params, task.tasks)
+		),
+	)
+
+
+def shared_params_problem(declared: tuple[tuple[str, AnyParam], ...]) -> str | None:
+	"""
+	>>> chip = Param(str)
+	>>> shared_params_problem((("chip", chip), ("chip", chip)))
+	>>> shared_params_problem((("chip", chip), ("chip", Param(str))))
+	"param 'chip' is declared by two different Param objects: declare one Param and pass it to every Command"
+	"""
+	first: Final = dict(reversed(declared))
+	return next(
+		(
+			f"param {name!r} is declared by two different Param objects: declare one Param and "
+			"pass it to every Command"
+			for name, param in declared
+			if param is not first[name]
+		),
+		None,
 	)

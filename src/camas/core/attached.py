@@ -17,7 +17,7 @@ if sys.version_info >= (3, 11):
 else:  # pragma: no cover
 	from typing_extensions import assert_never
 
-from ..v0.command import task_problem
+from ..v0.command import Command, task_problem
 from ..v0.completion import NOT_FOUND_RC
 from ..v0.task import STAGE_MESSAGE, Parallel, Pipe, Sequential, Task
 from .execution import (
@@ -35,7 +35,6 @@ if TYPE_CHECKING:
 	from pathlib import Path
 	from types import FrameType
 
-	from ..v0.command import Command
 	from ..v0.task import TaskNode
 
 
@@ -83,8 +82,12 @@ def command_root(command: Command) -> TaskNode:
 	Task(cmd='pytest', name=None, env={}, cwd=None)
 	>>> command_root(Command("build", "flash", name="ship")) == Sequential("build", "flash", name="ship")
 	True
+	>>> command_root(Command(Command("pytest", env={"K": "v"})))
+	Task(cmd='pytest', name=None, env={'K': 'v'}, cwd=None)
 	"""
-	match command.tasks:
+	match tuple(
+		scoped_tasks(task) if isinstance(task, Command) else task for task in command.tasks
+	):
 		case (task,):
 			return task
 		case tasks:

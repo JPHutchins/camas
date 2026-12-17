@@ -8,10 +8,10 @@ from contextlib import suppress
 from typing import TYPE_CHECKING, Final
 
 from ..core.params import Surface, filled, spelled
-from ..v0.command import Required
+from ..v0.command import Required, surfaced_params
 
 if TYPE_CHECKING:
-	from collections.abc import Mapping, Sequence
+	from collections.abc import Collection, Mapping, Sequence
 
 	from ..v0.command import AnyParam, Command, ParamValue
 
@@ -76,38 +76,49 @@ def cli_values(
 	{'version': '1.2'}
 	>>> cli_values("release", release, argparse.Namespace(), ("1.3",))
 	{'version': '1.3'}
+	>>> ship = Command(release, "pytest")
+	>>> cli_values("ship", ship, argparse.Namespace(**{"param:version": "1.4"}), ())
+	{'version': '1.4'}
 	"""
+	params: Final = surfaced_params(command)
 	keyword: Final = {
 		param: value
-		for param in command.params
+		for param in params
 		if (value := getattr(args, f"{PARAM_DEST}{param}", None)) is not None
 	}
-	return filled(name, command.params, positional, keyword, Surface.CLI)
-
-
-def usage_params(params: Mapping[str, AnyParam]) -> str:
-	"""
-	>>> from camas.v0.command import Param
-	>>> usage_params({"version": Param(str), "chip": Param(str, "nrf52840")})
-	' version [chip]'
-	"""
-	return "".join(
-		f" {name}" if isinstance(param.default, Required) else f" [{name}]"
-		for name, param in params.items()
+	return filled(
+		name, params, positional, keyword, Surface.CLI, positional_names=tuple(command.params)
 	)
 
 
-def params_listing(params: Mapping[str, AnyParam]) -> tuple[str, ...]:
+def usage_params(params: Mapping[str, AnyParam], positional: Collection[str]) -> str:
+	"""
+	>>> from camas.v0.command import Param
+	>>> chip, speed = Param(str, "nrf52840"), Param(int)
+	>>> usage_params({"version": Param(str), "chip": chip, "speed": speed, "probe": chip}, {"version", "chip"})
+	' version [chip] --speed VALUE [--probe VALUE]'
+	"""
+	return "".join(usage_param(name, param, positional) for name, param in params.items())
+
+
+def usage_param(name: str, param: AnyParam, positional: Collection[str]) -> str:
+	shown: Final = name if name in positional else f"{spelled(name, Surface.CLI)} VALUE"
+	return f" {shown}" if isinstance(param.default, Required) else f" [{shown}]"
+
+
+def params_listing(params: Mapping[str, AnyParam], positional: Collection[str]) -> tuple[str, ...]:
 	"""
 	>>> from camas.v0.command import Param
 	>>> for line in params_listing(
-	...     {"version": Param(str, help="the version"), "count": Param(int, 3)}
+	...     {"version": Param(str, help="the version"), "count": Param(int, 3)}, {"version"}
 	... ):
 	...     print(line)
 	params (by position, or by flag):
 	  --version  str, required  the version
-	  --count    int, default 3
-	>>> params_listing({})
+	  --count    int, default 3, by flag only
+	>>> params_listing({"chip": Param(str)}, ())
+	('params (by flag):', '  --chip  str, required, by flag only')
+	>>> params_listing({}, ())
 	()
 	"""
 	if not params:
@@ -115,13 +126,16 @@ def params_listing(params: Mapping[str, AnyParam]) -> tuple[str, ...]:
 	flags: Final = {name: spelled(name, Surface.CLI) for name in params}
 	width: Final = max(map(len, flags.values()))
 	return (
-		"params (by position, or by flag):",
+		"params (by position, or by flag):"
+		if any(name in positional for name in params)
+		else "params (by flag):",
 		*(
 			"  "
 			+ "  ".join(
 				(
 					flags[name].ljust(width),
-					f"{param.type.__name__}, {described_default(param)}",
+					f"{param.type.__name__}, {described_default(param)}"
+					+ ("" if name in positional else ", by flag only"),
 					*((param.help,) if param.help is not None else ()),
 				)
 			)

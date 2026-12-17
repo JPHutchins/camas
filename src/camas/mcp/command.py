@@ -22,6 +22,7 @@ from ..core.params import Surface, filled
 from ..core.task import did_you_mean
 from ..main.command import command_node
 from ..main.state import LoadErr, LoadOk
+from ..v0.command import surfaced_params
 from ..v0.task import Pipe, Task
 from . import wire
 from .result import to_run_response
@@ -80,7 +81,9 @@ def resolve_command(commands: Mapping[str, Command], req: wire.CommandRequest) -
 	if req.input is not None and not isinstance(command_root(command), (Task, Pipe)):
 		raise ValueError("input applies to a single-leaf or Pipe command")
 	return command_node(
-		command, tuple(req.args), filled(req.name, command.params, (), req.params, Surface.MCP)
+		command,
+		tuple(req.args),
+		filled(req.name, surfaced_params(command), (), req.params, Surface.MCP),
 	)
 
 

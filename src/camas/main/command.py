@@ -7,7 +7,7 @@ import ast
 import re
 import sys
 from contextlib import suppress
-from typing import TYPE_CHECKING, Final, NoReturn
+from typing import TYPE_CHECKING, Final, NoReturn, cast
 
 if sys.version_info >= (3, 11):
 	from typing import assert_never
@@ -17,10 +17,12 @@ else:  # pragma: no cover
 from ..core.attached import Exited, Signaled, command_root, die_of, run_attached, scoped_tasks
 from ..core.color import BOLD_CYAN, CAMAS_VIOLET
 from ..core.gate import strip_agent_only_pipes
-from ..core.params import Surface, spelled, substituted
+from ..core.matrix import expand_matrix
+from ..core.params import Surface, spelled, substituted, substituted_text
 from ..core.render import color_on, print_tree
 from ..core.scope import PATHS_TOKEN, with_default_paths
 from ..core.traversal import flatten_leaves
+from ..v0.command import Command, surfaced_params
 from ..v0.task import Task
 from .argv import apply_passthrough
 from .color import maybe_color
@@ -33,7 +35,7 @@ if TYPE_CHECKING:
 	from pathlib import Path
 
 	from ..core.attached import Outcome
-	from ..v0.command import Command, ParamValue
+	from ..v0.command import CommandTask, ParamValue
 	from ..v0.task import TaskNode
 
 
@@ -132,11 +134,46 @@ def command_node(
 	Task(cmd='pytest -x', name=None, env={}, cwd=None)
 	>>> command_node(Command(Pipe("lint", "sarif", agent_only=True)), (), {}) == Pipe("lint")
 	True
-	>>> command_node(Command("flash {paths} --chip {chip}"), ("-v",), {"chip": "a b"})
+	>>> from camas.v0.command import Param
+	>>> flash = Command("flash {paths} --chip {chip}", params={"chip": Param(str)})
+	>>> command_node(flash, ("-v",), {"chip": "a b"})
 	Task(cmd=('flash', '.', '--chip', 'a b', '-v'), name=None, env={}, cwd=None)
+	>>> command_node(Command(Command("pytest")), ("-x",), {})
+	Task(cmd='pytest -x', name=None, env={}, cwd=None)
 	"""
-	scoped: Final = substituted(with_default_paths(collapsed_tasks(command)), values)
+	scoped: Final = scoped_tasks(filled_command(command, values))
 	return apply_passthrough(scoped, passthrough) if passthrough else scoped
+
+
+def filled_command(command: Command, values: Mapping[str, ParamValue]) -> Command:
+	"""This Command with each scope filled by its own params: its tasks, `env=` and `cwd=`.
+
+	>>> from camas.v0.command import Param
+	>>> x = Param(str)
+	>>> inner = Command("probe {x} {y}", env={"I": "{x}"})
+	>>> outer = Command(inner, "run {x}", env={"K": "{x}"}, cwd="b/{x}", params={"x": x})
+	>>> filled = filled_command(outer, {"x": "{y}"})
+	>>> filled.tasks[0] == inner, filled.tasks[1], dict(filled.env), filled.cwd.as_posix()  # type: ignore[union-attr]
+	(True, Task(cmd=('run', '{y}'), name=None, env={}, cwd=None), {'K': '{y}'}, 'b/{y}')
+	"""
+	own: Final = {name: values[name] for name in command.params}
+	texts: Final = {name: str(value) for name, value in own.items()}
+	return Command(
+		*(
+			filled_command(task, values)
+			if isinstance(task, Command)
+			else cast(
+				"CommandTask",
+				substituted(with_default_paths(strip_agent_only_pipes(expand_matrix(task))), own),
+			)
+			for task in command.tasks
+		),
+		name=command.name,
+		env={key: substituted_text(value, texts) for key, value in command.env.items()},
+		cwd=substituted_text(str(command.cwd), texts) if command.cwd is not None else None,
+		help=command.help,
+		params=command.params,
+	)
 
 
 def collapsed_tasks(command: Command) -> TaskNode:
@@ -161,11 +198,14 @@ def exit_with(outcome: Outcome) -> NoReturn:
 
 def print_command_help(name: str, command: Command) -> None:
 	passthrough: Final = " [-- ARG ...]" if isinstance(command_root(command), Task) else ""
-	print(f"usage: camas {name} [-h] [--dry-run]{usage_params(command.params)}{passthrough}")
+	params: Final = surfaced_params(command)
+	print(
+		f"usage: camas {name} [-h] [--dry-run]{usage_params(params, command.params)}{passthrough}"
+	)
 	if command.help is not None:
 		print()
 		print(command.help)
-	for line in ("", *params_listing(command.params)) if command.params else ():
+	for line in ("", *params_listing(params, command.params)) if params else ():
 		print(line)
 	print()
 	print_tree(collapsed_tasks(command), show_cmd=True)
@@ -239,11 +279,37 @@ def placeholder_warnings(commands: Mapping[str, Command]) -> tuple[str, ...]:
 	("command 'flash' declares param 'speed' but its tasks never use {speed}",)
 	>>> placeholder_warnings({"echo": Command("sh -c 'echo ${x}'", params={"x": Param(str)})})
 	()
+	>>> chip = Param(str)
+	>>> flash = Command("probe-rs run --chip {chip}", params={"chip": chip})
+	>>> placeholder_warnings({"ship": Command(flash, "pytest {board}", params={"chip": chip})})
+	("command 'ship' runs {board} literally: declare it in params= to fill it",)
+	>>> placeholder_warnings({"ship": Command(Command("flash {chip}"), "pytest")})
+	("command 'ship' runs {chip} literally: declare it in params= to fill it",)
+	>>> placeholder_warnings({"flash": flash, "ship": Command(flash, "pytest {chip}")})
+	("command 'ship' runs {chip} literally: declare it in params= to fill it",)
+	>>> bare = Command("probe-rs run --chip {chip}")
+	>>> placeholder_warnings({"flash": bare, "ship": Command(bare, "pytest")})
+	("command 'flash' runs {chip} literally: declare it in params= to fill it",)
 	"""
+	listed: Final = frozenset(commands.values())
 	return tuple(
-		warning
-		for name, command in sorted(commands.items())
-		for warning in command_placeholder_warnings(name, command, *scanned_texts(command))
+		dict.fromkeys(
+			warning
+			for name, command in sorted(commands.items())
+			for warning in scope_warnings(name, command, listed)
+		)
+	)
+
+
+def scope_warnings(name: str, command: Command, listed: frozenset[Command]) -> tuple[str, ...]:
+	return (
+		*command_placeholder_warnings(name, command, *scanned_texts(command)),
+		*(
+			warning
+			for task in command.tasks
+			if isinstance(task, Command) and task not in listed
+			for warning in scope_warnings(name, task, listed)
+		),
 	)
 
 
@@ -252,7 +318,16 @@ def command_placeholder_warnings(
 ) -> tuple[str, ...]:
 	unexpanded: Final = {token for text in unexpanded_texts for token in PLACEHOLDER.findall(text)}
 	declared: Final = {f"{{{param}}}" for param in command.params}
-	used: Final = {*PLACEHOLDER.findall(cmd_text), *unexpanded}
+	used: Final = {
+		*PLACEHOLDER.findall(cmd_text),
+		*unexpanded,
+		*(
+			f"{{{param}}}"
+			for task in command.tasks
+			if isinstance(task, Command)
+			for param in surfaced_params(task)
+		),
+	}
 	return (
 		*(
 			f"command {name!r} runs {token} literally: declare it in params= to fill it"
@@ -270,8 +345,15 @@ def command_placeholder_warnings(
 
 
 def scanned_texts(command: Command) -> tuple[str, tuple[str, ...]]:
-	tree: Final = collapsed_tasks(command)
-	return task_summary(tree, frozenset()), (
-		*(value for info in flatten_leaves(tree) for value in info.task.env.values()),
-		*(str(info.task.cwd) for info in flatten_leaves(tree) if info.task.cwd is not None),
+	own: Final = tuple(
+		strip_agent_only_pipes(expand_matrix(task))
+		for task in command.tasks
+		if not isinstance(task, Command)
+	)
+	leaves: Final = tuple(info.task for task in own for info in flatten_leaves(task))
+	return " ".join(task_summary(task, frozenset()) for task in own), (
+		*command.env.values(),
+		*((str(command.cwd),) if command.cwd is not None else ()),
+		*(value for leaf in leaves for value in leaf.env.values()),
+		*(str(leaf.cwd) for leaf in leaves if leaf.cwd is not None),
 	)

@@ -42,8 +42,9 @@ def _state(commands: Mapping[str, Command], tasks: Mapping[str, TaskNode] | None
 
 def test_tasks_coerce_and_reject_what_cannot_share_a_terminal() -> None:
 	assert Command(("cargo", "run")).tasks == (Task(("cargo", "run")),)
-	assert task_problem(Command("x")) == (
-		"a Command holds Task, Pipe, and Sequential nodes, not Command"
+	assert task_problem(Command("x")) is None
+	assert task_problem(Parallel("x")) == (
+		"a Command cannot hold a Parallel: its children would share one terminal"
 	)
 	with pytest.raises(ValueError, match="cannot hold a Parallel"):
 		Command(Sequential("a", Parallel("b", "c")))
