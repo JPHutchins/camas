@@ -16,7 +16,7 @@ from camas.core.checkout import (
 	worktree_names,
 )
 
-from .repositories import add_worktree, create_repository, git
+from ..repositories import add_worktree, create_repository, git
 
 if TYPE_CHECKING:
 	from pathlib import Path

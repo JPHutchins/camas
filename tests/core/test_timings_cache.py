@@ -12,7 +12,7 @@ from camas.core.scope import scoped_leaves
 from camas.core.traversal import flatten_leaves
 from camas.v0.completion import Errored, Finished, Skipped, Stopped
 
-from .repositories import add_worktree
+from ..repositories import add_worktree
 
 if TYPE_CHECKING:
 	from pathlib import Path

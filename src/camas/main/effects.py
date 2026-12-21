@@ -8,7 +8,8 @@ import functools
 from typing import TYPE_CHECKING, Any
 
 from ..core.timings import (
-	Observed,  # noqa: TC001  # runtime name get_type_hints resolves; TYPE_CHECKING-only would NameError
+	Observed,  # runtime name get_type_hints resolves; TYPE_CHECKING-only would NameError
+	shared_camas_dir,
 )
 from ..v0.effect import Effect
 from .expression import format_syntax_error
@@ -225,7 +226,7 @@ def resolve_default_effects(
 		return (Status(output_mode="github"),)
 	renderer: Effect[Any] = Status() if agent else Termtree()
 	camas = config.camas_path(base) if base is not None else None
-	if camas is not None and camas.is_dir():
+	if camas is not None and shared_camas_dir(camas).is_dir():
 		from ..effect.timings import Timings
 
 		return (renderer, Timings(camas_dir=camas))

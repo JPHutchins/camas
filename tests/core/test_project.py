@@ -8,7 +8,7 @@ from typing import TYPE_CHECKING
 from camas.core.hook_event import NO_EVENT
 from camas.core.project import event_base, occupied, project_base
 
-from .repositories import add_worktree, create_repository
+from ..repositories import add_worktree, create_repository
 
 if TYPE_CHECKING:
 	from pathlib import Path
