@@ -2457,26 +2457,37 @@ camas mcp — serve this project's tasks to AI agents over the Model Context Pro
 
 Usage:
   camas mcp [--plain]        run the MCP stdio server (rich output by default)
+    [--root DIR]
   camas mcp init [--claude]  write this project's .mcp.json entry for the camas server;
     [--launcher uv|uvx|camas]  with --claude also configure Claude Code: .mcp.json +
-                              the Stop hooks (fix + async nudge) + the tiered
+                              the Stop hooks (fix + async nudge) + the subagent hooks
+                              (PreToolUse: a camas tool acts on its caller's worktree;
+                              SubagentStop: gate the subagent's work) + the tiered
                               camas-fixer agents + gate skill; --launcher forces
                               the launch strategy instead of auto-detecting
   camas mcp fix [--paths P]… run the registered agent fix node (Config.agent.fix) over the
-                              changed paths (--paths, else a piped PostToolBatch event; a Stop
+    [--root DIR]              changed paths (--paths, else a piped PostToolBatch event; a Stop
                               event names none, so the whole tree) — the Stop fix hook;
                               no-op if unregistered
   camas mcp gate [task]     run the gate once, headless and read-only — print the verdict as
     [--paths P]… [--under D]  JSON, exit 0 (continue) / 2 (block); scope to --paths or a piped
     [--jobs N] [--nudge]      PostToolBatch event; a Stop event gates the whole tree (CI +
-                              benchmark); --under takes a duration (5, 1.5s, 500ms, 2m, 1h);
-                              --nudge waits for the Stop fix, then emits the async Stop-hook
+    [--nudge-exit N]          benchmark); --under takes a duration (5, 1.5s, 500ms, 2m, 1h);
+    [--root DIR]              --nudge waits for the Stop fix, then emits the async Stop-hook
                               nudge text instead of the JSON verdict — at most once per prompt,
-                              and exit 0 (no rewake) when no check node or camas[mcp] is missing
+                              and exit 0 (no rewake) when no check node or camas[mcp] is missing,
+                              or when another nudge of this checkout is running; --nudge-exit is
+                              the exit code that wakes the agent (default 2)
+
+A piped hook event's cwd picks the git worktree that fix and gate act on. On a Stop event, fix and
+gate --nudge do nothing while a subagent is still working in that checkout: Claude Code sends
+another Stop after it finishes.
 
 Options:
   --rich        accepted for back-compat; rich output is the default
   --plain       disable rich output (opt out of the 2025-11-25 tool fields)
+  --root DIR    the project directory (default: $CAMAS_PROJECT_DIR, else $CLAUDE_PROJECT_DIR,
+                else the current directory)
   -h, --help    show this help
 ```
 

@@ -39,6 +39,7 @@ from ..core.budget import (
 	summary_lines,
 )
 from ..core.completion import failed
+from ..core.exclusive import exclusive
 from ..core.execution import run
 from ..core.gate import GateOutcome, run_gate, settle, strip_agent_only_pipes
 from ..core.hook_event import (
@@ -55,6 +56,7 @@ from ..core.matrix import (
 	override_matrix,
 	unfilled_required_axes,
 )
+from ..core.project import event_base, occupied, project_base, search_path
 from ..core.render import render_tree_lines, strip_ansi
 from ..core.scope import coverage_message, requested_but_unusable, scope_to_changed, to_changed
 from ..core.task import did_you_mean, task_label
@@ -77,6 +79,7 @@ from ..v0.config import Config
 from ..v0.task import Task
 from . import wire
 from .catalog import command_line, to_list_response
+from .cli import parse_serve_args
 from .command import COMMAND_ANNOTATIONS, COMMAND_DESCRIPTION, command_call, command_refusal
 from .docs import to_docs_response
 from .forward import (
@@ -283,11 +286,14 @@ def _op(operator: str, a: tuple[int, ...], b: tuple[int, ...]) -> bool:
 
 def serve_stdio(argv: list[str]) -> None:  # pragma: no cover
 	os.environ["NO_COLOR"] = "1"
+	args = parse_serve_args(argv).args
 	child_root = take_child_root()
-	base = child_root if child_root is not None else project_base()
-	session = Session(
-		resolve_project_quiet(base), base, Compat(emit_structured="--plain" not in argv)
-	)
+	try:
+		base = child_root if child_root is not None else project_base(args.root)
+	except ValueError as e:
+		print(f"camas mcp: {e}", file=sys.stderr)
+		sys.exit(2)
+	session = Session(resolve_project_quiet(base), base, Compat(emit_structured=not args.plain))
 	if session.version_warning is not None:
 		print(session.version_warning, file=sys.stderr)
 	launch = own_launch(base) if child_root is None else None
@@ -1341,7 +1347,7 @@ def load_error_hint(session: Session, source: Path, exception: Exception) -> str
 
 
 def resolve_project(base: Path) -> TasksState:
-	for candidate in (base, *base.parents):
+	for candidate in search_path(base):
 		tasks_py = candidate / "tasks.py"
 		if tasks_py.is_file():
 			return load_py_tasks_state(tasks_py)
@@ -1359,10 +1365,6 @@ def resolve_project(base: Path) -> TasksState:
 def resolve_project_quiet(base: Path) -> TasksState:
 	with redirect_stdout(sys.stderr):
 		return resolve_project(base)
-
-
-def project_base() -> Path:
-	return (Path(env) if (env := os.environ.get("CLAUDE_PROJECT_DIR")) else Path.cwd()).resolve()
 
 
 def leaf_lines(leaf: wire.LeafReport, log: Path | None) -> list[str]:
@@ -1736,6 +1738,8 @@ class GateArgs(NamedTuple):
 	jobs: int | None
 	dry_run: bool = False
 	nudge: bool = False
+	nudge_exit: int = 2
+	root: str | None = None
 
 
 def parse_gate_args(argv: list[str]) -> GateArgs:
@@ -1772,9 +1776,17 @@ def parse_gate_args(argv: list[str]) -> GateArgs:
 		"--nudge",
 		action="store_true",
 		default=False,
-		help="emit the Stop-hook async-nudge text on stderr and exit 2 when not green, else "
-		"silent exit 0 — for the async Stop hook, not interactive use",
+		help="emit the Stop-hook async-nudge text on stderr and exit with --nudge-exit when not "
+		"green, else silent exit 0 — for the async Stop hook, not interactive use",
 	)
+	parser.add_argument(
+		"--nudge-exit",
+		type=int,
+		default=2,
+		metavar="N",
+		help="exit code --nudge uses to wake the agent (default: %(default)s)",
+	)
+	parser.add_argument("--root", default=None, metavar="DIR", help="project directory to gate")
 	ns = parser.parse_args(argv)
 	return GateArgs(
 		task=ns.task,
@@ -1783,6 +1795,8 @@ def parse_gate_args(argv: list[str]) -> GateArgs:
 		jobs=ns.jobs,
 		dry_run=ns.dry_run,
 		nudge=ns.nudge,
+		nudge_exit=ns.nudge_exit,
+		root=ns.root,
 	)
 
 
@@ -1800,14 +1814,28 @@ def gate_cli_load_error(state: TasksState, source: Path, exception: Exception) -
 
 def gate_cli(argv: list[str]) -> int:
 	args = parse_gate_args(argv)
-	base = project_base()
+	event = event_from_stdin() if not args.paths else NO_EVENT
+	try:
+		base = event_base(project_base(args.root), event)
+	except ValueError as e:
+		print(f"camas mcp gate: {e}", file=sys.stderr)
+		return 0 if args.nudge else 2
+	if not args.nudge:
+		return gate_project(args, event, base)
+	if occupied(base, event):
+		return 0
+	with exclusive(f"nudge {base}") as held:
+		return gate_project(args, event, base) if held else 0
+
+
+def gate_project(args: GateArgs, event: HookEvent, base: Path) -> int:
 	state = resolve_project_quiet(base)
 	match state:
 		case LoadErr(source=source, exception=exception):
 			print(gate_cli_load_error(state, source, exception), file=sys.stderr)
 			return 0 if args.nudge else 2
 		case LoadOk(tasks=tasks, config=config, source=source):
-			return run_gate_cli(args, base_from(source, base), tasks, config)
+			return run_gate_cli(args, event, base_from(source, base), tasks, config)
 		case _:
 			assert_never(state)
 
@@ -1841,7 +1869,11 @@ def path_scoped_plan_text(node: TaskNode) -> str:
 
 
 def run_gate_cli(
-	args: GateArgs, base: Path, tasks: Mapping[str, TaskNode], config: Config | None
+	args: GateArgs,
+	event: HookEvent,
+	base: Path,
+	tasks: Mapping[str, TaskNode],
+	config: Config | None,
 ) -> int:
 	try:
 		node = gate_source(tasks, config, args.task)
@@ -1849,7 +1881,6 @@ def run_gate_cli(
 	except ValueError as e:
 		print(f"camas mcp gate: {e}", file=sys.stderr)
 		return 0 if args.nudge else 2
-	event = event_from_stdin() if not args.paths else NO_EVENT
 	requested = args.paths or (event.changed or ())
 	changed = to_changed(requested, base)
 	if requested_but_unusable(requested, changed):
@@ -1881,7 +1912,7 @@ def run_gate_cli(
 			return 0
 		record_nudge(event)
 		print(nudge_text(resp), file=sys.stderr)
-		return 2
+		return args.nudge_exit
 	print(resp.model_dump_json(indent=2))
 	if resp.decision == "block":
 		print(gate_text(resp), file=sys.stderr)

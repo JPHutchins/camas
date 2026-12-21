@@ -97,28 +97,6 @@ def test_resolve_project_nothing_found_is_empty(tmp_path: Path) -> None:
 	assert serve.task_names(serve.resolve_project(tmp_path)) == ()
 
 
-def test_project_base_prefers_claude_env(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
-	monkeypatch.setenv("CLAUDE_PROJECT_DIR", str(tmp_path))
-	assert serve.project_base() == tmp_path.resolve()
-
-
-def test_project_base_falls_back_to_cwd(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
-	monkeypatch.delenv("CLAUDE_PROJECT_DIR", raising=False)
-	monkeypatch.chdir(tmp_path)
-	assert serve.project_base() == Path.cwd().resolve()
-
-
-def test_project_base_resolves_relative_env(
-	tmp_path: Path, monkeypatch: pytest.MonkeyPatch
-) -> None:
-	(tmp_path / "sub").mkdir()
-	monkeypatch.chdir(tmp_path)
-	monkeypatch.setenv("CLAUDE_PROJECT_DIR", "sub")
-	base = serve.project_base()
-	assert base.is_absolute()
-	assert base == (tmp_path / "sub").resolve()
-
-
 def test_resolve_project_quiet_redirects_tasks_py_stdout(
 	tmp_path: Path, capsys: pytest.CaptureFixture[str]
 ) -> None:

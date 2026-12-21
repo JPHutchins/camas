@@ -3,17 +3,18 @@
 
 from __future__ import annotations
 
+import re
 from typing import TYPE_CHECKING
 
-from camas.core.hook_event import NO_EVENT
-from camas.core.project import event_base, occupied, project_base
+import pytest
 
-from ..repositories import add_worktree, create_repository
+from camas.core.hook_event import NO_EVENT
+from camas.core.project import event_base, occupied, project_base, search_path
+
+from ..repositories import add_worktree, create_repository, git
 
 if TYPE_CHECKING:
 	from pathlib import Path
-
-	import pytest
 
 
 def test_project_base_takes_the_first_root_that_is_set(
@@ -23,6 +24,8 @@ def test_project_base_takes_the_first_root_that_is_set(
 	monkeypatch.chdir(tmp_path)
 	monkeypatch.setenv("CAMAS_PROJECT_DIR", str(tmp_path / "camas"))
 	monkeypatch.setenv("CLAUDE_PROJECT_DIR", str(tmp_path / "claude"))
+	(tmp_path / "flag").mkdir()
+	(tmp_path / "relative").mkdir()
 	assert project_base(str(tmp_path / "flag")) == base / "flag"
 	assert project_base("relative") == base / "relative"
 	assert project_base("") == base / "camas"
@@ -33,6 +36,14 @@ def test_project_base_takes_the_first_root_that_is_set(
 	monkeypatch.delenv("CAMAS_PROJECT_DIR")
 	monkeypatch.delenv("CLAUDE_PROJECT_DIR")
 	assert project_base() == base
+
+
+@pytest.mark.parametrize("name", ["missing", "file"])
+def test_project_base_refuses_a_root_that_is_not_a_directory(tmp_path: Path, name: str) -> None:
+	(tmp_path / "file").touch()
+	root = str(tmp_path / name)
+	with pytest.raises(ValueError, match=re.escape(f"--root {root}: not a directory")):
+		project_base(root)
 
 
 def test_event_base_follows_the_event_into_its_worktree(repository: Path, tmp_path: Path) -> None:
@@ -48,6 +59,51 @@ def test_event_base_stays_without_a_checkout_of_the_same_repository(
 	base = repository / "project"
 	for cwd in (None, "", str(tmp_path), str(unrelated)):
 		assert event_base(base, NO_EVENT._replace(cwd=cwd)) == base
+
+
+def test_event_base_starts_no_git_for_an_event_from_the_base(
+	tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+	monkeypatch.setattr("camas.core.checkout.subprocess.run", no_git)
+	base = tmp_path.resolve()
+	assert event_base(base, NO_EVENT._replace(cwd=str(tmp_path))) == base
+
+
+def test_the_search_ends_at_the_top_of_a_linked_worktree(repository: Path) -> None:
+	linked = add_worktree(repository, repository / ".claude" / "worktrees" / "agent-1")
+	assert search_path(linked / "project") == (linked / "project", linked)
+	assert search_path(linked) == (linked,)
+	assert search_path(repository / "project") == (
+		repository / "project",
+		repository,
+		*repository.parents,
+	)
+
+
+@pytest.mark.parametrize("name", ["vendored", "worktrees/vendored"])
+def test_the_search_goes_on_above_a_submodule(repository: Path, tmp_path: Path, name: str) -> None:
+	library = create_repository(tmp_path / "library")
+	git(
+		repository,
+		"-c",
+		"protocol.file.allow=always",
+		"submodule",
+		"add",
+		str(library),
+		name,
+	)
+	submodule = repository / name
+	assert (submodule / ".git").is_file()
+	assert search_path(submodule) == (submodule, *submodule.parents)
+
+
+def test_the_search_goes_on_above_a_git_file_that_names_no_directory(tmp_path: Path) -> None:
+	(tmp_path / ".git").write_text("commondir")
+	assert search_path(tmp_path) == (tmp_path, *tmp_path.parents)
+
+
+def no_git(*args: object, **kwargs: object) -> None:
+	raise AssertionError("git was started")
 
 
 def test_a_checkout_is_occupied_by_a_running_subagent_without_its_own_worktree(
@@ -66,8 +122,5 @@ def test_outside_git_every_running_subagent_occupies_the_checkout(tmp_path: Path
 def test_occupied_starts_no_git_without_running_subagents(
 	tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-	def no_git(*args: object, **kwargs: object) -> None:
-		raise AssertionError("git was started")
-
 	monkeypatch.setattr("camas.core.checkout.subprocess.run", no_git)
 	assert not occupied(tmp_path, NO_EVENT)

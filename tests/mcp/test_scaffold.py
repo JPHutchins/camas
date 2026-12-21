@@ -22,11 +22,14 @@ from camas.mcp.scaffold import (
 	parse_json_object,
 	resolve_pin,
 	tasks_py_path,
+	uv_project_root,
 	write_agent_skill_templates,
 	write_claude,
 	write_hooks,
 	write_mcp_json,
 )
+
+from ..repositories import add_worktree
 
 if TYPE_CHECKING:
 	from collections.abc import Callable, Mapping
@@ -412,6 +415,20 @@ def test_tasks_py_path_walks_ancestors(tmp_path: Path, monkeypatch: pytest.Monke
 	sub.mkdir()
 	monkeypatch.chdir(sub)
 	assert tasks_py_path() == tmp_path / "tasks.py"
+
+
+def test_init_in_a_nested_worktree_ignores_the_checkout_around_it(
+	repository: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+	(repository / "tasks.py").touch()
+	(repository / "uv.lock").touch()
+	monkeypatch.chdir(add_worktree(repository, repository / ".claude" / "worktrees" / "agent-1"))
+	assert (tasks_py_path(), uv_project_root()) == (None, None)
+	monkeypatch.chdir(repository / "project")
+	assert (tasks_py_path(), uv_project_root()) == (
+		repository / "project" / "tasks.py",
+		repository,
+	)
 
 
 def test_uv_project_emits_portable_uv_run(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:

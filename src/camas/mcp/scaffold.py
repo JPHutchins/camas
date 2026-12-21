@@ -19,6 +19,7 @@ else:  # pragma: no cover
 
 from pydantic import ValidationError
 
+from ..core.project import search_path
 from ..core.timings import ensure_camas_dir
 from ..v0.config import DEFAULT_CAMAS_DIR
 from .environment import local_camas, local_environment
@@ -48,8 +49,9 @@ _RELEASE_VERSION_RE: Final = re.compile(r"\d+(?:\.\d+)*")
 
 
 def tasks_py_path() -> Path | None:
-	cwd = Path.cwd()
-	return next((d / "tasks.py" for d in (cwd, *cwd.parents) if (d / "tasks.py").is_file()), None)
+	return next(
+		(d / "tasks.py" for d in search_path(Path.cwd()) if (d / "tasks.py").is_file()), None
+	)
 
 
 def pep723_tasks_py_in_cwd() -> Path | None:
@@ -234,8 +236,7 @@ def no_launcher_error(target: str, launcher: Launcher | None) -> str:
 
 
 def uv_project_root() -> Path | None:
-	cwd = Path.cwd()
-	return next((d for d in (cwd, *cwd.parents) if (d / "uv.lock").is_file()), None)
+	return next((d for d in search_path(Path.cwd()) if (d / "uv.lock").is_file()), None)
 
 
 def camas_note(environment: LocalEnvironment | None) -> str:
