@@ -250,7 +250,7 @@ def test_main_scrubs_git_environment_case_insensitively_on_windows(
 	pin it directly, so a revert to the exact match fails here."""
 	seen_env: dict[str, str] = {}
 	monkeypatch.setattr("camas._git_porcelain.subprocess.run", _recording_run(seen_env))
-	monkeypatch.setattr("camas._git_porcelain.env_case_insensitive", lambda: True)
+	monkeypatch.setattr("camas.core.checkout.env_case_insensitive", lambda: True)
 	monkeypatch.delenv("keep_me", raising=False)
 	monkeypatch.delenv("KEEP_ME", raising=False)
 	monkeypatch.setenv("git_dir", "/elsewhere")

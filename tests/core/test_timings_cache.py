@@ -12,8 +12,12 @@ from camas.core.scope import scoped_leaves
 from camas.core.traversal import flatten_leaves
 from camas.v0.completion import Errored, Finished, Skipped, Stopped
 
+from .repositories import add_worktree
+
 if TYPE_CHECKING:
 	from pathlib import Path
+
+	import pytest
 
 
 def cache_key(label: str, scope: int = 0) -> timings.CacheKey:
@@ -276,3 +280,53 @@ def test_leaves_of_without_identity_keys_by_the_reported_label() -> None:
 		elapsed=1.5,
 	)
 	assert timings.leaves_of(result, 2) == [(cache_key("mypy .", 2), 1.5)]
+
+
+def test_a_linked_worktree_shares_the_main_worktrees_timings(
+	repository: Path, tmp_path: Path
+) -> None:
+	main = repository / "project" / ".camas"
+	main.mkdir()
+	linked = add_worktree(repository, tmp_path / "linked") / "project" / ".camas"
+	timings.record(main, [(cache_key("a"), 1.0)])
+	assert timings.load(linked) == {cache_key("a"): timings.TaskTiming(1.0, 1)}
+	timings.record_observed(linked, [(cache_key("a"), 3.0)])
+	assert timings.load(main) == {cache_key("a"): timings.TaskTiming(2.0, 2)}
+	assert not linked.exists()
+
+
+def test_a_linked_worktree_prefers_the_main_worktrees_timings_to_its_own(
+	repository: Path, tmp_path: Path
+) -> None:
+	main = repository / ".camas"
+	main.mkdir()
+	linked = add_worktree(repository, tmp_path / "linked") / ".camas"
+	linked.mkdir()
+	timings.record_observed(linked, [(cache_key("a"), 1.0)])
+	assert list(linked.iterdir()) == []
+	assert timings.shared_camas_dir(linked) == main
+
+
+def test_a_linked_worktree_keeps_its_own_timings_until_the_main_one_has_a_camas_dir(
+	repository: Path, tmp_path: Path
+) -> None:
+	linked = add_worktree(repository, tmp_path / "linked") / ".camas"
+	timings.record_observed(linked, [(cache_key("a"), 1.0)])
+	assert not linked.exists()
+	linked.mkdir()
+	timings.record_observed(linked, [(cache_key("a"), 1.0)])
+	assert (linked / timings.CACHE_NAME).is_file()
+	assert not (repository / ".camas").exists()
+	(repository / ".camas").mkdir()
+	assert timings.shared_camas_dir(linked) == repository / ".camas"
+
+
+def test_only_a_linked_worktree_starts_git_to_find_its_timings(
+	repository: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+	def no_git(*args: object, **kwargs: object) -> None:
+		raise AssertionError("git was started")
+
+	monkeypatch.setattr("camas.core.checkout.subprocess.run", no_git)
+	for camas_dir in (repository / ".camas", tmp_path / "outside" / ".camas"):
+		assert timings.shared_camas_dir(camas_dir) == camas_dir

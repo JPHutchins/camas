@@ -7,7 +7,7 @@ import os
 import sys
 from contextlib import suppress
 from enum import IntEnum
-from functools import reduce
+from functools import cache, reduce
 from itertools import groupby
 from math import isfinite
 from typing import IO, TYPE_CHECKING, Final, NamedTuple, NoReturn, TypeAlias, cast
@@ -85,7 +85,7 @@ class Estimate(NamedTuple):
 
 def load(camas_dir: Path) -> dict[CacheKey, TaskTiming]:
 	try:
-		with (camas_dir / CACHE_NAME).open("r", encoding="utf-8") as handle:
+		with (shared_camas_dir(camas_dir) / CACHE_NAME).open("r", encoding="utf-8") as handle:
 			lock(handle, exclusive=False)
 			text = handle.read()
 	except (OSError, ValueError):
@@ -153,8 +153,25 @@ def record_observed(camas_dir: Path | None, leaves: Sequence[tuple[CacheKey, flo
 	if camas_dir is None:
 		return
 	with suppress(OSError, ValueError):
-		if camas_dir.is_dir():
-			record(camas_dir, leaves)
+		shared: Final = shared_camas_dir(camas_dir)
+		if shared.is_dir():
+			record(shared, leaves)
+
+
+def shared_camas_dir(camas_dir: Path) -> Path:
+	"""The directory whose timings every worktree of the repository shares."""
+	shared: Final = main_worktree_camas_dir(camas_dir.resolve())
+	return shared if shared is not None and shared.is_dir() else camas_dir
+
+
+@cache
+def main_worktree_camas_dir(camas_dir: Path) -> Path | None:
+	git: Final = next((g for p in camas_dir.parents if (g := p / ".git").exists()), None)
+	if git is None or not git.is_file():
+		return None
+	from .checkout import main_worktree
+
+	return main_worktree(camas_dir)
 
 
 class Observed(NamedTuple):

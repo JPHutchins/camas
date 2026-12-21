@@ -3,6 +3,8 @@
 
 from __future__ import annotations
 
+import io
+import json
 import os
 import threading
 import time
@@ -15,6 +17,7 @@ from camas.core.hook_event import (
 	STALE_TEMP_MAX_AGE_S,
 	HookEvent,
 	await_settled,
+	event_from_stdin,
 	record_settled,
 	record_settling,
 	settled_marker,
@@ -109,3 +112,47 @@ def test_await_settled_reads_a_marker_caught_mid_write_as_settling() -> None:
 	settled_marker("s-1").write_text("")
 	threading.Timer(0.2, record_settled, (STOP,)).start()
 	assert await_settled(STOP, start=0.05, timeout=5.0, poll=0.01)
+
+
+def _parsed(event: object, monkeypatch: pytest.MonkeyPatch) -> HookEvent:
+	monkeypatch.setattr("sys.stdin", io.StringIO(json.dumps(event)))
+	return event_from_stdin()
+
+
+def test_event_from_stdin_reads_the_cwd_and_the_running_subagents(
+	monkeypatch: pytest.MonkeyPatch,
+) -> None:
+	event = _parsed(
+		{
+			"cwd": "/repo",
+			"background_tasks": [
+				{"id": "a1", "type": "subagent", "status": "running", "agent_type": "worker"},
+				{"id": "a2", "type": "subagent", "status": "completed"},
+				{"id": "b1", "type": "shell", "status": "running"},
+				{"id": "a3", "type": "subagent", "status": "running"},
+			],
+		},
+		monkeypatch,
+	)
+	assert event.cwd == "/repo"
+	assert event.running_subagents == ("a1", "a3")
+
+
+@pytest.mark.parametrize(
+	"event",
+	[
+		[],
+		{},
+		{"cwd": 1, "background_tasks": None},
+		{"background_tasks": {"id": "a1", "type": "subagent", "status": "running"}},
+		{"background_tasks": ["a1", None, {}, {"type": "subagent", "status": "running"}]},
+		{"background_tasks": [{"id": 1, "type": "subagent", "status": "running"}]},
+		{"background_tasks": [{"id": "", "type": "subagent", "status": "running"}]},
+		{"background_tasks": [{"id": "a1", "type": ["subagent"], "status": None}]},
+	],
+)
+def test_event_from_stdin_tolerates_malformed_background_tasks(
+	event: object, monkeypatch: pytest.MonkeyPatch
+) -> None:
+	parsed = _parsed(event, monkeypatch)
+	assert (parsed.cwd, parsed.running_subagents) == (None, ())

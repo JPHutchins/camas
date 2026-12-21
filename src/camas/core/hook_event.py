@@ -18,6 +18,8 @@ class HookEvent(NamedTuple):
 	session_id: str | None
 	prompt_id: str | None
 	stop_hook_active: bool
+	cwd: str | None = None
+	running_subagents: tuple[str, ...] = ()
 
 
 NO_EVENT: Final = HookEvent(None, None, None, False)
@@ -44,6 +46,19 @@ def _event_changed(event: object) -> tuple[str, ...] | None:
 	return tuple(dict.fromkeys(f for f in edited if isinstance(f, str)))
 
 
+def _event_running_subagents(event: object) -> tuple[str, ...]:
+	tasks = _event_get(event, "background_tasks")
+	if not isinstance(tasks, list):
+		return ()
+	return tuple(
+		agent_id
+		for task in cast("list[object]", tasks)
+		if _event_get(task, "type") == "subagent"
+		and _event_get(task, "status") == "running"
+		and (agent_id := _event_str(task, "id"))
+	)
+
+
 def event_from_stdin() -> HookEvent:
 	if sys.stdin.isatty():
 		return NO_EVENT
@@ -59,6 +74,8 @@ def event_from_stdin() -> HookEvent:
 		_event_str(event, "session_id"),
 		_event_str(event, "prompt_id"),
 		_event_get(event, "stop_hook_active") is True,
+		_event_str(event, "cwd"),
+		_event_running_subagents(event),
 	)
 
 
