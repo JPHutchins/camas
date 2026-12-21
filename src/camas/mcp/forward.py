@@ -8,7 +8,7 @@ import hashlib
 import os
 import sys
 import tempfile
-from contextlib import suppress
+from contextlib import contextmanager, suppress
 from dataclasses import dataclass, field
 from pathlib import Path
 from types import MappingProxyType
@@ -31,7 +31,7 @@ else:  # pragma: no cover
 	from typing_extensions import assert_never
 
 if TYPE_CHECKING:
-	from collections.abc import Awaitable, Callable, Mapping
+	from collections.abc import Awaitable, Callable, Generator, Mapping
 
 	from ..main.state import TasksState
 
@@ -161,7 +161,7 @@ async def converse(
 	launch: Launch, request: types.ClientRequest, result_type: type[ReplyT]
 ) -> Forwarded[ReplyT]:
 	reply: Forwarded[ReplyT] = NeverStarted(EXITED)
-	with tempfile.TemporaryFile("w+", encoding="utf-8", errors="replace") as stderr:
+	with temporary_text() as stderr:
 		try:
 			async with (
 				stdio_client(server_parameters(launch), errlog=stderr) as (read, write),
@@ -180,6 +180,16 @@ async def converse(
 		finally:
 			print(read_all(stderr), end="", file=sys.stderr)
 	return reply
+
+
+@contextmanager
+def temporary_text() -> Generator[TextIO]:
+	"""`tempfile.TemporaryFile` is no `TextIO` on Windows."""
+	with (
+		tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as directory,
+		Path(directory, "text").open("w+", encoding="utf-8", errors="replace") as file,
+	):
+		yield file
 
 
 async def start(session: ClientSession, stderr: TextIO, timeout_s: float) -> NeverStarted | None:

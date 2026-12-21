@@ -26,6 +26,7 @@ from mcp.client.session import ClientSession
 from mcp.client.stdio import StdioServerParameters, stdio_client
 from mcp.shared.exceptions import McpError
 
+from camas.mcp.serve import RUN_LOG_KEEP
 from camas.paths import camas_package_dir
 
 from ..repositories import git
@@ -157,7 +158,9 @@ async def test_a_changed_package_answers_from_the_new_code_and_the_server_stays_
 async def test_the_hook_answers_after_the_package_is_gone(
 	installed: Path, project: Path, tmp_path: Path
 ) -> None:
-	"""With no package left to import from, only what the server loaded at startup can answer."""
+	"""With no package left to import from, only what the server loaded at startup can answer.
+	Windows keeps the compiled modules that are loaded.
+	"""
 	if shutil.which("git") is None:  # pragma: no cover — only hermetic builds lack git
 		pytest.skip("needs a real git repository")
 	git(project, "init", "-b", "main")
@@ -168,7 +171,8 @@ async def test_the_hook_answers_after_the_package_is_gone(
 	)
 	async with _serving(project, installed.parent) as server:
 		await server.client.list_tools()
-		shutil.rmtree(installed)
+		shutil.rmtree(installed, ignore_errors=True)
+		assert not (installed / "__init__.py").exists()
 		result = await server.client.call_tool(
 			"camas_hook",
 			{
@@ -288,11 +292,13 @@ async def test_a_module_installed_after_startup_is_found_by_a_fresh_process(
 
 
 def test_processes_allocating_run_logs_together_never_share_a_directory(tmp_path: Path) -> None:
+	"""As many runs as are kept, because a number is free again once its run is pruned."""
 	camas_dir = tmp_path / ".camas"
+	runs_each = RUN_LOG_KEEP // 2
 	allocate = (
 		"import sys; from pathlib import Path; from camas.mcp.serve import create_run_log_dir\n"
 		"print('ready', flush=True); sys.stdin.readline()\n"
-		"for _ in range(40): print(create_run_log_dir(Path(sys.argv[1]), 'ci').name)"
+		f"for _ in range({runs_each}): print(create_run_log_dir(Path(sys.argv[1]), 'ci').name)"
 	)
 	processes = [
 		subprocess.Popen(
@@ -310,7 +316,7 @@ def test_processes_allocating_run_logs_together_never_share_a_directory(tmp_path
 		cast("IO[str]", process.stdin).flush()
 	numbers = [n for process in processes for n in process.communicate(timeout=30)[0].split()]
 	assert [process.returncode for process in processes] == [0, 0]
-	assert sorted(map(int, numbers)) == list(range(1, 81))
+	assert sorted(map(int, numbers)) == list(range(1, 2 * runs_each + 1))
 
 
 @pytest.mark.skipif(sys.platform == "win32", reason="select on pipes is POSIX-only")
