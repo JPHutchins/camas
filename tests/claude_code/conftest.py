@@ -3,7 +3,8 @@
 
 """Opt-in Claude Code integration suite: drives a real headless ``claude -p`` to pin down camas's
 assumptions about Claude Code hooks (which events fire on an edit, how the changed path is
-delivered) and to prove the shipped fix hook end to end.
+delivered, what an ``mcp_tool`` hook's placeholders hold) and to prove the shipped hooks end to end,
+for the main agent and for a subagent in its own worktree.
 
 Skipped unless ``CAMAS_CC_E2E`` is set and ``claude`` is on PATH. The model is ``CAMAS_CC_MODEL``
 (default ``sonnet`` for local runs); CI sets it to ``deepseek-v4-flash`` and points the Anthropic

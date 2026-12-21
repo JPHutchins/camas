@@ -4,6 +4,10 @@
 from __future__ import annotations
 
 import json
+import os
+import shutil
+import subprocess
+from pathlib import Path
 from typing import TYPE_CHECKING
 
 import pytest
@@ -26,7 +30,6 @@ from camas.mcp.scaffold import (
 
 if TYPE_CHECKING:
 	from collections.abc import Callable, Mapping
-	from pathlib import Path
 
 	from camas.mcp.environment import LocalEnvironment
 
@@ -593,40 +596,128 @@ def test_write_hooks_writes_settings_json(
 	monkeypatch.setattr("shutil.which", which("camas"))
 	assert write_hooks([]) == 0
 	settings = json.loads((tmp_path / ".claude" / "settings.json").read_text())
-	assert list(settings["hooks"]) == ["Stop"]
+	assert list(settings["hooks"]) == ["PreToolUse", "SubagentStop", "Stop"]
 	assert settings["hooks"]["Stop"][0]["hooks"][0]["command"] == "camas mcp fix || exit 0"
-	assert "Wrote the camas Stop hooks" in capsys.readouterr().out
+	assert "Wrote the camas hooks" in capsys.readouterr().out
 
 
-def test_write_hooks_writes_the_stop_fix_and_async_nudge_and_nothing_between_edits(
+_CALLER_HOOK = {
+	"type": "mcp_tool",
+	"server": "camas",
+	"tool": "camas_hook",
+	"input": {"event": "${hook_event_name}", "cwd": "${cwd}", "call": "${tool_use_id}"},
+}
+_SUBAGENT_HOOK = {
+	"type": "mcp_tool",
+	"server": "camas",
+	"tool": "camas_hook",
+	"input": {
+		"event": "${hook_event_name}",
+		"cwd": "${cwd}",
+		"agent_type": "${agent_type}",
+		"transcript": "${agent_transcript_path}",
+		"blocked": "${stop_hook_active}",
+		"under": "5s",
+	},
+}
+_FIX_HOOK = {"type": "command", "command": "camas mcp fix || exit 0"}
+_NUDGE_COMMAND = "camas mcp gate --under 5s --nudge --nudge-exit 3; [ $? -ne 3 ] || exit 2"
+_NUDGE_HOOK = {"type": "command", "command": _NUDGE_COMMAND, "async": True, "asyncRewake": True}
+_CAMAS_HOOKS: Mapping[str, list[Mapping[str, object]]] = {
+	"PreToolUse": [{"matcher": "mcp__camas__.*", "hooks": [_CALLER_HOOK]}],
+	"SubagentStop": [{"hooks": [_SUBAGENT_HOOK]}],
+	"Stop": [{"hooks": [_FIX_HOOK, _NUDGE_HOOK]}],
+}
+
+
+def test_write_hooks_writes_every_hook_and_nothing_between_edits(
 	tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
 ) -> None:
-	"""The two Stop hooks from #168's design: a plain (synchronous) turn-end fix, which holds the
-	turn until it has run, and an ``async``/``asyncRewake`` check that nudges the main agent to
-	launch the fixer ladder when the workspace is not green. Nothing runs between an agent's edits
-	— no ``PostToolBatch`` hook (#326)."""
+	"""No ``PostToolBatch`` hook: nothing runs between an agent's edits (#326)."""
+	monkeypatch.chdir(tmp_path)
+	monkeypatch.setattr("shutil.which", which("camas"))
+	assert write_hooks([]) == 0
+	assert json.loads((tmp_path / ".claude" / "settings.json").read_text()) == {
+		"hooks": _CAMAS_HOOKS
+	}
+	out = capsys.readouterr().out
+	assert "PreToolUse:         camas_hook" in out
+	assert "SubagentStop:       camas_hook" in out
+	assert "Stop (fix):         camas mcp fix || exit 0" in out
+	assert f"Stop (async nudge): {_NUDGE_COMMAND}" in out
+
+
+_COMMON_FIELDS = frozenset(("type", "if", "timeout", "statusMessage", "once"))
+_FIELDS_BY_TYPE = {
+	"command": _COMMON_FIELDS | {"command", "args", "async", "asyncRewake", "shell", "onFailure"},
+	"mcp_tool": _COMMON_FIELDS | {"server", "tool", "input", "onFailure"},
+}
+
+
+def test_write_hooks_uses_only_fields_claude_code_documents_for_each_hook_type(
+	tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+	"""https://code.claude.com/docs/en/hooks#hook-handler-fields"""
 	monkeypatch.chdir(tmp_path)
 	monkeypatch.setattr("shutil.which", which("camas"))
 	assert write_hooks([]) == 0
 	hooks = json.loads((tmp_path / ".claude" / "settings.json").read_text())["hooks"]
-	assert hooks == {
-		"Stop": [
-			{
-				"hooks": [
-					{"type": "command", "command": "camas mcp fix || exit 0"},
-					{
-						"type": "command",
-						"command": "camas mcp gate --under 5s --nudge",
-						"async": True,
-						"asyncRewake": True,
-					},
-				]
-			}
-		]
-	}
-	out = capsys.readouterr().out
-	assert "Stop (fix):         camas mcp fix || exit 0" in out
-	assert "Stop (async nudge): camas mcp gate --under 5s --nudge" in out
+	written = [hook for groups in hooks.values() for group in groups for hook in group["hooks"]]
+	assert {hook["type"] for hook in written} == set(_FIELDS_BY_TYPE)
+	assert all(set(hook) <= _FIELDS_BY_TYPE[hook["type"]] for hook in written)
+
+
+_SHELL_PATH = os.pathsep.join(
+	(str(Path(shutil.which("git") or "").parent.parent / "bin"), os.environ["PATH"])
+)
+"""Git for Windows' own shells come before the WSL ``bash`` that Windows puts on PATH."""
+_SHELLS = {name: shutil.which(name, path=_SHELL_PATH) for name in ("sh", "bash")}
+
+
+@pytest.mark.parametrize(("launcher_exit", "hook_exit"), [(0, 0), (1, 0), (2, 0), (3, 2)])
+@pytest.mark.parametrize(
+	"shell",
+	[
+		pytest.param(path, id=name, marks=pytest.mark.skipif(path is None, reason=f"no {name}"))
+		for name, path in _SHELLS.items()
+	],
+)
+def test_only_the_nudge_exit_wakes_the_agent(
+	tmp_path: Path,
+	monkeypatch: pytest.MonkeyPatch,
+	shell: str,
+	launcher_exit: int,
+	hook_exit: int,
+) -> None:
+	"""#388: Claude Code wakes the agent on 2, which uv also exits with on its own errors."""
+	monkeypatch.chdir(tmp_path)
+	with monkeypatch.context() as patched:
+		patched.setattr("shutil.which", which("camas"))
+		assert write_hooks([]) == 0
+	hooks = json.loads((tmp_path / ".claude" / "settings.json").read_text())["hooks"]
+	stub = tmp_path / "bin" / "camas"
+	stub.parent.mkdir()
+	stub.write_text(
+		f'#!/bin/sh\necho "$@" > args.txt\necho residual >&2\nexit {launcher_exit}\n', newline="\n"
+	)
+	stub.chmod(0o755)
+	proc = subprocess.run(
+		[shell, "-c", hooks["Stop"][-1]["hooks"][-1]["command"]],
+		env={**os.environ, "PATH": os.pathsep.join((str(stub.parent), _SHELL_PATH))},
+		capture_output=True,
+		text=True,
+		check=False,
+	)
+	assert (tmp_path / "args.txt").read_text().split() == [
+		"mcp",
+		"gate",
+		"--under",
+		"5s",
+		"--nudge",
+		"--nudge-exit",
+		"3",
+	]
+	assert (proc.returncode, proc.stderr) == (hook_exit, "residual\n")
 
 
 def test_write_hooks_fix_hook_is_fail_safe_but_nudge_is_not(
@@ -643,42 +734,94 @@ def test_write_hooks_fix_hook_is_fail_safe_but_nudge_is_not(
 	assert "|| exit 0" not in stop_nudge
 
 
-def test_write_hooks_sweeps_the_previous_post_tool_batch_fix(
-	tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+_OLD_FIX_HOOK = {"type": "command", "command": "camas mcp fix"}
+_OLD_NUDGE_HOOK = {
+	"type": "command",
+	"command": "camas mcp gate --under 5s --nudge",
+	"async": True,
+	"asyncRewake": True,
+}
+
+
+@pytest.mark.parametrize(
+	"previous",
+	[
+		pytest.param({"PostToolBatch": [{"hooks": [_OLD_FIX_HOOK]}]}, id="0.1.20"),
+		pytest.param(
+			{
+				"PostToolBatch": [{"hooks": [_OLD_FIX_HOOK]}],
+				"Stop": [{"hooks": [_OLD_FIX_HOOK, _OLD_NUDGE_HOOK]}],
+			},
+			id="0.1.25",
+		),
+		pytest.param({"Stop": [{"hooks": [_FIX_HOOK, _OLD_NUDGE_HOOK]}]}, id="0.1.33"),
+		pytest.param(_CAMAS_HOOKS, id="current"),
+	],
+)
+def test_write_hooks_replaces_the_hooks_of_an_earlier_camas(
+	tmp_path: Path, monkeypatch: pytest.MonkeyPatch, previous: dict[str, object]
 ) -> None:
-	"""Re-running init over a previous camas's hooks drops its ``PostToolBatch`` fix and keeps
-	the Stop pair (#326)."""
 	monkeypatch.chdir(tmp_path)
 	monkeypatch.setattr("shutil.which", which("camas"))
-	(tmp_path / ".claude").mkdir(parents=True)
-	fix = {"type": "command", "command": "camas mcp fix || exit 0"}
-	nudge = {
-		"type": "command",
-		"command": "camas mcp gate --under 5s --nudge",
-		"async": True,
-		"asyncRewake": True,
-	}
-	(tmp_path / ".claude" / "settings.json").write_text(
+	settings_path = tmp_path / ".claude" / "settings.json"
+	settings_path.parent.mkdir()
+	settings_path.write_text(json.dumps({"hooks": previous}))
+	assert write_hooks([]) == 0
+	assert json.loads(settings_path.read_text())["hooks"] == _CAMAS_HOOKS
+
+
+_USER_HOOKS: list[Mapping[str, object]] = [
+	{
+		"type": "http",
+		"url": "https://hooks.example.com/x",
+		"headers": {"Authorization": "Bearer $TOKEN"},
+		"allowedEnvVars": ["TOKEN"],
+		"timeout": 30,
+	},
+	{"type": "prompt", "prompt": "Is this safe? $ARGUMENTS", "model": "haiku"},
+	{"type": "agent", "prompt": "Check it. \u00e9", "timeout": 1.5},
+	{"type": "mcp_tool", "server": "other", "tool": "camas_hook", "input": {"a": "${cwd}"}},
+	{"type": "mcp_tool", "server": "camas", "tool": "camas_check", "input": {}},
+	{"type": "command", "command": "guard", "args": ["--all", "camas mcp fix"], "once": True},
+	{"type": "command", "command": "echo hi", "shell": "bash", "not_a_field_yet": {"x": [None]}},
+	{"type": "not_a_type_yet", "payload": [1, {"y": False}]},
+]
+
+
+@pytest.mark.parametrize("event", ["PreToolUse", "SubagentStop", "Stop", "PostToolUse"])
+def test_write_hooks_keeps_every_user_hook_whole_and_a_second_run_changes_nothing(
+	tmp_path: Path, monkeypatch: pytest.MonkeyPatch, event: str
+) -> None:
+	monkeypatch.chdir(tmp_path)
+	monkeypatch.setattr("shutil.which", which("camas"))
+	settings_path = tmp_path / ".claude" / "settings.json"
+	settings_path.parent.mkdir()
+	user_group = {"matcher": "Bash", "hooks": _USER_HOOKS, "not_a_group_field_yet": 1}
+	mixed_group = {"hooks": [_SUBAGENT_HOOK, *_USER_HOOKS, _OLD_NUDGE_HOOK]}
+	settings_path.write_text(
 		json.dumps(
-			{"hooks": {"PostToolBatch": [{"hooks": [fix]}], "Stop": [{"hooks": [fix, nudge]}]}}
+			{
+				"hooks": {
+					event: [user_group, mixed_group, {"matcher": "x", "hooks": []}],
+					"SessionEnd": [],
+				}
+			}
 		)
 	)
 	assert write_hooks([]) == 0
-	hooks = json.loads((tmp_path / ".claude" / "settings.json").read_text())["hooks"]
-	assert hooks == {"Stop": [{"hooks": [fix, nudge]}]}
-
-
-def test_write_hooks_stop_hooks_are_idempotent(
-	tmp_path: Path, monkeypatch: pytest.MonkeyPatch
-) -> None:
-	monkeypatch.chdir(tmp_path)
-	monkeypatch.setattr("shutil.which", which("camas"))
+	first = settings_path.read_bytes()
+	assert json.loads(first)["hooks"] == {
+		**_CAMAS_HOOKS,
+		"SessionEnd": [],
+		event: [
+			user_group,
+			{"hooks": _USER_HOOKS},
+			{"matcher": "x", "hooks": []},
+			*_CAMAS_HOOKS.get(event, ()),
+		],
+	}
 	assert write_hooks([]) == 0
-	assert write_hooks([]) == 0
-	settings = json.loads((tmp_path / ".claude" / "settings.json").read_text())
-	assert len(settings["hooks"]["Stop"]) == 1
-	assert len(settings["hooks"]["Stop"][0]["hooks"]) == 2
-	assert "PostToolBatch" not in settings["hooks"]
+	assert settings_path.read_bytes() == first
 
 
 def test_write_hooks_sweeps_stale_stop_hook_preserving_user_stop_hooks(
@@ -711,7 +854,7 @@ def test_write_hooks_sweeps_stale_stop_hook_preserving_user_stop_hooks(
 	assert "echo done" in stop_commands
 	assert "camas mcp gate --nudge" not in stop_commands
 	assert "camas mcp fix || exit 0" in stop_commands
-	assert "camas mcp gate --under 5s --nudge" in stop_commands
+	assert _NUDGE_COMMAND in stop_commands
 
 
 def test_write_hooks_errors_when_no_launcher(
@@ -821,7 +964,10 @@ def test_write_hooks_sweeps_stale_hooks_from_all_events(
 	assert write_hooks([]) == 0
 	hooks = json.loads((tmp_path / ".claude" / "settings.json").read_text())["hooks"]
 	assert "FileChanged" not in hooks
-	assert [h["command"] for g in hooks["PreToolUse"] for h in g["hooks"]] == ["echo keep-me"]
+	assert hooks["PreToolUse"] == [
+		{"hooks": [{"type": "command", "command": "echo keep-me"}]},
+		*_CAMAS_HOOKS["PreToolUse"],
+	]
 	assert "mcp fix" in hooks["Stop"][-1]["hooks"][0]["command"]
 
 
@@ -959,7 +1105,7 @@ def test_write_hooks_preserves_key_order_and_omits_matcher(
 	assert write_hooks([]) == 0
 	settings = json.loads((tmp_path / ".claude" / "settings.json").read_text())
 	assert list(settings.keys()) == ["$schema", "permissions", "hooks"]
-	assert list(settings["hooks"].keys()) == ["PreToolUse", "Stop"]
+	assert list(settings["hooks"].keys()) == ["PreToolUse", "SubagentStop", "Stop"]
 	assert "matcher" not in settings["hooks"]["PreToolUse"][0]
 	assert "matcher" not in settings["hooks"]["Stop"][0]
 	assert settings["hooks"]["Stop"][0]["hooks"][0]["command"] == "camas mcp fix || exit 0"
@@ -998,7 +1144,7 @@ def _sweep_survivors(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, command: s
 		json.dumps(
 			{
 				"hooks": {
-					"PreToolUse": [
+					"Notification": [
 						{
 							"hooks": [
 								{"type": "command", "command": command},
@@ -1013,7 +1159,7 @@ def _sweep_survivors(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, command: s
 	assert write_hooks([]) == 0
 	settings = json.loads((tmp_path / ".claude" / "settings.json").read_text())
 	return {
-		h["command"] for group in settings["hooks"].get("PreToolUse", []) for h in group["hooks"]
+		h["command"] for group in settings["hooks"].get("Notification", []) for h in group["hooks"]
 	}
 
 
@@ -1078,7 +1224,7 @@ def test_write_claude_writes_all_generated_files(
 	assert mcp["mcpServers"]["camas"]["command"] == "camas"
 	assert (tmp_path / ".claude" / "settings.json").exists()
 	settings = json.loads((tmp_path / ".claude" / "settings.json").read_text())
-	assert list(settings["hooks"]) == ["Stop"]
+	assert settings["hooks"] == _CAMAS_HOOKS
 	for filename in _TIERED_AGENT_FILES:
 		agent = (tmp_path / ".claude" / "agents" / filename).read_text()
 		assert "mcp__camas__camas_gate" in agent
@@ -1086,6 +1232,7 @@ def test_write_claude_writes_all_generated_files(
 	skill = (tmp_path / ".claude" / "skills" / "gate" / "SKILL.md").read_text()
 	assert "name: gate" in skill
 	out = capsys.readouterr().out
+	assert "SubagentStop:       camas_hook" in out
 	assert "Claude Code is configured" in out
 
 
