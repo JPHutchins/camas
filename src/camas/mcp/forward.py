@@ -11,6 +11,7 @@ import tempfile
 from contextlib import suppress
 from dataclasses import dataclass, field
 from pathlib import Path
+from types import MappingProxyType
 from typing import TYPE_CHECKING, Any, Final, Generic, NamedTuple, TextIO, TypeAlias, TypeVar
 
 import anyio
@@ -30,7 +31,7 @@ else:  # pragma: no cover
 	from typing_extensions import assert_never
 
 if TYPE_CHECKING:
-	from collections.abc import Awaitable, Callable
+	from collections.abc import Awaitable, Callable, Mapping
 
 	from ..main.state import TasksState
 
@@ -47,6 +48,8 @@ class Launch(NamedTuple):
 	args: tuple[str, ...]
 	cwd: Path
 	project: Path
+	env: Mapping[str, str] = MappingProxyType({})
+	startup_timeout_s: float = STARTUP_TIMEOUT_S
 
 
 @dataclass(frozen=True, slots=True)
@@ -104,10 +107,7 @@ async def answer_fresh(
 		case Replied(result=result):
 			return result
 		case Broke(reason=reason):
-			return types.CallToolResult(
-				content=[types.TextContent(type="text", text=broke_message(name, reason))],
-				isError=True,
-			)
+			return tool_error(broke_message(name, reason))
 		case NeverStarted(reason=reason):
 			served: Final = await in_process()
 			return with_stale_notice(served, reason) if changed else served
@@ -167,7 +167,7 @@ async def converse(
 				stdio_client(server_parameters(launch), errlog=stderr) as (read, write),
 				ClientSession(read, write) as session,
 			):
-				unstarted: Final = await start(session, stderr)
+				unstarted: Final = await start(session, stderr, launch.startup_timeout_s)
 				if unstarted is not None:
 					reply = unstarted
 				else:
@@ -182,12 +182,12 @@ async def converse(
 	return reply
 
 
-async def start(session: ClientSession, stderr: TextIO) -> NeverStarted | None:
+async def start(session: ClientSession, stderr: TextIO, timeout_s: float) -> NeverStarted | None:
 	try:
-		with anyio.fail_after(STARTUP_TIMEOUT_S):
+		with anyio.fail_after(timeout_s):
 			await session.initialize()
 	except TimeoutError:
-		return NeverStarted(f"it did not answer within {STARTUP_TIMEOUT_S:g} s")
+		return NeverStarted(f"it did not answer within {timeout_s:g} s")
 	except Exception as e:
 		return NeverStarted(last_line(read_all(stderr)) or str(e))
 	return None
@@ -212,6 +212,7 @@ def server_parameters(launch: Launch) -> StdioServerParameters:
 		cwd=launch.cwd,
 		env={
 			**os.environ,
+			**launch.env,
 			"CLAUDE_PROJECT_DIR": str(launch.project),
 			CHILD_ROOT_ENV: str(launch.project),
 		},
@@ -280,6 +281,10 @@ def broke_message(name: str, reason: str) -> str:
 		f"{name} failed in the fresh camas process that was running it: {reason}.\n"
 		"It may have taken effect, and was not run again."
 	)
+
+
+def tool_error(text: str) -> types.CallToolResult:
+	return types.CallToolResult(content=[types.TextContent(type="text", text=text)], isError=True)
 
 
 def missing_module(project: TasksState) -> bool:

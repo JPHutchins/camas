@@ -28,6 +28,9 @@ from mcp.shared.exceptions import McpError
 
 from camas.paths import camas_package_dir
 
+from ..repositories import git
+from .checkouts import write_transcript
+
 if TYPE_CHECKING:
 	from collections.abc import AsyncGenerator
 	from typing import IO
@@ -149,6 +152,37 @@ async def test_a_changed_package_answers_from_the_new_code_and_the_server_stays_
 	server_pid, *_, last_pid = _pids(project)
 	assert last_pid == server_pid
 	assert len(set(_pids(project))) == 4
+
+
+async def test_the_hook_answers_after_the_package_is_gone(
+	installed: Path, project: Path, tmp_path: Path
+) -> None:
+	"""With no package left to import from, only what the server loaded at startup can answer."""
+	if shutil.which("git") is None:  # pragma: no cover — only hermetic builds lack git
+		pytest.skip("needs a real git repository")
+	git(project, "init", "-b", "main")
+	(project / "tasks.py").write_text(
+		"from camas import Config, Task\n"
+		"check = Task(('python', '-c', 'raise SystemExit(\"RED\")'))\n"
+		"_ = Config(default_task=check)\n"
+	)
+	async with _serving(project, installed.parent) as server:
+		await server.client.list_tools()
+		shutil.rmtree(installed)
+		result = await server.client.call_tool(
+			"camas_hook",
+			{
+				"event": "SubagentStop",
+				"cwd": str(project),
+				"agent_type": "worker",
+				"transcript": str(write_transcript(tmp_path / "t.jsonl", project / "tasks.py")),
+				"blocked": "false",
+				"under": "60s",
+			},
+		)
+	output = json.loads(_text(result))
+	assert output["decision"] == "block"
+	assert "RED" in output["reason"]
 
 
 async def test_new_code_that_cannot_start_is_served_in_process_with_a_notice(

@@ -102,12 +102,12 @@ async def test_the_process_serves_the_project_it_was_given_with_this_environment
 		"import json, os, pathlib\npathlib.Path('env.json').write_text(json.dumps(dict(os.environ)))\n"
 	)
 	_tasks(project, "env = Task(('python', 'leaf.py'))")
-	reply = await forward.forward(
-		_real(project)._replace(cwd=tmp_path), "camas_run", {"task": "env"}
-	)
+	launch = _real(project)._replace(cwd=tmp_path, env={"CAMAS_TEST_OWN": "own"})
+	reply = await forward.forward(launch, "camas_run", {"task": "env"})
 	assert isinstance(reply, Replied)
 	env = (project / "env.json").read_text()
 	assert '"CAMAS_TEST_INHERITED": "inherited"' in env
+	assert '"CAMAS_TEST_OWN": "own"' in env
 	assert forward.CHILD_ROOT_ENV not in env
 
 
@@ -124,11 +124,8 @@ async def test_a_process_that_exits_at_startup_reports_its_last_words(
 	assert "half\ninstalled" in capsys.readouterr().err
 
 
-async def test_a_process_that_never_answers_is_given_up_on(
-	tmp_path: Path, monkeypatch: pytest.MonkeyPatch
-) -> None:
-	monkeypatch.setattr(forward, "STARTUP_TIMEOUT_S", 0.2)
-	launch = _script(tmp_path, "import sys; sys.stdin.read()")
+async def test_a_process_that_never_answers_is_given_up_on(tmp_path: Path) -> None:
+	launch = _script(tmp_path, "import sys; sys.stdin.read()")._replace(startup_timeout_s=0.2)
 	reply = await forward.forward(launch, "camas_list", {})
 	assert reply == NeverStarted("it did not answer within 0.2 s")
 

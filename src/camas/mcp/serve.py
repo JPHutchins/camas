@@ -15,7 +15,7 @@ import tempfile
 import textwrap
 import time
 from contextlib import redirect_stdout, suppress
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from enum import Enum
 from functools import partial
 from importlib.metadata import PackageNotFoundError, version
@@ -88,6 +88,8 @@ from .forward import (
 	package_snapshot,
 	take_child_root,
 )
+from .hook import answer_hook, residual_lines
+from .hooks_file import HOOK_TOOL
 from .result import (
 	has_failing_leaf_without_agent_format,
 	to_check_response,
@@ -95,6 +97,18 @@ from .result import (
 	to_github_matrix_response,
 	to_plan_response,
 	to_run_response,
+)
+from .route import (
+	Callers,
+	Elsewhere,
+	Here,
+	Refused,
+	answer_elsewhere,
+	at,
+	destination,
+	structured,
+	with_root,
+	without_root,
 )
 
 if sys.version_info >= (3, 11):
@@ -109,6 +123,7 @@ if TYPE_CHECKING:
 	from ..core.completion import RunResult, TaskResult
 	from ..v0.task import TaskNode
 	from .forward import Launch
+	from .route import Destination
 
 
 class ToolName(Enum):
@@ -290,6 +305,8 @@ async def run_over_stdio(server: Server[object]) -> None:  # pragma: no cover
 def build_server(session: Session, launch: Launch | None = None) -> Server[object]:
 	"""Serves every call in process when there is no `launch`."""
 	package: Final = Package(package_snapshot())
+	base: Final = session.base.resolve()
+	callers: Final = Callers()
 	server: Server[object] = Server(
 		"camas",
 		version=version("camas"),
@@ -319,22 +336,76 @@ def build_server(session: Session, launch: Launch | None = None) -> Server[objec
 		)
 
 	async def call_handler(name: str, arguments: dict[str, Any]) -> types.CallToolResult:
+		caller: Final = callers.take(server.request_context.meta)
+		return await answer(
+			Here()
+			if name == ToolName.DOCS.value
+			else await destination(base, arguments, caller if launch is not None else None),
+			name,
+			without_root(arguments),
+			session.compat,
+		)
+
+	async def answer(
+		where: Destination, name: str, arguments: dict[str, Any], compat: Compat
+	) -> types.CallToolResult:
+		match where:
+			case Here():
+				return await answer_here(name, arguments, compat)
+			case Elsewhere(project=project):
+				if launch is None:
+					return error_result(f"this camas server serves only {base}, not {project}")
+				reply: Final = await answer_elsewhere(base, project, name, arguments)
+				return (
+					reply
+					if compat.emit_structured
+					else reply.model_copy(update={"structuredContent": None})
+				)
+			case Refused(message=message):
+				return error_result(message)
+			case _:
+				assert_never(where)
+
+	async def answer_here(
+		name: str, arguments: dict[str, Any], compat: Compat
+	) -> types.CallToolResult:
 		before: Final = (task_names(session.project), command_names(session.project))
 		changed: Final = launch is not None and await package.changed(notify_tools_changed)
 		session.refresh()
+		serving: Final = session if compat == session.compat else replace(session, compat=compat)
 		if launch is not None and (changed or missing_module(session.project)):
 			result = await answer_fresh(
-				launch, name, arguments, partial(call, session, name, arguments), changed=changed
+				structured(launch) if compat.emit_structured else launch,
+				name,
+				arguments,
+				partial(call, serving, name, arguments),
+				changed=changed,
 			)
 			session.refresh()
 		else:
-			result = await call(session, name, arguments)
+			result = await call(serving, name, arguments)
 		if (task_names(session.project), command_names(session.project)) != before:
 			await notify_tools_changed()
 		return result
 
+	async def gate_checkout(project: Path, arguments: dict[str, Any]) -> types.CallToolResult:
+		return await answer(at(base, project), ToolName.GATE.value, arguments, Compat())
+
 	server.list_tools()(list_handler)  # type: ignore[no-untyped-call]
 	server.call_tool(validate_input=False)(call_handler)
+	answer_tool_call: Final = server.request_handlers[types.CallToolRequest]
+
+	async def hook_or_tool_call(request: types.CallToolRequest) -> types.ServerResult:
+		"""The SDK lists the tools to look up a call it doesn't know, and camas_hook is unlisted."""
+		return (
+			types.ServerResult(
+				await answer_hook(base, request.params.arguments or {}, callers, gate_checkout)
+			)
+			if request.params.name == HOOK_TOOL
+			else await answer_tool_call(request)
+		)
+
+	server.request_handlers[types.CallToolRequest] = hook_or_tool_call
 	return server
 
 
@@ -401,7 +472,7 @@ def tool_def(
 	return types.Tool(
 		name=name,
 		description=description,
-		inputSchema=input_schema,
+		inputSchema=input_schema if name == ToolName.DOCS.value else with_root(input_schema),
 		outputSchema=output_model.model_json_schema() if rich else None,
 		title=title if rich else None,
 		annotations=annotations if rich else None,
@@ -1576,12 +1647,7 @@ def gate_text(resp: wire.GateResponse) -> str:
 	if resp.nothing_ran is not None:
 		lines.extend(["", resp.nothing_ran])
 	if resp.diagnostics is not None:
-		lines.extend(["", "Residual (failing checks):"])
-		for env in resp.diagnostics:
-			lines.append(f"  {env.name} (exit {env.exit_code}, {env.output_kind})")
-			lines.extend(f"    {line}" for line in env.payload.splitlines())
-			if env.truncated:
-				lines.append("    … earlier output truncated")
+		lines.extend(["", *residual_lines(resp.diagnostics)])
 	if resp.decision == "block":
 		lines.extend(
 			[

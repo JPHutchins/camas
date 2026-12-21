@@ -154,7 +154,7 @@ def test_tools_default_omits_rich_fields() -> None:
 	assert (tool_run.outputSchema, tool_run.annotations) == (None, None)
 	assert (tool_check.title, tool_check.outputSchema, tool_check.annotations) == (None, None, None)
 	assert (tool_docs.title, tool_docs.outputSchema, tool_docs.annotations) == (None, None, None)
-	assert tool_check.inputSchema == serve.NO_ARGS_SCHEMA
+	assert list(tool_check.inputSchema["properties"]) == ["root"]
 	assert tool_docs.inputSchema == serve.NO_ARGS_SCHEMA
 	assert tool_list.inputSchema["properties"]["expand_matrix"]["type"] == "boolean"
 	assert tool_list.inputSchema["additionalProperties"] is False

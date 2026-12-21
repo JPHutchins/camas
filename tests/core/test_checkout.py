@@ -12,6 +12,7 @@ from camas.core.checkout import (
 	Checkout,
 	checkout_of,
 	counterpart,
+	has_own_work,
 	main_worktree,
 	worktree_names,
 )
@@ -121,3 +122,45 @@ def test_inherited_git_variables_do_not_redirect_the_lookup(
 	monkeypatch.setenv("GIT_WORK_TREE", str(unrelated))
 	assert checkout_of(repository) == Checkout(repository, repository / ".git", linked=False)
 	assert worktree_names(repository) == frozenset({"main"})
+
+
+def test_a_fresh_worktree_has_no_work_of_its_own(repository: Path, tmp_path: Path) -> None:
+	detached = add_worktree(repository, tmp_path / "detached")
+	git(repository, "worktree", "add", "-b", "feat/x", str(tmp_path / "branched"))
+	assert not has_own_work(detached / "project")
+	assert not has_own_work(tmp_path / "branched")
+
+
+@pytest.mark.parametrize("branch", [(), ("-b", "feat/x")])
+def test_uncommitted_and_committed_changes_are_own_work(
+	repository: Path, tmp_path: Path, branch: tuple[str, ...]
+) -> None:
+	linked = tmp_path / "linked"
+	git(repository, "worktree", "add", *(branch or ("--detach",)), str(linked))
+	(linked / "new.txt").write_text("new", encoding="utf-8")
+	assert has_own_work(linked / "project")
+	git(linked, "add", ".")
+	git(linked, "commit", "-m", "new")
+	assert has_own_work(linked / "project")
+
+
+def test_pushing_a_branch_leaves_its_commits_its_own(repository: Path, tmp_path: Path) -> None:
+	git(repository, "clone", "--bare", str(repository), str(tmp_path / "origin.git"))
+	git(repository, "remote", "add", "origin", str(tmp_path / "origin.git"))
+	git(repository, "checkout", "-b", "feat/x")
+	git(repository, "commit", "--allow-empty", "-m", "mine")
+	git(repository, "push", "origin", "feat/x")
+	assert has_own_work(repository)
+	git(repository, "push", "origin", "feat/x:other")
+	assert not has_own_work(repository)
+
+
+def test_work_outside_git_counts_as_own(tmp_path: Path) -> None:
+	assert has_own_work(tmp_path)
+
+
+def test_work_before_the_first_commit_counts_as_own(repository: Path) -> None:
+	unborn = repository.parent / "unborn"
+	unborn.mkdir()
+	git(unborn, "init", "-b", "main")
+	assert has_own_work(unborn)
