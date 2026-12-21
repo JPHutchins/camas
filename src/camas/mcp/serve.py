@@ -17,16 +17,15 @@ import time
 from contextlib import redirect_stdout, suppress
 from dataclasses import dataclass, field
 from enum import Enum
+from functools import partial
 from importlib.metadata import PackageNotFoundError, version
 from pathlib import Path
-from typing import TYPE_CHECKING, Any, Final, NamedTuple, TypeAlias
+from typing import TYPE_CHECKING, Any, Final, NamedTuple
 
 from mcp import types
 from mcp.server.lowlevel import Server
 from mcp.server.lowlevel.server import NotificationOptions
 from pydantic import AnyUrl, BaseModel, ValidationError
-
-from camas.paths import camas_package_dir
 
 from ..core import timings
 from ..core.budget import (
@@ -80,6 +79,15 @@ from . import wire
 from .catalog import command_line, to_list_response
 from .command import COMMAND_ANNOTATIONS, COMMAND_DESCRIPTION, command_call, command_refusal
 from .docs import to_docs_response
+from .forward import (
+	Package,
+	answer_fresh,
+	fresh_tools,
+	missing_module,
+	own_launch,
+	package_snapshot,
+	take_child_root,
+)
 from .result import (
 	has_failing_leaf_without_agent_format,
 	to_check_response,
@@ -100,6 +108,7 @@ if TYPE_CHECKING:
 	from ..core.budget import BudgetSummary, OverBudget
 	from ..core.completion import RunResult, TaskResult
 	from ..v0.task import TaskNode
+	from .forward import Launch
 
 
 class ToolName(Enum):
@@ -152,7 +161,6 @@ class Session:
 	project: TasksState
 	base: Path
 	compat: Compat
-	runs: int = 0
 	version_warning: str | None = field(default=None, init=False)
 
 	def __post_init__(self) -> None:
@@ -166,10 +174,6 @@ class Session:
 	def refresh(self) -> None:
 		self.project = resolve_project_quiet(self.base)
 		self.version_warning = check_version_pin(self.project)
-
-	def reserve_run(self) -> int:
-		self.runs += 1
-		return self.runs
 
 
 def project_source(state: TasksState) -> Path | None:
@@ -262,40 +266,17 @@ def _op(operator: str, a: tuple[int, ...], b: tuple[int, ...]) -> bool:
 	return a < b
 
 
-Snapshot: TypeAlias = dict[str, str]
-
-
-def package_snapshot() -> Snapshot:
-	root = camas_package_dir()
-	snapshot: Snapshot = {}
-	for dirpath, _, filenames in os.walk(root):
-		for name in filenames:
-			if not name.endswith((".py", ".so", ".pyd")):
-				continue
-			path = Path(dirpath) / name
-			with suppress(FileNotFoundError):
-				snapshot[path.relative_to(root).as_posix()] = hashlib.sha256(
-					path.read_bytes()
-				).hexdigest()
-	return snapshot
-
-
-RELOAD_EXIT_DELAY: Final = 1.0
-
-
-def exit_for_reload() -> None:  # pragma: no cover  # the suite cannot survive its own process exit
-	os._exit(0)
-
-
 def serve_stdio(argv: list[str]) -> None:  # pragma: no cover
 	os.environ["NO_COLOR"] = "1"
-	base = project_base()
+	child_root = take_child_root()
+	base = child_root if child_root is not None else project_base()
 	session = Session(
 		resolve_project_quiet(base), base, Compat(emit_structured="--plain" not in argv)
 	)
 	if session.version_warning is not None:
 		print(session.version_warning, file=sys.stderr)
-	asyncio.run(run_over_stdio(build_server(session)))
+	launch = own_launch(base) if child_root is None else None
+	asyncio.run(run_over_stdio(build_server(session, launch)))
 
 
 async def run_over_stdio(server: Server[object]) -> None:  # pragma: no cover
@@ -306,29 +287,9 @@ async def run_over_stdio(server: Server[object]) -> None:  # pragma: no cover
 		await server.run(read, write, options)
 
 
-def build_server(session: Session) -> Server[object]:
-	initial = package_snapshot()
-	probe_task: asyncio.Task[None] | None = None
-	active_calls = 0
-
-	def retrieve_probe_exception(task: asyncio.Task[None]) -> None:
-		if not task.cancelled():
-			exception = task.exception()
-			if (
-				exception is not None
-			):  # pragma: no cover  # the suppressed surfaces cover the tested paths
-				print(f"camas mcp: reload probe failed: {exception!r}", file=sys.stderr)
-
-	async def probe_and_exit() -> None:
-		await asyncio.sleep(RELOAD_EXIT_DELAY)
-		if active_calls:
-			return
-		changed = False
-		with suppress(OSError, RuntimeError):
-			changed = (await asyncio.to_thread(package_snapshot)) != initial
-		if changed and not active_calls:
-			exit_for_reload()
-
+def build_server(session: Session, launch: Launch | None = None) -> Server[object]:
+	"""Serves every call in process when there is no `launch`."""
+	package: Final = Package(package_snapshot())
 	server: Server[object] = Server(
 		"camas",
 		version=version("camas"),
@@ -345,26 +306,31 @@ def build_server(session: Session) -> Server[object]:
 		""").strip(),
 	)
 
+	async def notify_tools_changed() -> None:
+		await server.request_context.session.send_tool_list_changed()
+
 	async def list_handler() -> list[types.Tool]:
+		if launch is not None and await package.changed(notify_tools_changed):
+			fresh: Final = await fresh_tools(launch)
+			if fresh is not None:
+				return fresh
 		return list(
 			tools(task_names(session.project), session.compat, command_names(session.project))
 		)
 
 	async def call_handler(name: str, arguments: dict[str, Any]) -> types.CallToolResult:
-		nonlocal probe_task, active_calls
-		try:
-			active_calls += 1
-			before = (task_names(session.project), command_names(session.project))
+		before: Final = (task_names(session.project), command_names(session.project))
+		changed: Final = launch is not None and await package.changed(notify_tools_changed)
+		session.refresh()
+		if launch is not None and (changed or missing_module(session.project)):
+			result = await answer_fresh(
+				launch, name, arguments, partial(call, session, name, arguments), changed=changed
+			)
 			session.refresh()
+		else:
 			result = await call(session, name, arguments)
-			if (task_names(session.project), command_names(session.project)) != before:
-				await server.request_context.session.send_tool_list_changed()
-		finally:
-			active_calls -= 1
-			if probe_task is not None:
-				probe_task.cancel()
-			probe_task = asyncio.get_running_loop().create_task(probe_and_exit())
-			probe_task.add_done_callback(retrieve_probe_exception)
+		if (task_names(session.project), command_names(session.project)) != before:
+			await notify_tools_changed()
 		return result
 
 	server.list_tools()(list_handler)  # type: ignore[no-untyped-call]
@@ -750,7 +716,7 @@ async def run_for(
 		leaf_color=leaf_color_of(config),
 		identities=observed.identities,
 	)
-	logs = write_logs(create_run_log_dir(session.camas_dir, name, session.reserve_run()), result)
+	logs = write_logs(create_run_log_dir(session.camas_dir, name), result)
 	observed.record(result)
 	resp = attach_logs(to_run_response(node, result, verbosity=req.verbosity), logs)
 	nudge = run_loop_nudge(
@@ -897,7 +863,7 @@ async def execute_budgeted(
 		leaf_color=leaf_color_of(config),
 		identities=observed.identities,
 	)
-	logs = write_logs(create_run_log_dir(session.camas_dir, label, session.reserve_run()), result)
+	logs = write_logs(create_run_log_dir(session.camas_dir, label), result)
 	observed.record(result)
 	resp = attach_budget(
 		attach_logs(to_run_response(run_node, result, verbosity=req.verbosity), logs), report
@@ -981,13 +947,28 @@ def headline(summary: BudgetSummary) -> str:
 	return "\n".join(summary_lines(census_of(summary)))
 
 
-def create_run_log_dir(camas_dir: Path, task: str, seq: int) -> Path:
+def create_run_log_dir(camas_dir: Path, task: str) -> Path:
 	timings.ensure_camas_dir(camas_dir)
 	task_dir = camas_dir / "runs" / slug(task)
-	run_dir = task_dir / str(seq)
-	run_dir.mkdir(parents=True, exist_ok=True)
+	task_dir.mkdir(parents=True, exist_ok=True)
+	run_dir = claim_run_dir(
+		task_dir, 1 + max((int(d.name) for d in numbered_dirs(task_dir)), default=0)
+	)
 	prune_run_dirs(task_dir, run_dir)
 	return run_dir
+
+
+def claim_run_dir(task_dir: Path, number: int) -> Path:
+	run_dir: Final = task_dir / str(number)
+	try:
+		run_dir.mkdir()
+	except FileExistsError:
+		return claim_run_dir(task_dir, number + 1)
+	return run_dir
+
+
+def numbered_dirs(task_dir: Path) -> tuple[Path, ...]:
+	return tuple(d for d in task_dir.iterdir() if d.is_dir() and d.name.isdecimal())
 
 
 def _run_dir_recency(d: Path) -> tuple[int, int]:
@@ -1000,7 +981,7 @@ def _run_dir_recency(d: Path) -> tuple[int, int]:
 
 def prune_run_dirs(task_dir: Path, keep: Path, *, keep_n: int = RUN_LOG_KEEP) -> tuple[Path, ...]:
 	others = sorted(
-		(d for d in task_dir.iterdir() if d.is_dir() and d.name.isdecimal() and d != keep),
+		(d for d in numbered_dirs(task_dir) if d != keep),
 		key=_run_dir_recency,
 		reverse=True,
 	)

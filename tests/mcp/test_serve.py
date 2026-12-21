@@ -12,7 +12,6 @@ import pytest
 from mcp import types
 from mcp.shared.memory import create_connected_server_and_client_session
 
-import camas
 from camas import AgentFormat, Config, Parallel, Pipe, Sequential, Task
 from camas.core import timings
 from camas.core.completion import RunResult, TaskResult
@@ -590,62 +589,6 @@ def test_server_advertises_instructions(tmp_path: Path) -> None:
 	assert "camas_run" in opts.instructions
 
 
-def _fake_package(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
-	"""Point ``camas.__file__`` at a scratch package so snapshot tests don't touch the real one."""
-	pkg = tmp_path / "pkg"
-	pkg.mkdir()
-	(pkg / "__init__.py").write_text("")
-	(pkg / "a.py").write_text("x = 1\n")
-	monkeypatch.setattr(camas, "__file__", str(pkg / "__init__.py"))
-	return pkg
-
-
-@pytest.fixture(autouse=True)
-def reload_exits(monkeypatch: pytest.MonkeyPatch) -> list[int]:
-	"""Record scheduled reload exits instead of letting one kill the test process — an edit
-	landing in the real camas tree mid-suite must stay harmless."""
-	exits: list[int] = []
-	monkeypatch.setattr(serve, "exit_for_reload", lambda: exits.append(1))
-	return exits
-
-
-def test_package_snapshot_tracks_content_not_metadata(
-	tmp_path: Path, monkeypatch: pytest.MonkeyPatch
-) -> None:
-	"""Content identity: a same-size edit whose mtime is restored still changes the snapshot,
-	so a metadata-only comparison cannot mask it."""
-	pkg = _fake_package(tmp_path, monkeypatch)
-	edited = pkg / "a.py"
-	mtime_ns = edited.stat().st_mtime_ns
-	size = edited.stat().st_size
-	before = serve.package_snapshot()
-	edited.write_text("y = 2\n")
-	os.utime(edited, ns=(mtime_ns, mtime_ns))
-	after = serve.package_snapshot()
-	assert edited.stat().st_size == size
-	assert before != after
-
-
-async def test_stale_package_answers_the_call_then_schedules_reload(
-	tmp_path: Path, monkeypatch: pytest.MonkeyPatch, reload_exits: list[int], wait_until: Any
-) -> None:
-	"""A stale package still answers the triggering call — the exit is scheduled after the
-	response, so the client reconnects on the closed pipe instead of hanging (#58). The
-	in-memory transport has no writer hop to flush, so the delay is shrunk to keep the suite
-	fast."""
-	monkeypatch.setattr(serve, "RELOAD_EXIT_DELAY", 0.3)
-	pkg = _fake_package(tmp_path, monkeypatch)
-	session = _session({"lint": PASS}, None, tmp_path)
-	async with create_connected_server_and_client_session(serve.build_server(session)) as client:
-		assert not (await client.call_tool("camas_list", {})).isError
-		assert reload_exits == []
-		(pkg / "a.py").write_text("y = 2\n")
-		assert not (await client.call_tool("camas_list", {})).isError
-		assert not (await client.call_tool("camas_list", {})).isError
-		await wait_until(lambda: bool(reload_exits))
-	assert reload_exits, "the re-armed probe never fired"
-
-
 _VALID_TASKS = "from camas import Task\nlint = Task('ruff check .')\n"
 
 
@@ -1146,13 +1089,17 @@ async def test_run_call_under_bad_matrix_override_errors(tmp_path: Path) -> None
 	assert "unknown matrix axis" in _text(result)
 
 
-def test_create_run_log_dir_namespaces_by_task_and_is_idempotent(tmp_path: Path) -> None:
+def test_create_run_log_dir_numbers_each_task_from_the_directories_on_disk(tmp_path: Path) -> None:
 	camas_dir = tmp_path / ".camas"
-	first = serve.create_run_log_dir(camas_dir, "ci", 1)
+	first = serve.create_run_log_dir(camas_dir, "ci")
 	assert (camas_dir / ".gitignore").read_text() == "*\n"
 	assert first == camas_dir / "runs" / "ci" / "1"
-	second = serve.create_run_log_dir(camas_dir, "ci", 2)
-	assert second.is_dir()
+	second = serve.create_run_log_dir(camas_dir, "ci")
+	assert second == camas_dir / "runs" / "ci" / "2"
+	assert serve.create_run_log_dir(camas_dir, "lint").name == "1"
+	(camas_dir / "runs" / "ci" / "41").mkdir()
+	(camas_dir / "runs" / "ci" / "42").write_text("a file holds the next number")
+	assert serve.create_run_log_dir(camas_dir, "ci").name == "43"
 
 
 def _mk_run_dir(task_dir: Path, name: str, *, mtime: float) -> Path:
@@ -1249,7 +1196,7 @@ def test_create_run_log_dir_prunes_to_run_log_keep(tmp_path: Path) -> None:
 	total = serve.RUN_LOG_KEEP + 3
 	created: list[Path] = []
 	for i in range(1, total + 1):
-		d = serve.create_run_log_dir(camas_dir, "ci", i)
+		d = serve.create_run_log_dir(camas_dir, "ci")
 		os.utime(d, ns=(i * 1_000_000_000, i * 1_000_000_000))
 		created.append(d)
 	remaining = sorted(int(p.name) for p in (camas_dir / "runs" / "ci").iterdir())
