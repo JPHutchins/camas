@@ -1662,24 +1662,17 @@ def gate_text(resp: wire.GateResponse) -> str:
 
 
 def nudge_text(resp: wire.GateResponse) -> str:
-	lines: list[str] = ["camas: a residual needs reasoning — the workspace is not green."]
-	if resp.diagnostics:
-		lines.extend(["", "Residual (failing checks):"])
-		for env in resp.diagnostics:
-			lines.append(f"  {env.name} (exit {env.exit_code}, {env.output_kind})")
-			lines.extend(f"    {line}" for line in env.payload.splitlines())
-			if env.truncated:
-				lines.append("    … earlier output truncated")
-	lines.extend(
-		[
+	return "\n".join(
+		(
+			"camas: a residual needs reasoning — the workspace is not green.",
+			*(("", *residual_lines(resp.diagnostics)) if resp.diagnostics else ()),
 			"",
 			"Launch the camas fixer ladder in the background rather than reasoning about this "
 			"yourself — see the gate skill: camas-lint-fixer-haiku for a lint/format residual "
 			"(escalate to camas-lint-fixer-sonnet on a hand-back), camas-test-fixer for a "
 			"test/coverage residual.",
-		]
+		)
 	)
-	return "\n".join(lines)
 
 
 NUDGE_MARKER_PREFIX: Final = "camas-nudge-"
