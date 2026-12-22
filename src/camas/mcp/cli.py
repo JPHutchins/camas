@@ -135,8 +135,16 @@ def main(argv: list[str]) -> None:
 		print(HELP)
 		return
 	if argv and argv[0] == "init":
-		from .scaffold import write_claude, write_mcp_json
+		from .extra import extra_installed, missing_extra_error
 
+		missing_extra = missing_extra_error(claude="--claude" in argv)
+		if not extra_installed():
+			print(missing_extra, file=sys.stderr)
+			sys.exit(2)
+		try:
+			from .scaffold import write_claude, write_mcp_json
+		except ImportError as e:
+			report_import_failure(e, feature_hint=missing_extra)
 		try:
 			launcher = parse_launcher(argv[1:])
 		except ValueError as e:

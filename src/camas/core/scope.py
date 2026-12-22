@@ -155,6 +155,19 @@ def _rebase_to_cwd(parts: tuple[str, ...], cwd: Path | None) -> tuple[str, ...]:
 	)
 
 
+def _as_operands(
+	rebased: tuple[str, ...], parts: tuple[str, ...], changed: tuple[str, ...]
+) -> tuple[str, ...]:
+	"""
+	>>> _as_operands(("--files", "-a.py", "b.py"), ("--files", "sub/-a.py", "b.py"), ("sub/-a.py", "b.py"))
+	('--files', './-a.py', 'b.py')
+	"""
+	return tuple(
+		f"./{path}" if path.startswith("-") and part in changed else path
+		for path, part in zip(rebased, parts, strict=True)
+	)
+
+
 def _resolve_leaf(task: Task, changed: tuple[str, ...]) -> Task | None:
 	posix = tuple(c.replace("\\", "/") for c in changed)
 	if posix and task.when is not None and not _when_matches(task.when, posix):
@@ -165,7 +178,7 @@ def _resolve_leaf(task: Task, changed: tuple[str, ...]) -> Task | None:
 	if changed and not parts:
 		return None
 	return Task(
-		cmd=_inject(task.cmd, _rebase_to_cwd(parts, task.cwd)),
+		cmd=_inject(task.cmd, _as_operands(_rebase_to_cwd(parts, task.cwd), parts, posix)),
 		name=task.name,
 		env=task.env,
 		cwd=task.cwd,

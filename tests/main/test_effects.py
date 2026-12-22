@@ -35,13 +35,14 @@ from camas.main.effects import (
 	resolve_effects,
 	running_under_agent,
 	signature_fields,
+	wants_line_output,
 )
 from camas.main.mypyc import MISSING
 
 from ..repositories import add_worktree
 
 if TYPE_CHECKING:
-	from collections.abc import Iterator
+	from collections.abc import Iterator, Mapping
 	from pathlib import Path
 
 
@@ -344,24 +345,24 @@ def test_default_effect_names_tracks_environment(github: bool, expected: frozens
 	assert default_effect_names(Config(), github=github) == expected
 
 
-def test_agent_default_is_status_not_termtree() -> None:
-	out = resolve_default_effects(Config(), github=False, agent=True)
+def test_line_output_default_is_status_not_termtree() -> None:
+	out = resolve_default_effects(Config(), github=False, line_output=True)
 	assert [type(e).__name__ for e in out] == ["Status"]
 
 
-def test_agent_default_adds_timings_with_camas(tmp_path: Path) -> None:
+def test_line_output_default_adds_timings_with_camas(tmp_path: Path) -> None:
 	(tmp_path / ".camas").mkdir()
-	out = resolve_default_effects(Config(), github=False, agent=True, base=tmp_path)
+	out = resolve_default_effects(Config(), github=False, line_output=True, base=tmp_path)
 	assert [type(e).__name__ for e in out] == ["Status", "Timings"]
 
 
-def test_github_default_ignores_agent() -> None:
-	out = resolve_default_effects(Config(), github=True, agent=True)
+def test_github_default_ignores_line_output() -> None:
+	out = resolve_default_effects(Config(), github=True, line_output=True)
 	assert [type(e).__name__ for e in out] == ["Status"]
 
 
-def test_default_effect_names_marks_status_for_agent() -> None:
-	assert default_effect_names(Config(), github=False, agent=True) == frozenset({"Status"})
+def test_default_effect_names_marks_status_for_line_output() -> None:
+	assert default_effect_names(Config(), github=False, line_output=True) == frozenset({"Status"})
 
 
 def test_running_under_agent_detects_claudecode(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -394,3 +395,21 @@ def test_configured_timings_survives_resolution_and_keys_at_the_run(tmp_path: Pa
 	resolved = resolve_default_effects(Config(default_effects=configured), github=False)
 	assert resolved == configured
 	assert keyed_to_run(resolved, Observed(None, 2))[1] is not configured[1]
+
+
+@pytest.mark.parametrize(
+	("env", "expected"),
+	[
+		pytest.param({"PRE_COMMIT": "1"}, True, id="pre-commit"),
+		pytest.param({"CLAUDECODE": "1"}, True, id="agent"),
+		pytest.param({}, False, id="human"),
+	],
+)
+def test_wants_line_output(
+	monkeypatch: pytest.MonkeyPatch, env: Mapping[str, str], expected: bool
+) -> None:
+	for name in ("PRE_COMMIT", "CLAUDECODE", "CAMAS_AGENT"):
+		monkeypatch.delenv(name, raising=False)
+	for name, value in env.items():
+		monkeypatch.setenv(name, value)
+	assert wants_line_output() is expected

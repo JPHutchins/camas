@@ -212,7 +212,7 @@ if sys.platform != "win32":  # pragma: no branch
 		proc = subprocess.Popen(
 			[sys.executable, "-c", IN_TERMINAL, os.ttyname(sub), stdio, "-m", "camas", "counter"],
 			cwd=tmp_path,
-			env={**os.environ, "CLAUDECODE": "", "CAMAS_AGENT": ""},
+			env={**os.environ, "CLAUDECODE": "", "CAMAS_AGENT": "", "PRE_COMMIT": ""},
 		)
 		os.close(sub)
 		try:

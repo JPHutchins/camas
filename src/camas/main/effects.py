@@ -209,11 +209,27 @@ def running_under_agent() -> bool:
 	return os.environ.get("CLAUDECODE") == "1" or bool(os.environ.get("CAMAS_AGENT"))
 
 
+def wants_mcp_hint() -> bool:
+	import os
+
+	return running_under_agent() and not os.environ.get("CAMAS_NO_MCP_HINT")
+
+
+def running_under_pre_commit() -> bool:
+	import os
+
+	return os.environ.get("PRE_COMMIT") == "1"
+
+
+def wants_line_output() -> bool:
+	return running_under_agent() or running_under_pre_commit()
+
+
 def resolve_default_effects(
 	config: Config,
 	*,
 	github: bool,
-	agent: bool = False,
+	line_output: bool = False,
 	base: Path | None = None,
 ) -> tuple[Effect[Any], ...]:
 	configured = config.effects(github=github)
@@ -224,7 +240,7 @@ def resolve_default_effects(
 
 	if github:
 		return (Status(output_mode="github"),)
-	renderer: Effect[Any] = Status() if agent else Termtree()
+	renderer: Effect[Any] = Status() if line_output else Termtree()
 	camas = config.camas_path(base) if base is not None else None
 	if camas is not None and shared_camas_dir(camas).is_dir():
 		from ..effect.timings import Timings
@@ -233,9 +249,12 @@ def resolve_default_effects(
 	return (renderer,)
 
 
-def default_effect_names(config: Config, *, github: bool, agent: bool = False) -> frozenset[str]:
+def default_effect_names(
+	config: Config, *, github: bool, line_output: bool = False
+) -> frozenset[str]:
 	return frozenset(
-		type(e).__name__ for e in resolve_default_effects(config, github=github, agent=agent)
+		type(e).__name__
+		for e in resolve_default_effects(config, github=github, line_output=line_output)
 	)
 
 
@@ -244,12 +263,12 @@ def resolve_effects(
 	config: Config,
 	*,
 	github: bool,
-	agent: bool = False,
+	line_output: bool = False,
 	scope_effects: Mapping[str, type[Effect[Any]]] = {},
 	base: Path | None = None,
 ) -> tuple[Effect[Any], ...]:
 	if expr is None:
-		return resolve_default_effects(config, github=github, agent=agent, base=base)
+		return resolve_default_effects(config, github=github, line_output=line_output, base=base)
 	return parse_effects(expr, scope_effects)
 
 

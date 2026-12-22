@@ -310,9 +310,10 @@ b = "Ref(\\"a\\")"
 		load_tasks(pyproject)
 
 
-def test_reject_reserved_names_raises_on_mcp() -> None:
+@pytest.mark.parametrize("name", ["hook", "mcp"])
+def test_reject_reserved_names_raises_on_a_subcommand(name: str) -> None:
 	with pytest.raises(ValueError, match="reserved"):
-		reject_reserved_names({"mcp": Task("x")})
+		reject_reserved_names({name: Task("x")})
 
 
 def test_load_tasks_rejects_reserved_mcp_name(tmp_path: Path) -> None:

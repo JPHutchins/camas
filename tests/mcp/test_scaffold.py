@@ -377,7 +377,7 @@ def test_write_mcp_json_uses_uv_run_tasks_py_when_pep723(
 ) -> None:
 	monkeypatch.chdir(tmp_path)
 	(tmp_path / "tasks.py").write_text(
-		'# /// script\n# dependencies = ["camas>=0.1.8"]\n# ///\nfrom camas import Task\n'
+		'# /// script\n# dependencies = ["camas[mcp]>=0.1.8"]\n# ///\nfrom camas import Task\n'
 	)
 	monkeypatch.setattr("shutil.which", which("uv"))
 	assert write_mcp_json([]) == 0
@@ -1270,11 +1270,18 @@ def test_write_claude_stops_on_mcp_json_failure(
 def _lock(*versions: str) -> str:
 	return "version = 1\n" + "".join(
 		f'\n[[package]]\nname = "{name}"\nversion = "{version}"\n'
-		for name, version in (("camas-extras", "0.0.1"), *(("camas", v) for v in versions))
+		for name, version in (
+			("camas-extras", "0.0.1"),
+			*(("camas", v) for v in versions),
+			("mcp", "1.24.0"),
+		)
 	)
 
 
-_EDITABLE_LOCK = '[[package]]\nname = "camas"\nsource = { editable = "." }\n'
+_EDITABLE_LOCK = (
+	'[[package]]\nname = "camas"\nsource = { editable = "." }\n\n'
+	'[[package]]\nname = "mcp"\nversion = "1.24.0"\n'
+)
 
 
 def _pinned_tasks(requirement: str) -> str:
@@ -1293,28 +1300,28 @@ def _pinned_tasks(requirement: str) -> str:
 			"uv run camas mcp init --claude",
 		),
 		(
-			{"tasks.py": _pinned_tasks("camas==0.0.1")},
+			{"tasks.py": _pinned_tasks("camas[mcp]==0.0.1")},
 			("uv",),
 			None,
-			"camas==0.0.1",
+			"camas[mcp]==0.0.1",
 			"uv run tasks.py mcp init --claude",
 		),
 		(
-			{"tasks.py": _pinned_tasks("camas>=0.0.1"), "tasks.py.lock": _lock("0.0.1")},
+			{"tasks.py": _pinned_tasks("camas[mcp]>=0.0.1"), "tasks.py.lock": _lock("0.0.1")},
 			("uv",),
 			None,
 			"0.0.1",
 			"uv run tasks.py mcp init --claude",
 		),
 		(
-			{"tasks.py": _pinned_tasks("camas>=0.0.1,<0.0.2")},
+			{"tasks.py": _pinned_tasks("camas[mcp]>=0.0.1,<0.0.2")},
 			("uvx",),
 			None,
 			"camas[mcp]>=0.0.1,<0.0.2",
 			"uvx 'camas[mcp]>=0.0.1,<0.0.2' mcp init --claude",
 		),
 		(
-			{"tasks.py": _pinned_tasks("camas==0.0.1"), "uv.lock": _lock("999.0.0")},
+			{"tasks.py": _pinned_tasks("camas[mcp]==0.0.1"), "uv.lock": _lock("999.0.0")},
 			("uv", "uvx"),
 			"uvx",
 			"camas[mcp]==0.0.1",
@@ -1346,16 +1353,16 @@ def test_write_claude_refuses_a_project_whose_camas_is_older(
 @pytest.mark.parametrize(
 	("files", "found"),
 	[
-		({"uv.lock": _lock("999.0.0"), "tasks.py": _pinned_tasks("camas==0.0.1")}, ("uv",)),
+		({"uv.lock": _lock("999.0.0"), "tasks.py": _pinned_tasks("camas[mcp]==0.0.1")}, ("uv",)),
 		({"uv.lock": _lock(version("camas"))}, ("uv",)),
 		({"uv.lock": _lock("0.0.1", version("camas"))}, ("uv",)),
 		({"uv.lock": _EDITABLE_LOCK}, ("uv",)),
-		({"tasks.py": _pinned_tasks("camas==999.0.0")}, ("uv",)),
-		({"tasks.py": _pinned_tasks("camas>999.0.0")}, ("uvx",)),
-		({"tasks.py": _pinned_tasks("camas>=0.0.1")}, ("uv",)),
-		({"tasks.py": _pinned_tasks("camas~=0.0.1")}, ("uv",)),
-		({"tasks.py": _pinned_tasks("camas")}, ("uvx",)),
-		({"tasks.py": _pinned_tasks("camas==0.0.1")}, ("camas",)),
+		({"tasks.py": _pinned_tasks("camas[mcp]==999.0.0")}, ("uv",)),
+		({"tasks.py": _pinned_tasks("camas[mcp]>999.0.0")}, ("uvx",)),
+		({"tasks.py": _pinned_tasks("camas[mcp]>=0.0.1")}, ("uv",)),
+		({"tasks.py": _pinned_tasks("camas[mcp]~=0.0.1")}, ("uv",)),
+		({"tasks.py": _pinned_tasks("camas[mcp]")}, ("uvx",)),
+		({"tasks.py": _pinned_tasks("camas[mcp]==0.0.1")}, ("camas",)),
 		({}, ("uvx",)),
 	],
 )

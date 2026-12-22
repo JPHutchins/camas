@@ -39,7 +39,6 @@ from .argv import (
 	parse_axis_values,
 	parse_matrix_kv,
 	parse_paths,
-	split_passthrough,
 )
 from .command import (
 	command_name,
@@ -51,7 +50,13 @@ from .command import (
 	run_command_cli,
 )
 from .compose import load_py_tasks_state, state_from_scope
-from .effects import default_effect_names, keyed_to_run, resolve_effects, running_under_agent
+from .effects import (
+	default_effect_names,
+	keyed_to_run,
+	resolve_effects,
+	wants_line_output,
+	wants_mcp_hint,
+)
 from .expression import parse_expression
 from .flags import add_node_flags, version_after_name
 from .format import (
@@ -65,6 +70,7 @@ from .format import (
 	print_task_trees,
 )
 from .github_matrix import emit as emit_github_matrix
+from .hook import HookArgv, from_cwd, refuse_command, split_hook
 from .init import write_starter_tasks_py
 from .params import reject_unknown_flags
 from .parser import build_parser, normalize_github_matrix, resolve_jobs
@@ -281,13 +287,13 @@ def exit_for_load_err(err: LoadErr) -> None:
 
 
 def dispatch(state: TasksState, argv: list[str] | None = None) -> None:
-	split: Final = split_passthrough(sys.argv[1:] if argv is None else argv)
+	split: Final = split_hook(sys.argv[1:] if argv is None else argv)
 	head: Final = normalize_github_matrix(split.head)
 	tasks: Mapping[str, TaskNode] = state.tasks if isinstance(state, LoadOk) else {}
 	commands: Mapping[str, Command] = state.commands if isinstance(state, LoadOk) else {}
 	head_command: Final = command_name(split.head[0], commands) if split.head else None
 
-	if running_under_agent() and not os.environ.get("CAMAS_NO_MCP_HINT") and head_command is None:
+	if wants_mcp_hint() and head_command is None and not isinstance(split, HookArgv):
 		print(mcp_cli_hint(), file=sys.stderr)
 
 	if len(split.head) >= 2 and any(a in ("-h", "--help") for a in split.head[1:]):
@@ -302,6 +308,8 @@ def dispatch(state: TasksState, argv: list[str] | None = None) -> None:
 	parser: Final = build_parser(state, camas_version=not node_version)
 
 	lenient_args: Final = parser.parse_known_args(head)[0]
+	if isinstance(split, HookArgv) and lenient_args.expression is None:
+		parser.error("hook needs a task: camas hook TASK [PATH...]")
 	if lenient_args.init:
 		strict_args = parser.parse_args(head)
 		sys.exit(write_starter_tasks_py(Path.cwd(), verbose=strict_args.verbose))
@@ -324,7 +332,7 @@ def dispatch(state: TasksState, argv: list[str] | None = None) -> None:
 					default_effect_names(
 						Config(),
 						github=os.environ.get("GITHUB_ACTIONS") == "true",
-						agent=running_under_agent(),
+						line_output=wants_line_output(),
 					),
 				)
 				sys.exit(0)
@@ -339,7 +347,7 @@ def dispatch(state: TasksState, argv: list[str] | None = None) -> None:
 			commands=commands,
 		):
 			in_github: Final = os.environ.get("GITHUB_ACTIONS") == "true"
-			in_agent: Final = running_under_agent()
+			line_output: Final = wants_line_output()
 			effective_config: Final = config if config is not None else Config()
 			camas_dir: Final = (
 				effective_config.camas_path(source.parent) if source is not None else None
@@ -364,7 +372,7 @@ def dispatch(state: TasksState, argv: list[str] | None = None) -> None:
 			)
 			args, extras = (
 				parser.parse_known_args(head)
-				if command is not None
+				if isinstance(split, HookArgv) or command is not None
 				else (parser.parse_args(head), [])
 			)
 			reject_unknown_flags(parser, extras)
@@ -412,11 +420,15 @@ def dispatch(state: TasksState, argv: list[str] | None = None) -> None:
 			if args.effects == "":
 				print_available_effects(
 					scope_effects,
-					default_effect_names(effective_config, github=in_github, agent=in_agent),
+					default_effect_names(
+						effective_config, github=in_github, line_output=line_output
+					),
 				)
 				sys.exit(0)
 
 			if command is not None:
+				if isinstance(split, HookArgv):
+					refuse_command(args.expression)
 				run_command_cli(
 					command,
 					args,
@@ -493,19 +505,20 @@ def dispatch(state: TasksState, argv: list[str] | None = None) -> None:
 				print(f"error: {format_empty_variants_error(empty_variants)}", file=sys.stderr)
 				sys.exit(2)
 
-			cli_changed: Final = (
-				to_changed(args.paths, source.parent if source is not None else Path.cwd())
-				if args.paths is not None
-				else ()
+			passthrough: Final = () if isinstance(split, HookArgv) else split.passthrough
+			hook_paths: Final = (*extras, *split.paths) if isinstance(split, HookArgv) else ()
+			cli_changed: Final = to_changed(
+				(*(args.paths or ()), *from_cwd(hook_paths)),
+				source.parent if source is not None else Path.cwd(),
 			)
 			cli_expanded: Final = expand_matrix(resolved)
-			cli_requested: Final[tuple[str, ...]] = tuple(args.paths or ())
+			cli_requested: Final[tuple[str, ...]] = (*(args.paths or ()), *hook_paths)
 			try:
 				effects = resolve_effects(
 					args.effects,
 					effective_config,
 					github=in_github,
-					agent=in_agent,
+					line_output=line_output,
 					scope_effects=scope_effects,
 					base=source.parent if source is not None else None,
 				)
@@ -532,7 +545,7 @@ def dispatch(state: TasksState, argv: list[str] | None = None) -> None:
 						effects=effects,
 						jobs=budget_jobs,
 						dry_run=args.dry_run,
-						passthrough=split.passthrough,
+						passthrough=passthrough,
 						base=source.parent if source is not None else None,
 						leaf_color=effective_config.leaf_color,
 					)
@@ -547,11 +560,7 @@ def dispatch(state: TasksState, argv: list[str] | None = None) -> None:
 			resolved = cli_observed.node
 
 			try:
-				task: Final = (
-					apply_passthrough(resolved, split.passthrough)
-					if split.passthrough
-					else resolved
-				)
+				task: Final = apply_passthrough(resolved, passthrough) if passthrough else resolved
 			except ValueError as e:
 				print(f"error: {e}", file=sys.stderr)
 				sys.exit(2)

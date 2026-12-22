@@ -166,7 +166,7 @@ camas --init
 ```python
 # /// script
 # requires-python = ">=3.10"
-# dependencies = ["camas"]
+# dependencies = ["camas[mcp]"]
 # ///
 """Project tasks — run with `camas`.
 
@@ -181,7 +181,7 @@ The `# /// script` block above is optional PEP 723 inline metadata. With
 it (plus the `__main__` block at the bottom), PEP 723-aware tools can run
 this file standalone — `uv run tasks.py`, `pipx run tasks.py` — building
 a throwaway env with camas installed; handy for non-Python projects. It is
-also where camas gets version-pinned (`dependencies = ["camas>=X.Y"]`).
+also where camas gets version-pinned (`dependencies = ["camas[mcp]>=X.Y"]`).
 Both are inert under plain `camas`; delete them if you don't want the
 standalone path.
 """
@@ -958,7 +958,45 @@ camas provides git-centric defaults -- using git porcelain for the working tree 
 echo 'exec camas check' > .git/hooks/pre-push && chmod +x .git/hooks/pre-push
 ```
 
-<!-- TODO: https://github.com/JPHutchins/camas/issues/357 -->
+Or let a git-hook runner such as [pre-commit](https://pre-commit.com) or [prek](https://github.com/j178/prek) call `camas hook TASK`, to which it appends the changed files:
+
+```yaml
+# .pre-commit-config.yaml
+minimum_pre_commit_version: 4.4.0
+default_install_hook_types:
+  - pre-commit
+  - pre-push
+repos:
+  - repo: local
+    hooks:
+      - id: lint
+        name: camas lint
+        entry: camas hook lint --
+        language: unsupported
+        require_serial: true
+        stages: [pre-commit]
+      - id: check
+        name: camas check
+        entry: camas hook check
+        language: unsupported
+        pass_filenames: false
+        always_run: true
+        stages: [pre-push]
+```
+
+<hr>
+<details><summary>Reference</summary>
+
+- `require_serial: true` is needed wherever files are passed: without it, pre-commit splits a long list of files across several camas processes at once.
+- [`Clean`](#clean) fails in a pre-commit stage, because its default check counts the staged change as drift. Give it `check="git diff --exit-code"` there, which doesn't see new files.
+- After `--`, everything is a path, so a file named like an option can't become one. Elsewhere, `--` passes arguments on to the tool.
+- Paths are relative to the current directory. Without any, the task runs whole.
+- [Path scoping](#path-scoping): what the paths do to a task
+- [Time budget](#time-budget): `entry: camas hook lint --under=5s --`. camas's options go there, before the `--`, and not in pre-commit's `args`.
+- [Environment variables](#environment-variables): `PRE_COMMIT`
+
+</details>
+<hr>
 
 > An LLM agent needs no hook: when a `github_task` is declared, `camas_list` reports it as `github_default`, so the agent runs `camas_run` with that name before pushing. The field is `null` when no `github_task` is set; camas never infers it from your CI workflow files.
 
@@ -1205,7 +1243,7 @@ pipx run tasks.py --list
 <details><summary>Reference</summary>
 
 - `camas` reads the file the same way with or without the header, so the rest of this README applies unchanged.
-- Pin camas in `dependencies`. The MCP server needs `"camas[mcp]"`; `camas mcp init` then launches it through the file, as `uv run tasks.py mcp`, when there's no `uv.lock`.
+- Pin camas in `dependencies`. The MCP server needs `"camas[mcp]"`; `camas mcp init` then launches it through the file, as `uv run tasks.py mcp`, when there's no `uv.lock`, and refuses to when the header lists plain `camas`.
 - `camas --check` warns when the header lists camas but nothing calls `run_cli`, since `uv run tasks.py` would then exit without running anything.
 - [`run_cli`](#run_cli)
 - [The MCP server](#the-mcp-server) and [Claude Code setup](#claude-code-setup): the `mcp` extra and the launcher `camas mcp init` writes
@@ -2385,13 +2423,14 @@ $ camas --help
 usage: camas [-h] [--version] [--dry-run | --github-matrix [SHAPE]] [--list] [--tree] [--check]
              [--init] [--verbose] [--effects [EFFECTS]] [--matrix KEY=VAL[,VAL...]] [--jobs N]
              [--under DURATION] [--paths PATH[,PATH...]]
-             [expression | mcp]
+             [expression | hook | mcp]
 
 A task runner with parallel execution, matrix expansion, MCP, and pluggable output effects.
 
 positional arguments:
-  expression | mcp      name of a defined task, a camas expression, or 'mcp' (trailing '-- ARGS'
-                        append to a Task's command)
+  expression | hook | mcp
+                        name of a defined task, a camas expression, 'hook TASK [PATH...]', or
+                        'mcp' (trailing '-- ARGS' append to a Task's command)
 
 options:
   -h, --help            show this help message and exit
@@ -2521,6 +2560,7 @@ Options:
 |---|---|
 | `CLAUDECODE` | `1` marks the caller as an agent: camas prints line-oriented [`Status`](#status) output instead of the live [`Termtree`](#termtree). |
 | `CAMAS_AGENT` | Any non-empty value marks the caller as an agent, the same as `CLAUDECODE=1`. |
+| `PRE_COMMIT` | `1`, as pre-commit and prek set it, selects the same line-oriented output. |
 | `CAMAS_NO_MCP_HINT` | Any non-empty value silences the banner that points an agent on the CLI to [the MCP server](#the-mcp-server). |
 | `CAMAS_JOBS` | A positive integer, the default for `--jobs`. |
 | `GITHUB_ACTIONS` | `true` selects `Status(output_mode="github")` and [`Config.github_task`](#github-actions). |

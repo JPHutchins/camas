@@ -143,7 +143,7 @@ def anonymous_config_field_warnings(scope: Mapping[str, object]) -> tuple[str, .
 	)
 
 
-RESERVED_TASK_NAMES: Final = frozenset({"mcp"})
+RESERVED_TASK_NAMES: Final = frozenset({"hook", "mcp"})
 
 
 def reject_reserved_names(tasks: Mapping[str, object]) -> None:
