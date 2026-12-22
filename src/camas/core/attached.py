@@ -28,7 +28,7 @@ from .execution import (
 	inherited_env,
 	spawn_argv,
 	spawn_cwd,
-	spawn_error_message,
+	start_error_message,
 )
 from .matrix import expand_matrix
 
@@ -294,7 +294,7 @@ def spawn(
 			cwd=cwd,
 		)
 	except (OSError, ValueError) as exc:
-		raise UnstartableCommandError(spawn_error_message(exc, argv[0], cwd)) from exc
+		raise UnstartableCommandError(start_error_message(exc, argv, cwd)) from exc
 
 
 def close_fd(fd: int | None) -> None:

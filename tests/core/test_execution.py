@@ -31,6 +31,7 @@ from camas.core.execution import (
 	run_cmd,
 	spawn_cwd,
 	spawn_error_message,
+	start_error_message,
 	step_interrupt,
 	suppress_ctrl_c_echo,
 	unusable_cwd,
@@ -1395,3 +1396,18 @@ async def test_a_failing_effect_mid_stream_still_reaps_the_child(
 			if child.poll() is None:  # pragma: no cover — only an orphaned child is still alive
 				child.kill()
 				child.wait()
+
+
+async def test_a_command_that_is_too_long_says_so() -> None:
+	result = await run(Task((sys.executable, "-c", "pass", "x" * 2_500_000)))
+	completion = result.results[0].completion
+	assert isinstance(completion, Errored)
+	assert "the command is too long for this system (2,5" in completion.message
+
+
+def test_windows_reports_a_command_that_is_too_long_as_a_missing_file() -> None:
+	class TooLongError(FileNotFoundError):
+		winerror = 206
+
+	assert "too long" in start_error_message(TooLongError(2, "No such file"), ("ruff",), None)
+	assert "no such file" in start_error_message(FileNotFoundError(2, "x"), ("ruff",), None)

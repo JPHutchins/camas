@@ -359,6 +359,23 @@ def command_argv(cmd: str | tuple[str, ...]) -> tuple[str, ...]:
 	return argv
 
 
+WINDOWS_COMMAND_TOO_LONG: Final = 206
+
+
+def start_error_message(exc: OSError | ValueError, argv: tuple[str, ...], cwd: Path | None) -> str:
+	"""
+	>>> start_error_message(OSError(errno.E2BIG, "Argument list too long"), ("ruff", "a.py"), None)
+	'the command is too long for this system (9 characters): ruff; if --paths made it so, name fewer files or a smaller folder, or run it without --paths'
+	"""
+	return (
+		f"the command is too long for this system ({len(' '.join(argv)):,} characters): {argv[0]}; "
+		"if --paths made it so, name fewer files or a smaller folder, or run it without --paths"
+		if isinstance(exc, OSError)
+		and (exc.errno == errno.E2BIG or getattr(exc, "winerror", None) == WINDOWS_COMMAND_TOO_LONG)
+		else spawn_error_message(exc, argv[0], cwd)
+	)
+
+
 def spawn_error_message(exc: OSError | ValueError, program: str, cwd: Path | None) -> str:
 	"""
 	>>> from pathlib import Path
@@ -423,7 +440,7 @@ async def _spawn_stage(
 			cwd=cwd,
 		)
 	except (OSError, ValueError) as exc:
-		raise UnstartableCommandError(spawn_error_message(exc, argv[0], cwd)) from exc
+		raise UnstartableCommandError(start_error_message(exc, argv, cwd)) from exc
 
 
 async def _lines(stream: asyncio.StreamReader) -> AsyncIterator[bytes]:
