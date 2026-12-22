@@ -316,7 +316,7 @@ def test_cli_suggests_command_names_and_skips_the_mcp_banner_for_them(
 		dispatch(state, ["flash", "--dry-run"])
 	assert "prefer the camas MCP tools" not in capsys.readouterr().err
 	with pytest.raises(SystemExit, match="0"):
-		dispatch(state, ["lint", "--paths", "flash", "--dry-run"])
+		dispatch(state, ["lint", "--paths", __file__, "--dry-run"])
 	assert "prefer the camas MCP tools" in capsys.readouterr().err
 
 

@@ -182,19 +182,19 @@ def test_expression_composes_dotted_refs() -> None:
 
 
 def test_paths_scoping_rebases_across_the_boundary() -> None:
-	r = _camas(SHOW_OUTPUT, "--paths", "web/app.py", "web.build")
+	r = _camas(SHOW_OUTPUT, "--paths", "web/tasks.py", "web.build")
 	assert r.returncode == 0
-	assert "web-build app.py" in r.stdout, r.stdout
+	assert "web-build tasks.py" in r.stdout, r.stdout
 
 
 def test_paths_outside_namespace_runs_nothing() -> None:
-	r = _camas("--paths", "services/api/x.py", "web.build")
+	r = _camas("--paths", "services/api/tasks.py", "web.build")
 	assert r.returncode == 0
 	assert "nothing to run" in r.stdout, r.stdout
 
 
 def test_scoped_run_gates_composed_child_by_its_directory() -> None:
-	r = _camas(SHOW_OUTPUT, "--paths", "libs/x.py")
+	r = _camas(SHOW_OUTPUT, "--paths", "libs/tasks.py")
 	assert r.returncode == 0
 	assert "libs-build" in r.stdout, r.stdout
 	assert "api-deploy" not in r.stdout, r.stdout
@@ -202,7 +202,7 @@ def test_scoped_run_gates_composed_child_by_its_directory() -> None:
 
 
 def test_scoped_run_gates_other_composed_child_by_its_directory() -> None:
-	r = _camas(SHOW_OUTPUT, "--paths", "services/api/x.py")
+	r = _camas(SHOW_OUTPUT, "--paths", "services/api/tasks.py")
 	assert r.returncode == 0
 	assert "api-deploy" in r.stdout, r.stdout
 	assert "libs-build" not in r.stdout, r.stdout

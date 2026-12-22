@@ -71,7 +71,7 @@ from .format import (
 	print_task_trees,
 )
 from .github_matrix import emit as emit_github_matrix
-from .hook import HookArgv, from_cwd, refuse_command, split_hook
+from .hook import HookArgv, refuse_command, split_hook
 from .init import write_starter_tasks_py
 from .params import reject_unknown_flags
 from .parser import build_parser, normalize_github_matrix, resolve_jobs
@@ -218,7 +218,11 @@ def _fix(
 	if not paths and stdin is not None and not stdin:
 		return 0
 	requested = paths or (stdin or ())
-	changed = to_changed(requested, base)
+	try:
+		changed = to_changed(requested, base, source="typed" if paths else "event")
+	except ValueError as e:
+		print(f"camas mcp fix: --paths: {e}", file=sys.stderr)
+		return 2
 	if changed is None:
 		if dry_run:
 			print(coverage_message(requested))
@@ -509,12 +513,20 @@ def dispatch(state: TasksState, argv: list[str] | None = None) -> None:
 
 			passthrough: Final = () if isinstance(split, HookArgv) else split.passthrough
 			hook_paths: Final = (*extras, *split.paths) if isinstance(split, HookArgv) else ()
-			cli_changed: Final = to_changed(
-				(*(args.paths or ()), *from_cwd(hook_paths)),
-				source.parent if source is not None else Path.cwd(),
-			)
 			cli_expanded: Final = expand_matrix(resolved)
 			cli_requested: Final[tuple[str, ...]] = (*(args.paths or ()), *hook_paths)
+			try:
+				cli_changed: Final = to_changed(
+					cli_requested,
+					source.parent if source is not None else Path.cwd(),
+					start=Path.cwd(),
+				)
+			except ValueError as e:
+				print(
+					f"error: {'camas hook' if isinstance(split, HookArgv) else '--paths'}: {e}",
+					file=sys.stderr,
+				)
+				sys.exit(2)
 			try:
 				effects = resolve_effects(
 					args.effects,

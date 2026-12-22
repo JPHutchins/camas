@@ -336,8 +336,10 @@ class RunRequest(BaseModel):
 	)
 	paths: list[str] = Field(
 		default_factory=list,
-		description="Changed paths to scope the run to (the MCP counterpart of the CLI --paths) "
-		"— an ad-hoc scoped run of an arbitrary task. Empty runs the whole task; each {paths} "
+		description="Changed paths to scope the run to (the MCP counterpart of the CLI --paths, "
+		"but relative to the project's folder; one that doesn't exist is an error, unless git "
+		"knows it as deleted) — an ad-hoc scoped run of an arbitrary task. Empty runs the whole "
+		"task; each {paths} "
 		"command is injected with the files it covers (one covering none is dropped), while a "
 		"command without {paths} can't be narrowed and always runs unless its when= excludes the "
 		"changed set. Combines with 'under': the task is scoped first, then budgeted.",
@@ -457,7 +459,9 @@ class GateRequest(BaseModel):
 
 	paths: list[str] = Field(
 		default_factory=list,
-		description="Changed paths to scope the gate to — a camas fixer subagent passes the "
+		description="Changed paths, relative to the project's folder, to scope the gate to; one that "
+		"doesn't exist is an error, unless git knows it as deleted — a camas fixer subagent passes "
+		"the "
 		"edited files. Empty gates the whole task; each {paths} command is injected with the "
 		"files it covers (one covering none is dropped), while a command without {paths} can't "
 		"be narrowed and always runs unless its when= excludes the changed set.",
@@ -495,7 +499,9 @@ class FixRequest(BaseModel):
 
 	paths: list[str] = Field(
 		default_factory=list,
-		description="Changed paths to scope the fix to — a camas fixer subagent passes the "
+		description="Changed paths, relative to the project's folder, to scope the fix to; one that "
+		"doesn't exist is an error, unless git knows it as deleted — a camas fixer subagent passes "
+		"the "
 		"edited files. Empty runs the whole fix node; each {paths} command is injected with the "
 		"files it covers (one covering none is dropped), while a command without {paths} can't "
 		"be narrowed and always runs unless its when= excludes the changed set.",

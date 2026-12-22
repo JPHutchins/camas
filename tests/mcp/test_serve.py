@@ -24,6 +24,8 @@ from camas.mcp.serve import Compat, Session
 from camas.v0.completion import Errored, Finished, Skipped, Stopped
 from camas.v0.config import Claude
 
+from ..repositories import track_files, write_files
+
 if TYPE_CHECKING:
 	from collections.abc import Callable
 
@@ -420,6 +422,7 @@ _SCOPED_DOCS = Task(("python", "-c", "print('docs')", "{paths}"), name="docs_lin
 
 
 async def test_run_call_paths_prunes_leaves_the_scope_misses(tmp_path: Path) -> None:
+	write_files(tmp_path, "src/a.py")
 	node = Parallel(_SCOPED_SRC, _SCOPED_DOCS, name="all")
 	session = _session({"all": node}, None, tmp_path, rich=True)
 	result = await serve.run_call(session, {"task": "all", "paths": ["src/a.py"]})
@@ -430,6 +433,7 @@ async def test_run_call_paths_prunes_leaves_the_scope_misses(tmp_path: Path) -> 
 
 
 async def test_run_call_paths_no_leaf_covered_runs_nothing(tmp_path: Path) -> None:
+	write_files(tmp_path, "docs/x.md")
 	session = _session({"lint": _SCOPED_SRC}, None, tmp_path)
 	result = await serve.run_call(session, {"task": "lint", "paths": ["docs/x.md"]})
 	assert result.isError is False
@@ -440,12 +444,13 @@ async def test_run_call_paths_no_leaf_covered_runs_nothing(tmp_path: Path) -> No
 async def test_run_call_paths_all_outside_repo_runs_nothing(tmp_path: Path) -> None:
 	node = Task(("python", "-c", "print('x')", "{paths}"), name="lint", paths=".")
 	session = _session({"lint": node}, None, tmp_path)
-	result = await serve.run_call(session, {"task": "lint", "paths": ["/etc/passwd"]})
+	result = await serve.run_call(session, {"task": "lint", "paths": [__file__]})
 	assert result.isError is False
 	assert "No task leaf covers" in _text(result)
 
 
 async def test_run_call_paths_dry_run_previews_scoped(tmp_path: Path) -> None:
+	write_files(tmp_path, "src/a.py")
 	node = Task(("python", "-c", "print('x')", "{paths}"), name="lint", paths=".")
 	session = _session({"lint": node}, None, tmp_path, rich=True)
 	result = await serve.run_call(session, {"task": "lint", "paths": ["src/a.py"], "dry_run": True})
@@ -454,6 +459,7 @@ async def test_run_call_paths_dry_run_previews_scoped(tmp_path: Path) -> None:
 
 
 async def test_run_call_paths_with_under_scopes_then_budgets(tmp_path: Path) -> None:
+	write_files(tmp_path, "src/a.py")
 	node = Parallel(_SCOPED_SRC, _SCOPED_DOCS, name="all")
 	session = _session({"all": node}, None, tmp_path, rich=True)
 	result = await serve.run_call(session, {"task": "all", "paths": ["src/a.py"], "under": 5.0})
@@ -462,6 +468,7 @@ async def test_run_call_paths_with_under_scopes_then_budgets(tmp_path: Path) -> 
 
 
 async def test_run_call_paths_with_under_no_leaf_covered_runs_nothing(tmp_path: Path) -> None:
+	write_files(tmp_path, "docs/x.md")
 	session = _session({"lint": _SCOPED_SRC}, None, tmp_path)
 	result = await serve.run_call(session, {"task": "lint", "paths": ["docs/x.md"], "under": 5.0})
 	assert result.isError is False
@@ -886,6 +893,7 @@ async def test_run_call_under_mid_pipe_cut_says_what_actually_happened(tmp_path:
 
 
 async def test_run_call_under_budget_drops_the_last_runnable_leaf(tmp_path: Path) -> None:
+	write_files(tmp_path, "src/x.rs")
 	_record(tmp_path, [("gen", 9.0)])
 	gen = Task("cargo clippy", name="gen")
 	sarif = Task("clippy-sarif {paths}", name="sarif", paths="docs")
@@ -900,6 +908,7 @@ async def test_run_call_under_budget_drops_the_last_runnable_leaf(tmp_path: Path
 
 async def test_run_call_under_paths_covering_nothing_attaches_the_census(tmp_path: Path) -> None:
 	"""The coverage-emptied branch reports its census like every other nothing-ran branch."""
+	write_files(tmp_path, "docs/x.md")
 	_record(tmp_path, [("check", 0.1)])
 	check = Task("check {paths}", name="check", paths="src")
 	session = _session({"p": Parallel(check, name="p")}, None, tmp_path, rich=True)
@@ -1681,7 +1690,7 @@ async def test_gate_call_runs_nothing_when_every_path_is_outside_the_repo(tmp_pa
 	(tmp_path / "sample.py").write_text("dirty")
 	config = Config(default_task=CLEAN_SAMPLE, agent=Claude(fix=SETTLES_SAMPLE))
 	session = _session({"clean": CLEAN_SAMPLE}, config, tmp_path)
-	elsewhere = str(tmp_path.parent / "elsewhere.py")
+	elsewhere = __file__
 	result = await serve.call(session, "camas_gate", {"paths": [elsewhere]})
 	assert "CONTINUE" in _text(result)
 	assert elsewhere in _text(result)
@@ -1724,6 +1733,7 @@ async def test_gate_call_names_a_fix_that_cannot_run(
 
 
 async def test_gate_call_names_a_failed_fix_as_the_author_wrote_it(tmp_path: Path) -> None:
+	write_files(tmp_path, "a.py")
 	fix = Task(("python", "-c", "raise SystemExit(3)", "{paths}"), paths=".", mutates=True)
 	session = _session({"lint": PASS}, Config(default_task=PASS, agent=Claude(fix=fix)), tmp_path)
 	text = _text(await serve.call(session, "camas_gate", {"paths": ["a.py"]}))
@@ -1906,6 +1916,7 @@ async def test_fix_call_with_registered_fix(tmp_path: Path) -> None:
 
 async def test_fix_call_with_registered_fix_and_paths(tmp_path: Path) -> None:
 	"""Fix scoped to paths runs the fix node covering those paths."""
+	write_files(tmp_path, "src/a.py")
 	cfg = Config(agent=Claude(fix=FIX_TASK))
 	session = _session({"fmt": FIX_TASK}, cfg, tmp_path)
 	result = await serve.call(session, "camas_fix", {"paths": ["src/a.py"]})
@@ -2045,6 +2056,7 @@ async def test_fix_call_prepends_version_warning(tmp_path: Path) -> None:
 async def test_fix_call_scoped_none_returns_empty_run(tmp_path: Path) -> None:
 	"""camas_fix with paths that no fix leaf covers → empty RunResponse (no-op, not an error),
 	and the text says *no fix leaf covers the paths* (distinct from no fix node registered)."""
+	write_files(tmp_path, "docs/readme.md")
 	fix_node = Task("echo {paths}", name="fmt", mutates=True, paths="src")
 	cfg = Config(agent=Claude(fix=fix_node))
 	session = _session({"fmt": fix_node}, cfg, tmp_path)
@@ -2284,6 +2296,7 @@ async def test_gate_call_records_a_failing_leaf(tmp_path: Path) -> None:
 
 
 async def test_gate_call_records_a_scopable_leaf_at_the_scope_it_ran(tmp_path: Path) -> None:
+	write_files(tmp_path, "a.py", "b.py")
 	node = Parallel(Task(("python", "-c", "pass", "{paths}"), name="lint", paths="."))
 	session = _observed_session({"all": node}, Config(default_task=node), tmp_path)
 	await serve.call(session, "camas_gate", {"paths": ["a.py", "b.py"]})
@@ -2296,6 +2309,7 @@ async def test_gate_call_records_a_leaf_that_ignores_the_paths_at_scope_zero(
 	"""Its command does not take the changed paths, so its cost does not vary with them and one
 	observation serves every change size — rather than one per bucket the project gates at.
 	"""
+	write_files(tmp_path, "a.py", "b.py")
 	node = Parallel(PASS)
 	session = _observed_session({"all": node}, Config(default_task=node), tmp_path)
 	await serve.call(session, "camas_gate", {"paths": ["a.py", "b.py"]})
@@ -2303,6 +2317,7 @@ async def test_gate_call_records_a_leaf_that_ignores_the_paths_at_scope_zero(
 
 
 async def test_gate_call_records_nothing_when_no_leaf_ran(tmp_path: Path) -> None:
+	write_files(tmp_path, "other/x.py")
 	node = Parallel(GATE_SCOPED)
 	session = _observed_session({"all": node}, Config(default_task=node), tmp_path)
 	await serve.call(session, "camas_gate", {"paths": ["other/x.py"]})
@@ -2324,6 +2339,7 @@ async def test_run_under_with_paths_reads_the_observation_it_recorded(tmp_path: 
 	the path-injected label while recording used the canonical one, so the leaf was untimed forever.
 	Two runs: the first records, the second must find it rather than call it unmeasured.
 	"""
+	write_files(tmp_path, "a.py")
 	node = Parallel(NAMELESS_SCOPED, name="check")
 	timings.ensure_camas_dir(tmp_path / ".camas")
 	session = _session({"check": node}, Config(default_task=node), tmp_path, rich=True)
@@ -2344,7 +2360,7 @@ async def test_fix_call_paths_all_outside_repo_fixes_nothing(tmp_path: Path) -> 
 	"""
 	cfg = Config(agent=Claude(fix=FIX_TASK))
 	session = _observed_session({"fmt": FIX_TASK}, cfg, tmp_path)
-	result = await serve.call(session, "camas_fix", {"paths": ["/etc/passwd"]})
+	result = await serve.call(session, "camas_fix", {"paths": [__file__]})
 	assert not result.isError
 	assert "nothing to fix" in _text(result)
 
@@ -2374,7 +2390,7 @@ async def test_run_budget_paths_all_outside_repo_runs_nothing(tmp_path: Path) ->
 	"""With a budget, unusable paths are rejected before any keying walk — nothing runs."""
 	session = _observed_session({"lint": Task("echo hi", name="lint")}, None, tmp_path)
 	result = await serve.call(
-		session, "camas_run", {"task": "lint", "paths": ["/etc/passwd"], "under": 5.0}
+		session, "camas_run", {"task": "lint", "paths": [__file__], "under": 5.0}
 	)
 	assert not result.isError
 	assert "nothing to run" in _text(result)
@@ -2526,6 +2542,7 @@ async def test_run_call_that_covers_nothing_has_the_diagnostics_of_its_mode(
 	mode: dict[str, object],
 	expected: tuple[wire.AgentEnvelope, ...] | None,
 ) -> None:
+	write_files(tmp_path, "b.txt", "../b.txt")
 	leaf = Task("python -c pass {paths}", paths=lambda _: ())
 	session = _session({"t": leaf}, None, tmp_path, rich=True)
 	result = await serve.run_call(session, {"task": "t", **scope, **budget, **mode})
@@ -2602,9 +2619,32 @@ def test_github_matrix_call_emits_an_agent_only_pipe_child_as_its_own_job(tmp_pa
 async def test_an_unnamed_leaf_keeps_its_name_in_every_scope(
 	tmp_path: Path, tool: str, budget: dict[str, float], paths: list[str]
 ) -> None:
+	write_files(tmp_path, *paths)
 	leaf = Task(("python", "-c", "print('x')", "{paths}"), paths=".")
 	session = _session({"t": Parallel(leaf)}, None, tmp_path, rich=True)
 	result = await serve.call(session, tool, {"task": "t", "paths": paths, **budget})
 	assert _leaf_names(result) == ["python -c print('x') {paths}"]
 	assert result.structuredContent is not None
 	assert result.structuredContent["leaves"][0]["command"].endswith(paths[0] if paths else ".")
+
+
+@pytest.mark.parametrize(
+	("tool", "budget"),
+	[("camas_run", {}), ("camas_run", {"under": 60.0}), ("camas_gate", {}), ("camas_fix", {})],
+)
+async def test_a_missing_path_is_an_error(
+	tmp_path: Path, tool: str, budget: dict[str, float]
+) -> None:
+	session = _session({"t": Parallel(_SCOPED_SRC)}, None, tmp_path)
+	result = await serve.call(session, tool, {"task": "t", "paths": ["typo"], **budget})
+	assert result.isError
+	assert f"{tool}: paths: no such file or folder in {tmp_path}: typo;" in _text(result)
+
+
+async def test_run_call_says_that_an_uncovered_path_is_deleted(tmp_path: Path) -> None:
+	write_files(tmp_path, "gone.py")
+	track_files(tmp_path, "gone.py")
+	(tmp_path / "gone.py").unlink()
+	session = _session({"lint": Task("ruff {paths}")}, None, tmp_path)
+	result = await serve.run_call(session, {"task": "lint", "paths": ["gone.py"]})
+	assert "No task leaf covers gone.py (deleted)" in _text(result)

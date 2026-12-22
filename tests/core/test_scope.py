@@ -13,6 +13,8 @@ from camas.core.changed import to_changed
 from camas.core.matrix import expand_matrix
 from camas.core.scope import scope_to_changed, scope_warnings, with_default_paths
 
+from ..repositories import write_files
+
 if TYPE_CHECKING:
 	from pathlib import Path
 
@@ -154,11 +156,13 @@ def test_paths_with_spaces_are_shell_quoted_in_string_command() -> None:
 def test_to_changed_drops_blank_entries(tmp_path: Path) -> None:
 	"""#132: a blank ``--paths`` entry (or a hook delivering an empty path) contributes nothing,
 	rather than resolving to ``.`` and widening a scoped run to the whole tree."""
+	write_files(tmp_path, "a.py")
 	assert to_changed(["", "  "], tmp_path) is None
 	assert to_changed(["", "a.py"], tmp_path) == ("a.py",)
 
 
 def test_to_changed_takes_each_path_as_it_is(tmp_path: Path) -> None:
+	write_files(tmp_path, "a.py,b.py", " c.py")
 	assert to_changed(["a.py,b.py", " c.py"], tmp_path) == ("a.py,b.py", " c.py")
 
 

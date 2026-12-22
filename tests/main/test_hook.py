@@ -14,6 +14,8 @@ from camas import Command, Parallel, Param, Task
 from camas.main.dispatch import dispatch
 from camas.main.state import LoadErr, LoadOk
 
+from ..repositories import write_files
+
 if TYPE_CHECKING:
 	from pathlib import Path
 
@@ -67,6 +69,7 @@ def test_every_positional_after_the_task_is_a_path(
 	argv: list[str],
 	planned: str,
 ) -> None:
+	write_files(tmp_path, "a.py", "b.py", "c.py", "-b.py", "a,b.py", "a b.py")
 	monkeypatch.chdir(tmp_path)
 	assert _hook(argv) == 0
 	assert planned in capsys.readouterr().out
@@ -75,16 +78,18 @@ def test_every_positional_after_the_task_is_a_path(
 def test_paths_are_relative_to_the_current_directory(
 	capsys: pytest.CaptureFixture[str], monkeypatch: pytest.MonkeyPatch, tmp_path: Path
 ) -> None:
+	write_files(tmp_path, "sub/a.py", "outside.py")
 	monkeypatch.chdir(tmp_path)
 	argv = ["fmt", "--dry-run", "sub/a.py", "outside.py"]
 	assert _hook(argv, source=tmp_path / "sub" / "tasks.py") == 0
 	assert "format a.py\n" in capsys.readouterr().out
 
 
-@pytest.mark.parametrize("path", ["docs/a.md", "/elsewhere/a.ts", ""])
+@pytest.mark.parametrize("path", ["docs/a.md", __file__, ""])
 def test_paths_no_leaf_covers_run_nothing(
 	capsys: pytest.CaptureFixture[str], monkeypatch: pytest.MonkeyPatch, tmp_path: Path, path: str
 ) -> None:
+	write_files(tmp_path, "docs/a.md")
 	monkeypatch.chdir(tmp_path)
 	assert _hook(["web", path]) == 0
 	assert f"No task leaf covers {path}" in capsys.readouterr().out
@@ -129,11 +134,12 @@ def test_an_agent_gets_no_mcp_hint(
 ) -> None:
 	monkeypatch.setenv("CLAUDECODE", "1")
 	monkeypatch.delenv("CAMAS_NO_MCP_HINT", raising=False)
-	assert _hook(["fmt", "--dry-run", "a.py"]) == 0
+	assert _hook(["fmt", "--dry-run", __file__]) == 0
 	assert capsys.readouterr().err == ""
 
 
 def test_pre_commit_gets_lines_and_no_agent_only_pipe(tmp_path: Path) -> None:
+	write_files(tmp_path, "a.py", "b.py")
 	(tmp_path / "tasks.py").write_text(
 		"from camas import Parallel, Pipe, Task\n"
 		"seen = Task(('python', '-c', 'import pathlib, sys; pathlib.Path(\"seen\").write_text(repr(sys.argv[1:]))', '{paths}'))\n"
@@ -164,3 +170,14 @@ def test_pre_commit_gets_lines_and_no_agent_only_pipe(tmp_path: Path) -> None:
 	assert "[seen] success" in result.stdout
 	assert "\x1b[K" not in result.stdout, "Termtree redraws"
 	assert not (tmp_path / "converted").exists()
+
+
+@pytest.mark.parametrize("path", ["typo", "../typo"])
+def test_a_missing_path_is_an_error(
+	capsys: pytest.CaptureFixture[str], monkeypatch: pytest.MonkeyPatch, tmp_path: Path, path: str
+) -> None:
+	monkeypatch.chdir(tmp_path)
+	assert _hook(["web", path]) == 2
+	assert f"error: camas hook: no such file or folder in {tmp_path}: {path};" in (
+		capsys.readouterr().err
+	)

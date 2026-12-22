@@ -342,7 +342,8 @@ def build_parser(
 		metavar="PATH[,PATH...]",
 		help="scope the run to these changed paths (repeatable): inject them into each "
 		"leaf's {paths} and drop leaves that match none (a leaf's when= predicate also "
-		"prunes on no match), e.g. camas check --paths src/a.py. "
+		"prunes on no match), e.g. camas check --paths src/a.py. Paths start at the current "
+		"folder; one that doesn't exist is an error, unless git knows it as deleted. "
 		"The camas_gate MCP tool scopes the agent fix node and the checks this way",
 	)
 	return parser

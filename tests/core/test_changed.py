@@ -3,6 +3,7 @@
 
 from __future__ import annotations
 
+import sys
 from pathlib import PurePosixPath
 from typing import TYPE_CHECKING
 
@@ -139,3 +140,54 @@ def test_a_deletion_runs_a_scope_that_names_another_target(repository: Path) -> 
 	(repository / "gone.py").unlink()
 	tests = Task("pytest {paths}", paths=lambda _: ("tests",))
 	assert _commands(repository, tests, "gone.py") == ["pytest tests"]
+
+
+def test_a_deleted_file_outside_the_project_is_left_out(repository: Path) -> None:
+	(repository / "gone.py").unlink()
+	assert to_changed(["../gone.py", "app/c.ts"], repository / "web") == ("app/c.ts",)
+	assert to_changed(["../gone.py"], repository / "web") is None
+
+
+@pytest.mark.skipif(sys.platform == "win32", reason="no such name on Windows")
+def test_a_deleted_name_can_look_like_pathspec_magic(repository: Path) -> None:
+	write_files(repository, ":x.py")
+	git(repository, "add", ".")
+	git(repository, "commit", "-m", "x")
+	git(repository, "rm", "./:x.py")
+	assert repr(to_changed([":x.py"], repository)) == repr((Deleted(":x.py"),))
+
+
+def test_a_path_that_is_too_long_is_missing(tmp_path: Path) -> None:
+	with pytest.raises(ValueError, match="no such file or folder"):
+		to_changed(["x" * 5000 + "/a.py"], tmp_path)
+
+
+@pytest.mark.skipif(sys.platform == "win32", reason="needs a privilege on Windows")
+def test_a_link_without_a_target_counts_as_changed(project: Path) -> None:
+	(project / "link").symlink_to("nowhere")
+	assert repr(to_changed(["link", "src/a.py"], project)) == repr((Deleted("link"), "src/a.py"))
+
+
+def test_a_folder_in_a_hook_event_is_no_edit(project: Path) -> None:
+	assert to_changed([".", "src", "src/a.py"], project, source="event") == ("src/a.py",)
+	assert to_changed([str(project)], project, source="event") is None
+
+
+def test_a_file_deleted_in_an_earlier_commit_is_refused_with_a_hint(repository: Path) -> None:
+	git(repository, "rm", "gone.py")
+	git(repository, "commit", "-m", "delete")
+	with pytest.raises(
+		ValueError, match=r"gone\.py; leave out a file that was deleted in an earlier"
+	):
+		to_changed(["gone.py"], repository)
+
+
+def test_a_path_with_no_folder_that_exists_is_missing(
+	project: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+	def no_folder(_path: Path) -> bool:
+		return False
+
+	monkeypatch.setattr("os.path.isdir", no_folder)
+	with pytest.raises(ValueError, match="no such file or folder"):
+		to_changed(["typo"], project)

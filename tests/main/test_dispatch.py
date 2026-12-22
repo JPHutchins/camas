@@ -17,6 +17,8 @@ from camas.core.hook_event import settled_marker
 from camas.main.dispatch import dispatch, fix_cli, mcp_cli_hint, print_interrupt_banner, run_under
 from camas.main.state import LoadOk
 
+from ..repositories import write_files
+
 if TYPE_CHECKING:
 	from collections.abc import Mapping
 	from pathlib import Path
@@ -400,6 +402,7 @@ _TIDY_FAILING = (
 def test_fix_cli_resolves_registered_fix_by_reference(
 	tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
+	write_files(tmp_path, "x.py")
 	(tmp_path / "tasks.py").write_text(_TIDY.format(scope="."))
 	monkeypatch.chdir(tmp_path)
 	assert fix_cli(["--paths", "x.py"]) == 0
@@ -409,6 +412,7 @@ def test_fix_cli_resolves_registered_fix_by_reference(
 def test_fix_cli_always_exits_zero_even_when_the_fix_node_fails(
 	tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
+	write_files(tmp_path, "x.py")
 	(tmp_path / "tasks.py").write_text(_TIDY_FAILING.format(scope="."))
 	monkeypatch.chdir(tmp_path)
 	assert fix_cli(["--paths", "x.py"]) == 0
@@ -428,6 +432,7 @@ def test_fix_cli_no_paths_runs_the_full_node(
 def test_fix_cli_reads_stdin_post_tool_batch_event(
 	tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
+	write_files(tmp_path, "x.py")
 	(tmp_path / "tasks.py").write_text(_TIDY.format(scope="."))
 	monkeypatch.chdir(tmp_path)
 	event = json.dumps({"tool_calls": [{"tool_input": {"file_path": str(tmp_path / "x.py")}}]})
@@ -518,6 +523,7 @@ def test_fix_cli_noop_without_registered_fix(
 def test_fix_cli_noop_when_scope_covers_nothing(
 	tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
+	write_files(tmp_path, "docs/readme.md")
 	(tmp_path / "tasks.py").write_text(_TIDY.format(scope="src"))
 	monkeypatch.chdir(tmp_path)
 	assert fix_cli(["--paths", "docs/readme.md"]) == 0
@@ -527,6 +533,7 @@ def test_fix_cli_noop_when_scope_covers_nothing(
 def test_fix_cli_dry_run_shows_plan(
 	tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
 ) -> None:
+	write_files(tmp_path, "x.py")
 	(tmp_path / "tasks.py").write_text(_TIDY.format(scope="."))
 	monkeypatch.chdir(tmp_path)
 	assert fix_cli(["--paths", "x.py", "--dry-run"]) == 0
@@ -538,6 +545,7 @@ def test_fix_cli_dry_run_shows_plan(
 def test_fix_cli_dry_run_no_match(
 	tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
 ) -> None:
+	write_files(tmp_path, "docs/readme.md")
 	(tmp_path / "tasks.py").write_text(_TIDY.format(scope="src"))
 	monkeypatch.chdir(tmp_path)
 	assert fix_cli(["--paths", "docs/readme.md", "--dry-run"]) == 0
@@ -545,14 +553,22 @@ def test_fix_cli_dry_run_no_match(
 	assert "No task leaf covers docs/readme.md — nothing to run." in out
 
 
-def test_dispatch_paths_scopes_to_changed(capsys: pytest.CaptureFixture[str]) -> None:
+def test_dispatch_paths_scopes_to_changed(
+	tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+	write_files(tmp_path, "src/app.py")
+	monkeypatch.chdir(tmp_path)
 	task = Task("ruff check {paths}", name="lint", paths=".")
 	with pytest.raises(SystemExit, match="0"):
 		dispatch(_state({"lint": task}), ["--dry-run", "lint", "--paths", "src/app.py"])
 	assert "ruff check src/app.py" in capsys.readouterr().out
 
 
-def test_dispatch_paths_splits_commas(capsys: pytest.CaptureFixture[str]) -> None:
+def test_dispatch_paths_splits_commas(
+	tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+	write_files(tmp_path, "a.py", "b.py", "c.py")
+	monkeypatch.chdir(tmp_path)
 	task = Task("ruff check {paths}", name="lint", paths=".")
 	with pytest.raises(SystemExit):
 		dispatch(
@@ -563,15 +579,21 @@ def test_dispatch_paths_splits_commas(capsys: pytest.CaptureFixture[str]) -> Non
 
 
 def test_dispatch_paths_never_hands_a_path_over_as_an_option(
-	capsys: pytest.CaptureFixture[str],
+	tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
 ) -> None:
+	write_files(tmp_path, "--fix", "a.py")
+	monkeypatch.chdir(tmp_path)
 	task = Task("ruff check {paths}", name="lint", paths=".")
 	with pytest.raises(SystemExit, match="0"):
 		dispatch(_state({"lint": task}), ["--dry-run", "lint", "--paths=--fix,a.py"])
 	assert "ruff check ./--fix a.py\n" in capsys.readouterr().out
 
 
-def test_dispatch_paths_no_match_skips(capsys: pytest.CaptureFixture[str]) -> None:
+def test_dispatch_paths_no_match_skips(
+	tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+	write_files(tmp_path, "src/app.py")
+	monkeypatch.chdir(tmp_path)
 	task = Task("cargo check {paths}", name="rust", paths="rust")
 	with pytest.raises(SystemExit, match="0"):
 		dispatch(_state({"rust": task}), ["rust", "--paths", "src/app.py"])
@@ -667,6 +689,7 @@ def test_fix_cli_records_at_the_scope_it_ran(
 	"""The ``PostToolBatch`` fix hook ran with ``effects=()``, so it observed nothing either —
 	the fix node's leaves were invisible to every later ``--under`` decision.
 	"""
+	write_files(tmp_path, "x.py")
 	(tmp_path / "tasks.py").write_text(_TIDY.format(scope="."))
 	monkeypatch.chdir(tmp_path)
 	timings.ensure_camas_dir(tmp_path / ".camas")
@@ -772,17 +795,18 @@ def test_run_under_reports_when_the_budget_drops_the_last_runnable_leaf(
 
 
 def test_paths_that_all_fall_outside_the_repo_run_nothing_even_under_a_budget(
-	monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+	tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
 ) -> None:
 	"""``--under`` exits before the scoping guard is reached, so a request naming only paths that
 	normalize away would have run the whole tree — the opposite of what scoping was asked for.
 	"""
 	task = Task("echo scoped {paths}", name="scoped", paths=".")
 	monkeypatch.setattr("sys.argv", ["camas"])
+	monkeypatch.chdir(tmp_path)
 	with pytest.raises(SystemExit, match="0"):
 		dispatch(
 			_state({"check": task}, Config()),
-			["check", "--paths", "/etc/passwd", "--under", "60"],
+			["check", "--paths", __file__, "--under", "60"],
 		)
 	assert "nothing to run" in capsys.readouterr().out
 
@@ -794,7 +818,7 @@ def test_fix_cli_paths_all_outside_repo_fix_nothing(
 	tree over an unrelated edit is what the scoping was asked to prevent."""
 	(tmp_path / "tasks.py").write_text(_TIDY.format(scope="."))
 	monkeypatch.chdir(tmp_path)
-	assert fix_cli(["--paths", "/etc/passwd"]) == 0
+	assert fix_cli(["--paths", __file__]) == 0
 	assert not (tmp_path / "fixed.txt").exists()
 
 
@@ -804,8 +828,8 @@ def test_fix_cli_dry_run_reports_unusable_paths(
 	"""A dry run always reports what it found — even when every path normalized away."""
 	(tmp_path / "tasks.py").write_text(_TIDY.format(scope="."))
 	monkeypatch.chdir(tmp_path)
-	assert fix_cli(["--dry-run", "--paths", "/etc/passwd"]) == 0
-	assert "No task leaf covers /etc/passwd — nothing to run." in capsys.readouterr().out
+	assert fix_cli(["--dry-run", "--paths", __file__]) == 0
+	assert f"No task leaf covers {__file__} — nothing to run." in capsys.readouterr().out
 
 
 _AGENT_ONLY_LINT = Pipe(
@@ -871,3 +895,50 @@ def test_fix_cli_collapses_an_agent_only_pipe_to_its_first_stage(
 	assert fix_cli([]) == 0
 	assert (tmp_path / "produced").exists()
 	assert not (tmp_path / "converted").exists()
+
+
+def test_paths_start_at_the_current_folder(
+	tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+	write_files(tmp_path, "pkg/sub/a.py", "sub/b.py")
+	monkeypatch.chdir(tmp_path / "pkg")
+	state = _state({"lint": Task("ruff check {paths}")})._replace(source=tmp_path / "tasks.py")
+	with pytest.raises(SystemExit, match="0"):
+		dispatch(state, ["--dry-run", "lint", "--paths", "sub"])
+	assert "ruff check pkg/sub\n" in capsys.readouterr().out
+
+
+def test_a_missing_path_is_an_error(
+	tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+	write_files(tmp_path, "a.py")
+	(tmp_path / "tasks.py").write_text(_TIDY.format(scope="."))
+	monkeypatch.chdir(tmp_path)
+	with pytest.raises(SystemExit, match="2"):
+		dispatch(_state({"lint": Task("ruff check {paths}")}), ["lint", "--paths", "a.py,typo"])
+	assert f"error: --paths: no such file or folder in {tmp_path}: typo;" in capsys.readouterr().err
+	assert fix_cli(["--paths", "typo"]) == 2
+	assert "camas mcp fix: --paths: no such file or folder" in capsys.readouterr().err
+	assert not (tmp_path / "fixed.txt").exists()
+
+
+@pytest.mark.parametrize(
+	("listed", "fixed"),
+	[(["gone.py", "x.py"], "['x.py']"), (["gone.py"], None), (["src", "."], None)],
+)
+def test_fix_cli_gets_only_the_files_of_an_event_that_exist(
+	tmp_path: Path, monkeypatch: pytest.MonkeyPatch, listed: list[str], fixed: str | None
+) -> None:
+	write_files(tmp_path, "x.py", "src/a.py")
+	(tmp_path / "tasks.py").write_text(
+		"from camas import Claude, Config, Task\n"
+		"tidy = Task(('python', '-c', 'import pathlib, sys; "
+		"pathlib.Path(\"fixed.txt\").write_text(repr(sys.argv[1:]))', '{paths}'), mutates=True)\n"
+		"_ = Config(agent=Claude(fix=tidy))\n"
+	)
+	monkeypatch.chdir(tmp_path)
+	event = {"tool_calls": [{"tool_input": {"file_path": path}} for path in listed]}
+	monkeypatch.setattr("sys.stdin", io.StringIO(json.dumps(event)))
+	assert fix_cli([]) == 0
+	written = tmp_path / "fixed.txt"
+	assert (written.read_text() if written.exists() else None) == fixed

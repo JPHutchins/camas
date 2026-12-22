@@ -744,6 +744,8 @@ The task argument is an expression as well: `camas '(lint, test)'` runs the name
 
 Task nodes that provide `{paths}` interpolation, scoped by their `paths=` argument (default `.`), can override the value of `{paths}` at runtime using the `--paths` argument. While a programmer can utilize this, it is a sophisticated feature more intended for agents, particularly the "fixer" Claude Code agents included with the camas MCP. Agents use this option to speed up their static analysis iteration loops by only checking the file trees that they are working on rather than the entire tree.
 
+`camas <task> --paths` starts at the current folder. A folder also reaches a `paths=` or `when=` string that lies inside it: `--paths web` runs a task with `paths="web/app"` on `web/app`, and the folder of the tasks file runs everything. A path that doesn't exist is an error, unless it was deleted since the last commit.
+
 For shell commands that cannot take file arguments, a broader `when=` alternative may be utilized. When `--paths` is provided, these nodes will only run when the files with the `when` argument have been changed. A `{paths}` leaf that none of the changed paths fall under is skipped, and a leaf with no scope at all, like `nix flake check` below, always runs.
 
 ```python
@@ -1685,7 +1687,8 @@ One node or a sequence of nodes; a lone `str` is a `Task`.
 PathScope: TypeAlias = Callable[[tuple[str, ...]], tuple[str, ...]]
 ```
 
-Maps the changed paths to the arguments at `{paths}`; called with `()` on a full run,
+Maps the changed paths, deleted ones included, to the arguments at `{paths}`, which leave
+the deleted ones out; called with `()` on a full run,
 and returning `()` on a scoped run skips the leaf.
 
 #### `WhenPredicate`
@@ -2472,8 +2475,10 @@ options:
   --paths PATH[,PATH...]
                         scope the run to these changed paths (repeatable): inject them into each
                         leaf's {paths} and drop leaves that match none (a leaf's when= predicate
-                        also prunes on no match), e.g. camas check --paths src/a.py. The
-                        camas_gate MCP tool scopes the agent fix node and the checks this way
+                        also prunes on no match), e.g. camas check --paths src/a.py. Paths start
+                        at the current folder; one that doesn't exist is an error, unless git
+                        knows it as deleted. The camas_gate MCP tool scopes the agent fix node and
+                        the checks this way
 
 Available Effects:
   Ctrf  — A CTRF JSON test report.
@@ -2606,7 +2611,7 @@ a leaf. For a time-boxed inner loop, pass under=<seconds> to run only the leaves
 whose recorded estimate fits — mutating leaves (formatters) first, then the
 read-only rest in parallel (a pipe kept whole for its untimed siblings runs its
 over-budget stages too); omit task to budget the project default. For an ad-hoc
-scoped run of any task, pass paths=[…] (changed files, like the CLI --paths): each
+scoped run of any task, pass paths=[…] (changed files, from the project's folder): each
 {paths} command is narrowed to the files it covers, and it combines with under
 (scope first, then budget). Compact failures-first summary by default; dry_run=true
 previews the fully-resolved plan without executing. Omit task entirely to run the
