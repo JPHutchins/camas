@@ -585,6 +585,21 @@ async def test_the_gate_hands_a_failed_agent_only_pipe_its_structured_output() -
 	]
 
 
+@pytest.mark.parametrize("changed", [(), ("a.py",)])
+async def test_an_anonymous_pipe_keeps_its_name_in_every_gate(changed: tuple[str, ...]) -> None:
+	pipe = Pipe(
+		Task(("python", "-c", "raise SystemExit(1)", "{paths}"), paths="."),
+		Task(("python", "-c", "pass"), agent_format=AgentFormat("--out {report}", "sarif")),
+	)
+	outcome = await run_gate(Parallel(pipe), changed)
+	diagnostics = to_gate_response(outcome, None, wire.GateRerun()).diagnostics
+	assert diagnostics is not None
+	assert [envelope.name for envelope in diagnostics] == [
+		"python -c raise SystemExit(1) {paths} | python -c pass",
+		"python -c raise SystemExit(1) {paths}",
+	]
+
+
 _PYPROJECT = Path("/proj/pyproject.toml")
 
 

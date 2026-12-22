@@ -1619,6 +1619,13 @@ async def test_gate_call_names_an_fix_that_exited_non_zero(tmp_path: Path) -> No
 	assert "The fix (Config.agent.fix) failed before the checks ran — fmt exited 3 —" in text
 
 
+async def test_gate_call_names_a_failed_fix_as_the_author_wrote_it(tmp_path: Path) -> None:
+	fix = Task(("python", "-c", "raise SystemExit(3)", "{paths}"), paths=".", mutates=True)
+	session = _session({"lint": PASS}, Config(default_task=PASS, agent=Claude(fix=fix)), tmp_path)
+	text = _text(await serve.call(session, "camas_gate", {"paths": ["a.py"]}))
+	assert "python -c raise SystemExit(3) {paths} exited 3" in text
+
+
 async def test_gate_call_load_error(tmp_path: Path) -> None:
 	session = Session(
 		LoadErr(source=tmp_path / "tasks.py", exception=RuntimeError("boom")), tmp_path, Compat()
@@ -2338,3 +2345,18 @@ def test_github_matrix_call_emits_an_agent_only_pipe_child_as_its_own_job(tmp_pa
 	result = serve.github_matrix_call(session, {"task": "ci"})
 	assert result.structuredContent is not None
 	assert result.structuredContent["matrix"] == {"task": ["lint", "other"]}
+
+
+@pytest.mark.parametrize(
+	("tool", "budget"), [("camas_run", {}), ("camas_run", {"under": 60.0}), ("camas_fix", {})]
+)
+@pytest.mark.parametrize("paths", [[], ["a.py"]])
+async def test_an_unnamed_leaf_keeps_its_name_in_every_scope(
+	tmp_path: Path, tool: str, budget: dict[str, float], paths: list[str]
+) -> None:
+	leaf = Task(("python", "-c", "print('x')", "{paths}"), paths=".")
+	session = _session({"t": Parallel(leaf)}, None, tmp_path, rich=True)
+	result = await serve.call(session, tool, {"task": "t", "paths": paths, **budget})
+	assert _leaf_names(result) == ["python -c print('x') {paths}"]
+	assert result.structuredContent is not None
+	assert result.structuredContent["leaves"][0]["command"].endswith(paths[0] if paths else ".")

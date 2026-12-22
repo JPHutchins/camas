@@ -42,7 +42,7 @@ from ..core.budget import (
 from ..core.completion import failed
 from ..core.exclusive import exclusive
 from ..core.execution import run
-from ..core.gate import GateOutcome, run_gate, settle, strip_agent_only_pipes
+from ..core.gate import GateOutcome, named_as_written, run_gate, settle, strip_agent_only_pipes
 from ..core.hook_event import (
 	NO_EVENT,
 	SETTLE_WAIT_S,
@@ -60,7 +60,7 @@ from ..core.matrix import (
 )
 from ..core.project import event_base, occupied, project_base, search_path
 from ..core.render import render_tree_lines, strip_ansi
-from ..core.scope import coverage_message, requested_but_unusable, scope_to_changed, to_changed
+from ..core.scope import coverage_message, requested_but_unusable, to_changed
 from ..core.task import did_you_mean, task_label
 from ..main.argv import apply_passthrough, parse_paths
 from ..main.command import command_name
@@ -749,7 +749,7 @@ async def run_for(
 	if requested_but_unusable(req.paths, changed):
 		return nothing_covered_result(session, req.paths)
 	observed = timings.observed(session.camas_dir, expanded, changed)
-	scoped = observed.node
+	scoped = named_as_written(observed)
 	if scoped is None:
 		return nothing_covered_result(session, req.paths)
 	node = apply_passthrough(scoped, tuple(req.args)) if req.args else scoped
@@ -898,7 +898,7 @@ async def execute_budgeted(
 	observed: timings.Observed,
 	summary: BudgetSummary,
 ) -> types.CallToolResult:
-	run_node: Final = observed.node
+	run_node: Final = named_as_written(observed)
 	assert run_node is not None
 	report = to_budget_report(summary)
 	if req.dry_run:
@@ -1527,9 +1527,9 @@ async def fix_for(
 			else "no fix leaf covers the paths"
 		)
 	else:
-		if prepared.node is None:  # pragma: no cover  # prepared is only set with a node
+		node: Final = named_as_written(prepared)
+		if node is None:  # pragma: no cover  # prepared is only set with a node
 			return nothing_covered_result(session, req.paths)
-		node: Final = prepared.node
 		result = await run(
 			node,
 			jobs=req.jobs,
@@ -1831,7 +1831,7 @@ def gate_dry_run_text(
 ) -> str:
 	expanded: Final = expand_matrix(node)
 	if under is None:
-		scoped = scope_to_changed(expanded, changed)
+		scoped = named_as_written(timings.observed(None, expanded, changed))
 		return coverage_message(changed) if scoped is None else path_scoped_plan_text(scoped)
 	outcome: Final = resolve_budget(
 		plan_under(expanded, under, timings.load(camas_dir), timings.scope_of(changed)),
@@ -1842,7 +1842,7 @@ def gate_dry_run_text(
 		case NothingToRun():
 			return "\n".join(outcome_lines(outcome))
 		case BudgetRun(keying=observed):
-			run_node: Final = observed.node
+			run_node: Final = named_as_written(observed)
 			assert run_node is not None
 			return "\n".join((*outcome_lines(outcome), path_scoped_plan_text(run_node)))
 		case _:

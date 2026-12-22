@@ -5,6 +5,7 @@
 
 from __future__ import annotations
 
+from dataclasses import replace
 from typing import TYPE_CHECKING
 
 from mcp import types
@@ -86,9 +87,12 @@ async def test_camas_command_collapses_an_agent_only_pipe_to_its_producer(tmp_pa
 
 
 async def test_camas_command_reports_the_paths_it_ran_with(tmp_path: Path) -> None:
-	session = _session({"scope": Command(Task(("python", "-c", "pass", "{paths}")))}, tmp_path)
+	scope = Command(Task(("python", "-c", "pass", "{paths}")))
+	session = replace(_session({"scope": scope}, tmp_path), compat=Compat())
 	result = await serve.call(session, "camas_command", {"name": "scope"})
-	assert "ok     python -c pass . (" in _text(result)
+	assert "ok     python -c pass {paths} (" in _text(result)
+	assert result.structuredContent is not None
+	assert result.structuredContent["leaves"][0]["command"] == "python -c pass ."
 
 
 async def test_camas_command_refusals_are_tool_errors(tmp_path: Path) -> None:

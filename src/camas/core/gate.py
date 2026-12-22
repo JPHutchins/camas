@@ -19,6 +19,7 @@ from .execution import run
 from .hook_event import STALE_TEMP_MAX_AGE_S
 from .matrix import expand_matrix
 from .scope import coverage_message, only_scoped
+from .task import task_label
 from .timings import observed, scope_of
 
 if sys.version_info >= (3, 11):
@@ -27,7 +28,7 @@ else:  # pragma: no cover
 	from typing_extensions import assert_never
 
 if TYPE_CHECKING:
-	from collections.abc import Mapping
+	from collections.abc import Callable, Mapping
 
 	from ..v0.task import TaskNode
 	from .budget import BudgetSummary
@@ -137,6 +138,31 @@ def with_agent_format(node: TaskNode, report_dir: Path) -> FormattedNode:
 			assert_never(node)
 
 
+def named_as_written(keying: Observed) -> TaskNode | None:
+	"""
+	>>> keying = observed(None, Task("ruff check {paths}", paths="."), ("a.py",))
+	>>> scoped = named_as_written(keying)
+	>>> scoped.name, scoped.cmd
+	('ruff check {paths}', 'ruff check a.py')
+	"""
+	original_for: Final = keying.original_for()
+	return (
+		None
+		if keying.node is None
+		else with_leaf_names(keying.node, lambda leaf: task_label(original_for.get(id(leaf), leaf)))
+	)
+
+
+def with_leaf_names(node: TaskNode, name_of: Callable[[Task], str]) -> TaskNode:
+	match node:
+		case Task():
+			return dataclasses.replace(node, name=name_of(node))
+		case Group() as group:
+			return rebuilt(group, *(with_leaf_names(child, name_of) for child in group.tasks))
+		case _:
+			assert_never(node)
+
+
 def strip_agent_only_pipes(node: TaskNode) -> TaskNode:
 	"""
 	>>> strip_agent_only_pipes(Pipe("cargo clippy", "clippy-sarif", agent_only=True)).tasks[0].cmd
@@ -207,10 +233,11 @@ async def settle(
 	if eligible is None:
 		return None
 	keying: Final = observed(camas_dir, eligible, changed)
-	if keying.node is None:
+	node: Final = named_as_written(keying)
+	if node is None:
 		return None
 	result: Final = await run(
-		keying.node,
+		node,
 		jobs=jobs,
 		base=base,
 		interactive=False,
@@ -249,7 +276,7 @@ async def run_gate(
 				final_keying, summary = keying, census
 			case _:
 				assert_never(outcome)
-	scoped = final_keying.node
+	scoped = named_as_written(final_keying)
 	assert scoped is not None
 	if uses_path_mode(scoped):
 		prune_stale_report_dirs()
