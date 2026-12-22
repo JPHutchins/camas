@@ -104,6 +104,43 @@ async def test_in_a_shared_checkout_only_the_files_it_edited_count(
 	assert "other.txt" not in blocked["reason"]
 
 
+async def test_a_project_without_git_is_gated_on_the_files_edited_in_it(
+	project: Path, tmp_path: Path
+) -> None:
+	(project / ".git").rename(tmp_path / "removed")
+	(project / "sub").mkdir()
+	mine, outside = project / "sub" / "mine.txt", tmp_path / "outside.txt"
+	for file in (mine, outside, project / "other.txt"):
+		file.write_text("BAD")
+	async with serving(project) as agent:
+		transcript = write_transcript(tmp_path / "outside.jsonl", outside)
+		assert await agent.stop(project, transcript=transcript) == {}
+		transcript = write_transcript(tmp_path / "both.jsonl", mine, outside)
+		reason = (await agent.stop(project, transcript=transcript))["reason"]
+	assert f"camas: the gate is red in {project}\n" in reason
+	assert "mine.txt: BAD" in reason
+	assert "outside.txt" not in reason
+	assert "other.txt" not in reason
+
+
+async def test_a_nested_worktree_is_not_taken_for_the_project_when_git_is_missing(
+	project: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+	nested = add_worktree(project, project / ".claude" / "worktrees" / "agent-a1")
+	(nested / "a.txt").write_text("BAD")
+	(project / "a.txt").write_text("BAD")
+
+	def missing(directory: Path, *args: str) -> None:
+		return None
+
+	monkeypatch.setattr("camas.core.checkout.git_output", missing)
+	async with serving(project) as agent:
+		transcript = write_transcript(tmp_path / "nested.jsonl", nested / "a.txt")
+		assert await agent.stop(nested, transcript=transcript) == {}
+		transcript = write_transcript(tmp_path / "main.jsonl", project / "a.txt")
+		assert "a.txt: BAD" in (await agent.stop(project, transcript=transcript))["reason"]
+
+
 async def test_a_worktree_that_is_not_its_own_is_a_shared_checkout(
 	project: Path, tmp_path: Path
 ) -> None:

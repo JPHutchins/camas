@@ -13,6 +13,7 @@ from mcp import types
 from pydantic import AliasChoices, BaseModel, Field, TypeAdapter, ValidationError
 
 from ..core.checkout import checkout_of, counterpart, has_own_work
+from ..core.project import search_path
 from ..main.parser import parse_duration
 from .scaffold import AGENT_TEMPLATES
 from .wire import GateRequest, GateResponse
@@ -134,7 +135,7 @@ def work_of(base: Path, stop: SubagentStop) -> tuple[Work, ...]:
 		path for file in edited_files(stop.transcript) if (path := stop.cwd / file).is_file()
 	)
 	projects: Final = {
-		directory: counterpart(base, directory)
+		directory: project_holding(base, directory)
 		for directory in dict.fromkeys(file.parent for file in edited)
 	}
 	return (
@@ -144,6 +145,12 @@ def work_of(base: Path, stop: SubagentStop) -> tuple[Work, ...]:
 			for project in dict.fromkeys(projects.values())
 			if project is not None and Work(project) not in whole
 		),
+	)
+
+
+def project_holding(base: Path, directory: Path) -> Path | None:
+	return counterpart(base, directory) or (
+		base if checkout_of(base) is None and base in search_path(directory.resolve()) else None
 	)
 
 

@@ -732,7 +732,7 @@ A subagent that works in its own git worktree gets its own gate, and it can't re
 
 Its MCP calls run in that worktree. camas starts there the way your `.mcp.json` starts it, with the absolute paths into your checkout, in its arguments and environment variables, replaced by the same paths in the worktree. Only a single path or a list like `PATH` is replaced: a comma-separated list, for example, still points into your checkout. If that worktree has no camas to start, the call is an error that asks for its environment to be created.
 
-A subagent that shares your checkout is gated on the files that it edited. Before that gate, only the fix commands that take `{paths}` run. A check that takes no paths still covers the whole tree.
+A subagent that shares your checkout, or works in a project without git, is gated on the files that it edited. Before that gate, only the fix commands that take `{paths}` run. A check that takes no paths still covers the whole tree.
 
 Every MCP tool also takes a `root`, the path of any worktree of the repository.
 
