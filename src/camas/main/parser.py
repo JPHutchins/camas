@@ -28,7 +28,7 @@ from .effects import (
 	default_effect_names,
 	format_effects_expr,
 	resolve_default_effects,
-	running_under_agent,
+	wants_line_output,
 )
 from .format import (
 	format_available_effects,
@@ -48,15 +48,19 @@ if TYPE_CHECKING:
 	from ..v0.task import TaskNode
 
 
-def effects_help(config: Config, *, github: bool, agent: bool = False) -> str:
+def effects_help(config: Config, *, github: bool, line_output: bool = False) -> str:
 	"""
 	>>> effects_help(Config(), github=False)
 	"tuple of Effect instances; pass with no value to list available Effects (default: (Termtree(),); (Status(output_mode='github'),) under GITHUB_ACTIONS=true)"
 	>>> effects_help(Config(), github=True)
 	"tuple of Effect instances; pass with no value to list available Effects (default: (Status(output_mode='github'),); (Termtree(),) off GitHub Actions)"
 	"""
-	active = format_effects_expr(resolve_default_effects(config, github=github, agent=agent))
-	other = format_effects_expr(resolve_default_effects(config, github=not github, agent=agent))
+	active = format_effects_expr(
+		resolve_default_effects(config, github=github, line_output=line_output)
+	)
+	other = format_effects_expr(
+		resolve_default_effects(config, github=not github, line_output=line_output)
+	)
 	where = "under GITHUB_ACTIONS=true" if not github else "off GitHub Actions"
 	default = active if active == other else f"{active}; {other} {where}"
 	return (
@@ -69,11 +73,11 @@ def positional_help(config: Config, *, github: bool, color: bool = False) -> str
 	"""
 	>>> from camas import Task
 	>>> positional_help(Config(default_task=Task("echo hi", name="greet")), github=False)
-	"name of a defined task, a camas expression, or 'mcp' (trailing '-- ARGS' append to a Task's command); with no argument, runs greet"
+	"name of a defined task, a camas expression, 'hook TASK [PATH...]', or 'mcp' (trailing '-- ARGS' append to a Task's command); with no argument, runs greet"
 	>>> positional_help(Config(), github=False)
-	"name of a defined task, a camas expression, or 'mcp' (trailing '-- ARGS' append to a Task's command)"
+	"name of a defined task, a camas expression, 'hook TASK [PATH...]', or 'mcp' (trailing '-- ARGS' append to a Task's command)"
 	"""
-	base = "name of a defined task, a camas expression, or 'mcp' (trailing '-- ARGS' append to a Task's command)"
+	base = "name of a defined task, a camas expression, 'hook TASK [PATH...]', or 'mcp' (trailing '-- ARGS' append to a Task's command)"
 	bare = config.bare_task(github=github)
 	if bare is None:
 		return base
@@ -157,7 +161,7 @@ class CamasArgumentParser(argparse.ArgumentParser):
 			else Config()
 		)
 		github = os.environ.get("GITHUB_ACTIONS") == "true"
-		agent = running_under_agent()
+		line_output = wants_line_output()
 		bare = config.bare_task(github=github)
 		sections = [super().format_help().rstrip()]
 		match self.state:
@@ -188,7 +192,9 @@ class CamasArgumentParser(argparse.ArgumentParser):
 		effects_listing = format_available_effects(
 			color=color,
 			scope_effects=effects,
-			default_effect_names=default_effect_names(config, github=github, agent=agent),
+			default_effect_names=default_effect_names(
+				config, github=github, line_output=line_output
+			),
 		)
 		if effects_listing:
 			sections.append(effects_listing)
@@ -223,7 +229,7 @@ def build_parser(
 		state.config if isinstance(state, LoadOk) and state.config is not None else Config()
 	)
 	github: Final = os.environ.get("GITHUB_ACTIONS") == "true"
-	agent: Final = running_under_agent()
+	line_output: Final = wants_line_output()
 	parser: Final = CamasArgumentParser(
 		prog="camas",
 		description="A task runner with parallel execution, matrix expansion, MCP, and pluggable output effects.",
@@ -296,7 +302,7 @@ def build_parser(
 		nargs="?",
 		default=None,
 		const="",
-		help=effects_help(config, github=github, agent=agent),
+		help=effects_help(config, github=github, line_output=line_output),
 	)
 	parser.add_argument(
 		"--matrix",
@@ -410,4 +416,4 @@ def is_reserved_axis(name: str) -> bool:
 
 
 def expression_metavar(tasks: Mapping[str, TaskNode] | None) -> str:
-	return "task | expression | mcp" if tasks else "expression | mcp"
+	return "task | expression | hook | mcp" if tasks else "expression | hook | mcp"

@@ -20,6 +20,7 @@ PINNED: Final = {
 	"PYTHONUTF8": "1",
 	"CLAUDECODE": "",
 	"CAMAS_AGENT": "",
+	"PRE_COMMIT": "",
 	"CAMAS_NO_MCP_HINT": "1",
 	"GITHUB_ACTIONS": "",
 }

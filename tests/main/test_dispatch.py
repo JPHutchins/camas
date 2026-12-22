@@ -562,6 +562,15 @@ def test_dispatch_paths_splits_commas(capsys: pytest.CaptureFixture[str]) -> Non
 	assert "ruff check a.py b.py c.py" in capsys.readouterr().out
 
 
+def test_dispatch_paths_never_hands_a_path_over_as_an_option(
+	capsys: pytest.CaptureFixture[str],
+) -> None:
+	task = Task("ruff check {paths}", name="lint", paths=".")
+	with pytest.raises(SystemExit, match="0"):
+		dispatch(_state({"lint": task}), ["--dry-run", "lint", "--paths=--fix,a.py"])
+	assert "ruff check ./--fix a.py\n" in capsys.readouterr().out
+
+
 def test_dispatch_paths_no_match_skips(capsys: pytest.CaptureFixture[str]) -> None:
 	task = Task("cargo check {paths}", name="rust", paths="rust")
 	with pytest.raises(SystemExit, match="0"):

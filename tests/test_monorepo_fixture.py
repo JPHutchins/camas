@@ -24,7 +24,7 @@ def _camas(
 	env = {
 		k: v
 		for k, v in os.environ.items()
-		if k not in ("CLAUDECODE", "CAMAS_AGENT", "GITHUB_ACTIONS")
+		if k not in ("CLAUDECODE", "CAMAS_AGENT", "PRE_COMMIT", "GITHUB_ACTIONS")
 	}
 	env["NO_COLOR"] = "1"
 	if github:

@@ -2385,13 +2385,14 @@ $ camas --help
 usage: camas [-h] [--version] [--dry-run | --github-matrix [SHAPE]] [--list] [--tree] [--check]
              [--init] [--verbose] [--effects [EFFECTS]] [--matrix KEY=VAL[,VAL...]] [--jobs N]
              [--under DURATION] [--paths PATH[,PATH...]]
-             [expression | mcp]
+             [expression | hook | mcp]
 
 A task runner with parallel execution, matrix expansion, MCP, and pluggable output effects.
 
 positional arguments:
-  expression | mcp      name of a defined task, a camas expression, or 'mcp' (trailing '-- ARGS'
-                        append to a Task's command)
+  expression | hook | mcp
+                        name of a defined task, a camas expression, 'hook TASK [PATH...]', or
+                        'mcp' (trailing '-- ARGS' append to a Task's command)
 
 options:
   -h, --help            show this help message and exit

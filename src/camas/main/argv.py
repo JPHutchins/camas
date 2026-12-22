@@ -164,6 +164,8 @@ def camas_task_arg(cmd: str | tuple[str, ...]) -> str | None:
 	True
 	>>> camas_task_arg("camas mcp fix") is None
 	True
+	>>> camas_task_arg("camas hook precommit"), camas_task_arg("camas hook") is None
+	('precommit', True)
 	>>> camas_task_arg("echo camas lint") is None
 	True
 	>>> camas_task_arg(("camas", "check"))
@@ -178,6 +180,7 @@ def camas_task_arg(cmd: str | tuple[str, ...]) -> str | None:
 	for i, token in enumerate(tokens):
 		if PurePath(token).stem != "camas" or not _invoked_at(tokens, i):
 			continue
-		arg = tokens[i + 1] if i + 1 < len(tokens) else ""
+		after = tokens[i + 1 :]
+		arg = next(iter(after[1:] if after[:1] == ("hook",) else after), "")
 		return arg if arg != "mcp" and NAME_LIKE.match(arg) else None
 	return None
