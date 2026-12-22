@@ -1,6 +1,4 @@
 {
-  description = "camas — task runner with parallel execution, matrix expansion, and pluggable output effects";
-
   inputs.nixpkgs.url = "github:nixos/nixpkgs/nixos-unstable";
 
   outputs =
