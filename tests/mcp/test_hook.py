@@ -51,6 +51,25 @@ async def test_a_green_worktree_passes_while_the_main_checkout_is_red(
 		assert await agent.stop(linked) == {}
 
 
+async def test_a_broken_worktree_is_not_gated_on_the_main_checkouts_code(
+	project: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+	(project / "src").mkdir()
+	(project / "src" / "camas_test_module.py").write_text("works = True\n")
+	(project / "tasks.py").write_text(
+		"from camas import Config, Task\n"
+		"check = Task(('python', '-c', 'import camas_test_module as m; assert m.works'))\n"
+		"_ = Config(default_task=check)\n"
+	)
+	git(project, "add", ".")
+	git(project, "commit", "-m", "module")
+	own = add_worktree(project, tmp_path / "agent-a1")
+	(own / "src" / "camas_test_module.py").write_text("works = False\n")
+	monkeypatch.setenv("PYTHONPATH", str(project / "src"))
+	async with serving(project) as agent:
+		assert "AssertionError" in (await agent.stop(own))["reason"]
+
+
 async def test_an_untouched_worktree_is_not_gated(
 	project: Path, tmp_path: Path, capfd: pytest.CaptureFixture[str]
 ) -> None:

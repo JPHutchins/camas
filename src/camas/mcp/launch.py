@@ -67,24 +67,28 @@ def moves_to_top(base: Path, project: Path) -> tuple[Move, ...]:
 	)
 
 
+_USER_DIRECTORY_RE: Final = re.compile(r"HOME|USERPROFILE|XDG_\w+")
+
+
 def entry_launch(
 	entry: ServerEntry, directory: Move, *, checkout: Move, project: Path
 ) -> Launch | Unstartable:
 	variables: Final = {**os.environ, "CLAUDE_PROJECT_DIR": str(directory.theirs)}
-	declared: Final = {key: expanded(value, variables) for key, value in entry.env.items()}
-	path: Final = os.pathsep.join(
-		moved(checkout, item)
-		for item in {**variables, **declared}.get("PATH", os.defpath).split(os.pathsep)
-	)
-	environment: Final = moved(checkout, {**variables, **declared}.get("VIRTUAL_ENV", ""))
+	environment: Final = {
+		key: value if _USER_DIRECTORY_RE.fullmatch(key) else moved_paths(checkout, value)
+		for key, value in {
+			**variables,
+			**{key: expanded(value, variables) for key, value in entry.env.items()},
+		}.items()
+	}
+	args: Final = tuple(moved_argument(checkout, expanded(arg, variables)) for arg in entry.args)
 	command: Final = moved(checkout, expanded(entry.command, variables))
-	program: Final = found_program(command, directory.theirs, path)
+	program: Final = found_program(command, directory.theirs, environment.get("PATH", os.defpath))
 	if program is None:
 		return Unstartable(
 			f"{checkout.theirs} lacks {command!r}, which starts its camas server.\n"
 			f"Create the project's environment in that checkout, as in {checkout.ours}."
 		)
-	args: Final = tuple(expanded(arg, variables) for arg in entry.args)
 	return structured(
 		Launch(
 			program,
@@ -92,13 +96,11 @@ def entry_launch(
 			directory.theirs,
 			project,
 			env={
-				**{key: value for key, value in declared.items() if key != "VIRTUAL_ENV"},
-				**(
-					{"VIRTUAL_ENV": environment}
-					if environment and Path(environment).is_dir()
-					else {}
-				),
-				"PATH": path,
+				**{
+					key: value
+					for key, value in environment.items()
+					if key != "VIRTUAL_ENV" or (value and Path(value).is_dir())
+				},
 				"CLAUDE_PROJECT_DIR": str(directory.theirs if names_root(args) else project),
 				"CAMAS_PROJECT_DIR": str(project),
 			},
@@ -108,18 +110,76 @@ def entry_launch(
 	)
 
 
+_ARGUMENT_RE: Final = re.compile(r"((?:[\w.-]+=)?)(.+)", re.DOTALL)
+
+
+def moved_argument(move: Move, argument: str) -> str:
+	return _ARGUMENT_RE.sub(
+		lambda found: f"{found[1]}{moved_paths(move, found[2])}", argument, count=1
+	)
+
+
+_URL_RE: Final = re.compile(r"(?:^|[^\w+./-])[A-Za-z][\w+.-]+://")
+
+
+def moved_paths(move: Move, value: str) -> str:
+	return (
+		value
+		if _URL_RE.search(value)
+		else os.pathsep.join(moved(move, path) for path in value.split(os.pathsep))
+	)
+
+
 def moved(move: Move, path: str) -> str:
-	"""An absolute path that lies in `move.ours`, moved. The checkouts may be nested, so the nearest
-	one around the path is the one it lies in.
-	"""
+	"""The checkouts may be nested, so a path lies in the nearest one around it."""
 	normal: Final = Path(os.path.normpath(path))
 	if not normal.is_absolute():
 		return path
 	top: Final = next((p for p in (normal, *normal.parents) if p.resolve() in move), None)
+	if top is None or top.resolve() != move.ours or holds_another(top, normal):
+		return path
+	end: Final = end_of(top, path)
+	return path if end is None else f"{move.theirs}{path[end:]}"
+
+
+_SEPARATOR_RE: Final = re.compile(rf"[/{re.escape(os.sep)}]")
+
+
+def end_of(top: Path, path: str) -> int | None:
+	"""
+	>>> [
+	...     path[end_of(Path("/app"), path) :]
+	...     for path in ("/app", "/app/", "/x/../app/a", "/app/run a/../b //c")
+	... ]
+	['', '/', '/a', '/run a/../b //c']
+	>>> [end_of(Path("/app"), path) for path in ("/app/../app/a", "/app/run ../../../app/data")]
+	[None, None]
+	>>> end_of(Path("/"), "/app")
+	0
+	"""
+	if top == top.parent:
+		return len(top.drive)
+	ends: Final = (*(found.start() for found in _SEPARATOR_RE.finditer(path)), len(path))
+	inside: Final = tuple(Path(os.path.normpath(path[:end])).is_relative_to(top) for end in ends)
+	entry: Final = inside.index(True)
+	return ends[entry] if all(inside[entry:]) else None
+
+
+def holds_another(top: Path, path: Path) -> bool:
+	"""
+	>>> [
+	...     holds_another(Path("/app"), Path(path))
+	...     for path in ("/app/a,/app/b", "/app/a --to /app", "/app/cc -I/app/include")
+	... ]
+	[True, True, True]
+	>>> [
+	...     holds_another(Path("/app"), Path(path))
+	...     for path in ("/app/src/app", "/app/c++/app", "/app/a,/apple")
+	... ]
+	[False, False, False]
+	"""
 	return (
-		str(move.theirs / normal.relative_to(top))
-		if top is not None and top.resolve() == move.ours
-		else path
+		re.search(rf"(?:[\s,;:=|'\"]|\s-\w){re.escape(str(top))}(?![\w.-])", str(path)) is not None
 	)
 
 
