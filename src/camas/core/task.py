@@ -77,9 +77,9 @@ def reject_agent_only_pipes(node: TaskNode) -> None:
 	labels = agent_only_pipe_labels(node)
 	if labels:
 		raise ValueError(
-			f"agent_only Pipe {', '.join(repr(label) for label in labels)} reached a run outside "
-			"the gate's checks; collapse it with strip_agent_only_pipes, or pass "
-			"whole_agent_only_pipes=True as the gate's checks do"
+			f"agent_only Pipe {', '.join(repr(label) for label in labels)} reached a run that is "
+			"not an agent's; collapse it with strip_agent_only_pipes, or pass "
+			"whole_agent_only_pipes=True as camas_run and the gate do"
 		)
 
 

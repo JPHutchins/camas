@@ -172,8 +172,10 @@ def test_strip_agent_only_pipes_collapses_to_the_first_stage() -> None:
 	assert strip_agent_only_pipes(Pipe("a", "b")) == Pipe("a", "b")
 
 
-async def test_run_refuses_an_agent_only_pipe_outside_the_gate() -> None:
-	with pytest.raises(ValueError, match="agent_only Pipe 'lint' reached a run outside the gate"):
+async def test_run_refuses_an_agent_only_pipe_outside_an_agent_run() -> None:
+	with pytest.raises(
+		ValueError, match="agent_only Pipe 'lint' reached a run that is not an agent's"
+	):
 		await run(Pipe(Task(DRAIN), Task(DRAIN), agent_only=True, name="lint"))
 
 
@@ -183,6 +185,21 @@ async def test_run_names_an_unnamed_agent_only_pipe_by_its_stages() -> None:
 			Sequential(Pipe(Task("producer"), Task("converter"), agent_only=True)),
 			jobs=1,
 		)
+
+
+@pytest.mark.parametrize("values", [("1", "2"), ()])
+async def test_run_names_a_matrixed_agent_only_pipe_as_its_author_did(
+	values: tuple[str, ...],
+) -> None:
+	lint = Pipe("a {X}", "b", agent_only=True, name="lint")
+	with pytest.raises(ValueError, match="agent_only Pipe 'lint' reached"):
+		await run(Parallel(lint, matrix={"X": values}), jobs=1)
+
+
+async def test_run_refuses_an_agent_only_pipe_under_empty_variants() -> None:
+	lint = Pipe("a {X}", "b", agent_only=True, name="lint")
+	with pytest.raises(ValueError, match="agent_only Pipe 'lint' reached"):
+		await run(Parallel(lint, variants=()), jobs=1)
 
 
 async def test_run_keeps_an_agent_only_pipe_whole_when_the_caller_opts_in() -> None:
