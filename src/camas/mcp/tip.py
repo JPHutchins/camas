@@ -5,6 +5,7 @@ from __future__ import annotations
 
 from typing import TYPE_CHECKING
 
+from ..core.completion import failed
 from .envelope import has_failure_without_agent_format, has_truncation_agent_format_can_change
 
 if TYPE_CHECKING:
@@ -26,6 +27,34 @@ def agent_format_tip(
 		and has_truncation_agent_format_can_change(node, result, report_paths, diagnostics),
 		any_failing_without_agent_format=has_failure_without_agent_format(node, result),
 	)
+
+
+def fix_note(unsatisfiable: str | None, settled: RunResult | None) -> str | None:
+	"""
+	>>> fix_note(None, None) is None
+	True
+	"""
+	failures = tuple(
+		f"{result.name} exited {result.completion.returncode}"
+		for result in (settled.results if settled is not None else ())
+		if failed(result)
+	)
+	notes = (
+		*(
+			(f"The fix (Config.agent.fix) could not run in full — {unsatisfiable}.",)
+			if unsatisfiable is not None
+			else ()
+		),
+		*(
+			(
+				f"The fix (Config.agent.fix) failed before the checks ran — {', '.join(failures)} —"
+				" so some of its fixes may not have applied; camas_gate settles it again.",
+			)
+			if failures
+			else ()
+		),
+	)
+	return "\n".join(notes) or None
 
 
 def improve_loop_nudge(*, any_truncated: bool, any_failing_without_agent_format: bool) -> str:

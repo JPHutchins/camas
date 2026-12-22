@@ -37,7 +37,6 @@ from ..core.budget import (
 	resolve_budget,
 	summary_lines,
 )
-from ..core.completion import failed
 from ..core.exclusive import exclusive
 from ..core.gate import GateOutcome, named_as_written, run_gate, settle, strip_agent_only_pipes
 from ..core.hook_event import (
@@ -111,7 +110,7 @@ from .route import (
 	with_root,
 	without_root,
 )
-from .tip import agent_format_tip
+from .tip import agent_format_tip, fix_note
 from .versions import running_version, version_satisfies
 
 if sys.version_info >= (3, 11):
@@ -123,7 +122,6 @@ if TYPE_CHECKING:
 	from collections.abc import Iterable, Mapping
 
 	from ..core.budget import BudgetSummary, OverBudget
-	from ..core.completion import RunResult
 	from ..v0.task import TaskNode
 	from .forward import Launch
 	from .route import Destination
@@ -1319,8 +1317,9 @@ async def gate_for(
 		nothing: Final = GateOutcome("green", None, None, None, coverage_message(req.paths))
 		resp = to_gate_response(nothing, None, rerun)
 		return success(with_warning(session, gate_text(resp)), resp, session.compat)
+	fix = config.gate_fix() if config is not None else None
 	settled = await settle(
-		config.gate_fix() if config is not None else None,
+		fix,
 		changed,
 		camas_dir=session.camas_dir,
 		jobs=req.jobs,
@@ -1339,29 +1338,15 @@ async def gate_for(
 	)
 	record_gate(session.camas_dir, outcome)
 	budget = to_budget_report(outcome.budget) if outcome.budget is not None else None
-	resp = to_gate_response(outcome, budget, rerun)
+	resp = to_gate_response(
+		outcome, budget, rerun, fix_note(unsatisfiable_message(fix) if fix else None, settled)
+	)
 	nudge = (
 		agent_format_tip(outcome.node, outcome.result, outcome.report_paths, resp.diagnostics)
 		if outcome.node is not None and outcome.result is not None
 		else ""
 	)
-	return success(
-		with_warning(session, gate_text(resp) + settle_note(settled) + nudge), resp, session.compat
-	)
-
-
-def settle_note(settled: RunResult | None) -> str:
-	failures: Final = tuple(
-		f"{result.name} exited {result.completion.returncode}"
-		for result in (settled.results if settled is not None else ())
-		if failed(result)
-	)
-	if not failures:
-		return ""
-	return (
-		f"\n\nThe fix (Config.agent.fix) failed before the checks ran — {', '.join(failures)} —"
-		" so some of its fixes may not have applied; camas_gate settles it again."
-	)
+	return success(with_warning(session, gate_text(resp) + nudge), resp, session.compat)
 
 
 async def fix_call(session: Session, arguments: dict[str, Any]) -> types.CallToolResult:
@@ -1542,6 +1527,8 @@ def gate_text(resp: wire.GateResponse) -> str:
 				" the fix first)",
 			]
 		)
+	if resp.fix_note is not None:
+		lines.extend(["", resp.fix_note])
 	return "\n".join(lines)
 
 

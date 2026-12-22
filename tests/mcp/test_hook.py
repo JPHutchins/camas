@@ -45,6 +45,14 @@ async def test_a_red_worktree_blocks_its_subagent_once(project: Path, tmp_path: 
 	assert (linked / "a.txt").read_text() == "BAD pretty"
 
 
+async def test_a_blocked_subagent_learns_that_the_fix_failed(project: Path, tmp_path: Path) -> None:
+	linked = add_worktree(project, tmp_path / "agent-a1")
+	(linked / "a.txt").write_text("BAD")
+	(linked / "fix.py").write_text("raise SystemExit(3)")
+	async with serving(project) as agent:
+		assert "The fix (Config.agent.fix) failed" in (await agent.stop(linked))["reason"]
+
+
 async def test_a_green_worktree_passes_while_the_main_checkout_is_red(
 	project: Path, tmp_path: Path
 ) -> None:

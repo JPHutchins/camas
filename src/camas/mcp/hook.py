@@ -267,7 +267,13 @@ async def residual_in(work: Work, under: float, gate: GateCall) -> str | None:
 			if only_missing_tools(verdict.diagnostics or ()):
 				print(f"camas mcp: no gate in {work.project}: {residual}", file=sys.stderr)
 				return None
-			return f"camas: the gate is red in {work.project}\n\n{residual}"
+			return "\n\n".join(
+				(
+					f"camas: the gate is red in {work.project}",
+					residual,
+					*((verdict.fix_note,) if verdict.fix_note is not None else ()),
+				)
+			)
 		case _:
 			assert_never(verdict.decision)
 

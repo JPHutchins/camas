@@ -275,7 +275,10 @@ def to_wire(completion: Completion, output: tuple[str, ...]) -> wire.Completion:
 
 
 def to_gate_response(
-	outcome: GateOutcome, budget: wire.BudgetReport | None, rerun: wire.GateRerun
+	outcome: GateOutcome,
+	budget: wire.BudgetReport | None,
+	rerun: wire.GateRerun,
+	fix_note: str | None = None,
 ) -> wire.GateResponse:
 	diagnostics = (
 		agent_envelopes(outcome.node, outcome.result, outcome.report_paths, outcome.logs)
@@ -290,5 +293,6 @@ def to_gate_response(
 		diagnostics=diagnostics,
 		budget=budget,
 		nothing_ran=outcome.nothing_ran,
+		fix_note=fix_note,
 		rerun=rerun,
 	)

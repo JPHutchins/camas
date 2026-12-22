@@ -1697,6 +1697,32 @@ async def test_gate_call_names_an_fix_that_exited_non_zero(tmp_path: Path) -> No
 	assert "The fix (Config.agent.fix) failed before the checks ran — fmt exited 3 —" in text
 
 
+@pytest.mark.parametrize(
+	("fix", "cause"),
+	[
+		(
+			Parallel(Task("fmt {PY}", mutates=True), matrix={"PY": ()}),
+			"matrix axis 'PY' is required but unset",
+		),
+		(Parallel(Task("fmt {PY}", mutates=True), variants=()), "variants"),
+	],
+)
+@pytest.mark.parametrize(("check", "decision"), [(PASS, "continue"), (FAIL, "block")])
+async def test_gate_call_names_a_fix_that_cannot_run(
+	tmp_path: Path, fix: TaskNode, cause: str, check: Task, decision: str
+) -> None:
+	config = Config(default_task=check, agent=Claude(fix=fix))
+	session = _session({"check": check}, config, tmp_path, rich=True)
+	result = await serve.call(session, "camas_gate", {})
+	resp = wire.GateResponse.model_validate(result.structuredContent)
+	assert resp.decision == decision
+	assert resp.fix_note is not None
+	assert cause in resp.fix_note
+	assert resp.fix_note in _text(result)
+	refusal = _text(await serve.call(session, "camas_fix", {}))
+	assert refusal.removeprefix("camas_fix: nothing to fix — ") in resp.fix_note
+
+
 async def test_gate_call_names_a_failed_fix_as_the_author_wrote_it(tmp_path: Path) -> None:
 	fix = Task(("python", "-c", "raise SystemExit(3)", "{paths}"), paths=".", mutates=True)
 	session = _session({"lint": PASS}, Config(default_task=PASS, agent=Claude(fix=fix)), tmp_path)

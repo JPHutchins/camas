@@ -555,6 +555,9 @@ class GateResponse(BaseModel):
 	nothing_ran: str | None = None
 	"""Why nothing ran, when nothing did — the cause line the other surfaces print, carried to
 	the agent-facing text."""
+	fix_note: str | None = None
+	"""Why the autofix that runs before the checks may have left something unfixed: it failed, or
+	some of it could not run."""
 	rerun: GateRerun
 	"""The invocation that produced this verdict — the handle to re-gate the same scope."""
 
