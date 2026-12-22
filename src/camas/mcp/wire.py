@@ -24,7 +24,7 @@ class Finished(BaseModel):
 
 
 class Skipped(BaseModel):
-	"""A leaf skipped because a prior Sequential step failed; it never ran."""
+	"""A leaf that never ran because of another leaf's outcome."""
 
 	type: Literal["skipped"] = "skipped"
 	returncode: int
@@ -32,7 +32,7 @@ class Skipped(BaseModel):
 
 
 class Stopped(BaseModel):
-	"""A leaf interrupted by a signal before it finished."""
+	"""A leaf that belongs to a run or pipe that camas stopped."""
 
 	type: Literal["stopped"] = "stopped"
 	returncode: int
