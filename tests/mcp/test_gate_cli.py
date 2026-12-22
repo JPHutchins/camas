@@ -221,7 +221,7 @@ def test_nudge_text_quotes_diagnostics() -> None:
 	)
 	text = serve.nudge_text(resp)
 	assert "lint (exit 1, raw)" in text
-	assert "… earlier output truncated" in text
+	assert "… truncated" in text
 	assert "camas-lint-fixer-sonnet" in text
 
 
@@ -501,13 +501,19 @@ def test_gate_text_marks_truncated_diagnostic() -> None:
 		residual_class="needs_reasoning",
 		diagnostics=(
 			wire.AgentEnvelope(
-				name="lint", exit_code=1, output_kind="raw", payload="x", truncated=True
+				name="lint",
+				exit_code=1,
+				output_kind="raw",
+				payload="x",
+				truncated=True,
+				output="why",
+				log="/l/lint.log",
 			),
 		),
 		rerun=wire.GateRerun(root="."),
 	)
 	text = serve.gate_text(resp)
-	assert "… earlier output truncated" in text
+	assert "    … truncated\n    output:\n      why\n    full log: /l/lint.log" in text
 	assert "Re-gate this scope" in text
 
 

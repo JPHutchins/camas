@@ -15,6 +15,7 @@ from mcp.shared.memory import create_connected_server_and_client_session
 from camas import AgentFormat, Config, Parallel, Pipe, Sequential, Task
 from camas.core import timings
 from camas.core.completion import RunResult, TaskResult
+from camas.core.leaf_log import write_logs
 from camas.main.check import CheckerErr, CheckerNotFound, CheckerOk
 from camas.main.state import LoadErr, LoadOk
 from camas.mcp import serve, wire
@@ -1195,7 +1196,7 @@ def test_write_logs_writes_output_skips_empty_and_skipped(tmp_path: Path) -> Non
 		),
 		elapsed=0.3,
 	)
-	logs = serve.write_logs(tmp_path, result)
+	logs = write_logs(tmp_path, result)
 	assert logs[0] is not None
 	assert logs[1] is None
 	assert logs[2] is not None
@@ -1212,8 +1213,14 @@ def test_write_logs_skips_errored_leaf(tmp_path: Path) -> None:
 		results=(TaskResult("ghost", Errored(127, "no such file or directory: ghost")),),
 		elapsed=0.01,
 	)
-	logs = serve.write_logs(tmp_path, result)
+	logs = write_logs(tmp_path, result)
 	assert logs == (None,)
+
+
+def test_write_logs_does_without_a_log_that_cannot_be_written(tmp_path: Path) -> None:
+	(tmp_path / "runs").write_text("a file in the way")
+	result = RunResult(1, (TaskResult("lint", Finished(1, 0.1, (b"bad\n",))),), 0.1)
+	assert write_logs(tmp_path / "runs", result) == (None,)
 
 
 def test_failing_log_links_only_for_failed_leaves(tmp_path: Path) -> None:
@@ -1704,7 +1711,7 @@ async def test_gate_call_path_mode_reads_report_file(tmp_path: Path) -> None:
 		(
 			"python",
 			"-c",
-			"import sys; sys.stderr.write('boom'); open(sys.argv[1], 'w').write('<xml/>'); sys.exit(1)",
+			"import sys; sys.stderr.write('boom'); open(sys.argv[1], 'w').write('<testsuite><testcase name=\"x\"><error/></testcase></testsuite>'); sys.exit(1)",
 		),
 		name="writer",
 		agent_format=AgentFormat("{report}", "junit"),
@@ -1712,21 +1719,42 @@ async def test_gate_call_path_mode_reads_report_file(tmp_path: Path) -> None:
 	session = _session({"all": Parallel(writer)}, Config(default_task=Parallel(writer)), tmp_path)
 	result = await serve.call(session, "camas_gate", {"task": "all"})
 	text = _text(result)
-	assert "<xml/>" in text
+	assert '<testcase name="x"><error/>' in text
 	assert "boom" not in text
 
 
-async def test_gate_call_over_limit_structured_payload_points_to_file(tmp_path: Path) -> None:
-	writer = Task(
-		("python", "-c", "import sys; open(sys.argv[1], 'w').write('x' * 1000); sys.exit(1)"),
-		name="writer",
-		agent_format=AgentFormat("{report}", "junit", limit=10),
+def _files_beside(log: str) -> dict[str, str]:
+	return {file.name: file.read_text() for file in Path(log).parent.iterdir()}
+
+
+async def test_gate_call_logs_a_report_that_a_tool_printed(tmp_path: Path) -> None:
+	printer = Task(
+		("python", "-c", "print('[' * 1000); raise SystemExit(1)"),
+		name="printer",
+		agent_format=AgentFormat("", "rdjson", limit=10),
 	)
-	session = _session({"all": Parallel(writer)}, Config(default_task=Parallel(writer)), tmp_path)
-	result = await serve.call(session, "camas_gate", {"task": "all"})
-	text = _text(result)
-	assert "x" * 1000 not in text
-	assert "limit" in text
+	passes = Task(("python", "-c", "print('fine')"), name="passes")
+	node = Parallel(printer, passes)
+	session = _session({"all": node}, Config(default_task=node), tmp_path, rich=True)
+	result = await serve.call(session, "camas_gate", {})
+	diagnostics = wire.GateResponse.model_validate(result.structuredContent).diagnostics
+	assert diagnostics is not None
+	(envelope,) = diagnostics
+	assert envelope.log is not None
+	assert envelope.log in envelope.payload
+	assert _files_beside(envelope.log) == {"000_printer.log": "[" * 1000 + "\n"}
+	assert f"full log: {envelope.log}" in _text(result)
+
+
+async def test_gate_call_keeps_its_verdict_when_no_log_can_be_written(
+	tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+	monkeypatch.setattr("tempfile.tempdir", str(tmp_path / "missing"))
+	session = _session({"bad": FAIL}, Config(default_task=FAIL), tmp_path, rich=True)
+	result = await serve.call(session, "camas_gate", {})
+	diagnostics = wire.GateResponse.model_validate(result.structuredContent).diagnostics
+	assert diagnostics is not None
+	assert [(envelope.payload, envelope.log) for envelope in diagnostics] == [("boom", None)]
 
 
 async def test_gate_call_with_budget_reports_partition(tmp_path: Path) -> None:

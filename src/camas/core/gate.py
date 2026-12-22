@@ -17,6 +17,7 @@ from ..v0.task import Group, Pipe, Task, rebuilt
 from .budget import BudgetRun, NothingToRun, plan_under, resolve_budget
 from .execution import run
 from .hook_event import STALE_TEMP_MAX_AGE_S
+from .leaf_log import write_failure_logs
 from .matrix import expand_matrix
 from .scope import coverage_message, only_scoped
 from .task import task_label
@@ -51,6 +52,7 @@ class GateOutcome(NamedTuple):
 	budget: BudgetSummary | None
 	nothing_ran: str | None = None
 	report_paths: tuple[Path | None, ...] = ()
+	logs: tuple[Path | None, ...] = ()
 
 
 def decision_of(residual_class: ResidualClass) -> Decision:
@@ -201,6 +203,20 @@ def uses_path_mode(node: TaskNode) -> bool:
 			assert_never(node)
 
 
+def failure_logs(
+	report_dir: Path | None, node: TaskNode, checks: RunResult
+) -> tuple[Path | None, ...]:
+	try:
+		return write_failure_logs(report_dir or new_report_dir(), node, checks)
+	except OSError:
+		return ()
+
+
+def new_report_dir() -> Path:
+	prune_stale_report_dirs()
+	return Path(tempfile.mkdtemp(prefix=REPORT_DIR_PREFIX))
+
+
 def _rmtree_if_stale(path: Path, cutoff: float) -> None:
 	try:
 		if path.is_dir() and path.stat().st_mtime < cutoff:
@@ -278,12 +294,8 @@ async def run_gate(
 				assert_never(outcome)
 	scoped = named_as_written(final_keying)
 	assert scoped is not None
-	if uses_path_mode(scoped):
-		prune_stale_report_dirs()
-		report_dir = Path(tempfile.mkdtemp(prefix=REPORT_DIR_PREFIX))
-	else:
-		report_dir = Path(tempfile.gettempdir())
-	formatted = with_agent_format(scoped, report_dir)
+	report_dir: Final = new_report_dir() if uses_path_mode(scoped) else None
+	formatted = with_agent_format(scoped, report_dir or Path(tempfile.gettempdir()))
 	checks = await run(
 		formatted.node,
 		jobs=jobs,
@@ -300,4 +312,5 @@ async def run_gate(
 		checks,
 		summary,
 		report_paths=formatted.report_paths,
+		logs=(failure_logs(report_dir, formatted.node, checks) if checks.returncode != 0 else ()),
 	)

@@ -291,7 +291,13 @@ def residual_lines(diagnostics: Iterable[AgentEnvelope]) -> tuple[str, ...]:
 			for line in (
 				f"  {envelope.name} (exit {envelope.exit_code}, {envelope.output_kind})",
 				*(f"    {payload_line}" for payload_line in envelope.payload.splitlines()),
-				*(("    … earlier output truncated",) if envelope.truncated else ()),
+				*(("    … truncated",) if envelope.truncated else ()),
+				*(
+					("    output:", *(f"      {line}" for line in envelope.output.splitlines()))
+					if envelope.output is not None
+					else ()
+				),
+				*((f"    full log: {envelope.log}",) if envelope.log is not None else ()),
 			)
 		),
 	)

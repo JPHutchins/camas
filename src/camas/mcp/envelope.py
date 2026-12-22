@@ -5,7 +5,6 @@ from __future__ import annotations
 
 import dataclasses
 import sys
-from itertools import accumulate, pairwise
 from typing import TYPE_CHECKING, NamedTuple, TypeAlias
 
 if sys.version_info >= (3, 11):
@@ -16,10 +15,11 @@ else:  # pragma: no cover
 from ..core.completion import failed
 from ..core.matrix import expand_matrix
 from ..core.render import group_display_name, strip_ansi
-from ..core.traversal import flatten_leaves, reporting_units
+from ..core.traversal import flatten_leaves, reporting_units, unit_bounds
 from ..v0.completion import Errored, Finished, Skipped, Stopped
 from ..v0.task import Pipe, Task
 from . import wire
+from .reports import read_report, short_list
 
 if TYPE_CHECKING:
 	from collections.abc import Sequence
@@ -27,13 +27,17 @@ if TYPE_CHECKING:
 
 	from ..core.completion import RunResult, TaskResult
 	from ..v0.completion import Completion
-	from ..v0.task import OutputKind, TaskNode
+	from ..v0.task import AgentFormat, OutputKind, TaskNode
+	from .reports import Report
 
 
 def agent_envelopes(
-	node: TaskNode, result: RunResult, report_paths: tuple[Path | None, ...] = ()
+	node: TaskNode,
+	result: RunResult,
+	report_paths: tuple[Path | None, ...] = (),
+	logs: tuple[Path | None, ...] = (),
 ) -> tuple[wire.AgentEnvelope, ...]:
-	return tuple(map(envelope_of, failures(node, result, report_paths)))
+	return tuple(map(envelope_of, failures(node, result, report_paths, logs)))
 
 
 def has_failure_without_agent_format(node: TaskNode, result: RunResult) -> bool:
@@ -67,10 +71,15 @@ class Failure(NamedTuple):
 
 
 def failures(
-	node: TaskNode, result: RunResult, report_paths: tuple[Path | None, ...] = ()
+	node: TaskNode,
+	result: RunResult,
+	report_paths: tuple[Path | None, ...] = (),
+	logs: tuple[Path | None, ...] = (),
 ) -> tuple[Failure, ...]:
 	return tuple(
-		failure for unit in ran_units(node, result, report_paths) for failure in unit_failures(unit)
+		failure
+		for unit in ran_units(node, result, report_paths, logs)
+		for failure in unit_failures(unit)
 	)
 
 
@@ -115,6 +124,7 @@ class RanLeaf(NamedTuple):
 	task: Task
 	result: TaskResult
 	report_path: Path | None
+	log: Path | None
 
 
 class RanPipe(NamedTuple):
@@ -126,26 +136,26 @@ Ran: TypeAlias = RanLeaf | RanPipe
 
 
 def ran_units(
-	node: TaskNode, result: RunResult, report_paths: tuple[Path | None, ...] = ()
+	node: TaskNode,
+	result: RunResult,
+	report_paths: tuple[Path | None, ...] = (),
+	logs: tuple[Path | None, ...] = (),
 ) -> tuple[Ran, ...]:
 	expanded = expand_matrix(node)
 	ran = tuple(
-		RanLeaf(info.task, task_result, report_path)
-		for info, task_result, report_path in zip(
+		RanLeaf(info.task, task_result, report_path, log)
+		for info, task_result, report_path, log in zip(
 			flatten_leaves(expanded),
 			result.results,
 			report_paths or (None,) * len(result.results),
+			logs or (None,) * len(result.results),
 			strict=True,
 		)
 	)
 	units = reporting_units(expanded)
 	return tuple(
 		ran_unit(unit, ran[start:end])
-		for unit, (start, end) in zip(
-			units,
-			pairwise(accumulate(map(leaf_count, units), initial=0)),
-			strict=True,
-		)
+		for unit, (start, end) in zip(units, unit_bounds(units), strict=True)
 	)
 
 
@@ -159,56 +169,167 @@ def ran_unit(unit: Task | Pipe, stages: tuple[RanLeaf, ...]) -> Ran:
 			assert_never(unit)
 
 
-def leaf_count(unit: Task | Pipe) -> int:
-	match unit:
-		case Task():
-			return 1
-		case Pipe(tasks=tasks):
-			return len(tasks)
-		case _:
-			assert_never(unit)
-
-
 def envelope_of(failure: Failure) -> wire.AgentEnvelope:
-	stage = failure.stage
 	return to_agent_envelope(
-		dataclasses.replace(stage.task, agent_format=None)
-		if failure.stdout_is_piped and stage.report_path is None
-		else stage.task,
-		stage.result,
-		report_path=stage.report_path,
+		dataclasses.replace(failure.stage.task, agent_format=None)
+		if failure.stdout_is_piped and failure.stage.report_path is None
+		else failure.stage.task,
+		failure.stage.result,
+		report_path=failure.stage.report_path,
+		log=failure.stage.log,
 	).model_copy(update={"name": failure.name, "exit_code": failure.exit_code})
 
 
 def to_agent_envelope(
-	task: Task, result: TaskResult, *, tail: int = 50, report_path: Path | None = None
+	task: Task,
+	result: TaskResult,
+	*,
+	tail: int | None = 50,
+	report_path: Path | None = None,
+	log: Path | None = None,
 ) -> wire.AgentEnvelope:
+	"""`tail=None` keeps plain output whole."""
 	fmt = task.agent_format
+	limit = fmt.limit if fmt is not None and promises_document(fmt.kind, report_path) else None
+	plain = plain_envelope(result, plain_lines(result.completion), tail, limit, log)
 	document = own_document(task, result, report_path)
-	if fmt is None or document is None:
-		plain = tail_of(
-			plain_lines(result.completion),
-			tail,
-			fmt.limit
-			if fmt is not None and (fmt.kind != "raw" or report_path is not None)
-			else None,
-		)
-		return wire.AgentEnvelope(
-			name=result.name,
-			exit_code=result.completion.returncode,
-			output_kind="raw",
-			payload=plain.text,
-			truncated=plain.truncated,
-		)
-	over_limit = len(document) > fmt.limit
+	if fmt is None or document is None or not document.strip():
+		return plain
+	match fmt.kind:
+		case "sarif" | "junit":
+			report = read_report(fmt.kind, document)
+			if report is not None:
+				return report_envelope(result, fmt, report, tail, report_path=report_path, log=log)
+			return (
+				plain
+				if report_path is None
+				else plain_envelope(
+					result, document.splitlines(), tail, limit, report_path
+				).model_copy(
+					update={
+						"output": noted_tail(plain_lines(result.completion), tail, fmt.limit, log)
+					}
+				)
+			)
+		case "rdjson" | "lsp" | "tap" | "raw":
+			return verbatim_envelope(
+				plain,
+				fmt,
+				document,
+				report_path or log,
+				noted_tail(plain_lines(result.completion), tail, fmt.limit, log)
+				if report_path is not None
+				else None,
+			)
+		case _:
+			assert_never(fmt.kind)
+
+
+def promises_document(kind: OutputKind, report_path: Path | None) -> bool:
+	return kind != "raw" or report_path is not None
+
+
+def plain_envelope(
+	result: TaskResult,
+	lines: Sequence[str],
+	tail: int | None,
+	limit: int | None,
+	log: Path | None,
+) -> wire.AgentEnvelope:
+	kept = tail_of(lines, tail, limit)
 	return wire.AgentEnvelope(
 		name=result.name,
 		exit_code=result.completion.returncode,
-		output_kind=fmt.kind,
-		payload=over_limit_pointer(fmt.kind, fmt.limit, report_path) if over_limit else document,
-		truncated=over_limit,
-		log=str(report_path) if report_path is not None else None,
+		output_kind="raw",
+		payload=kept.text,
+		truncated=kept.truncated,
+		log=path_text(log),
 	)
+
+
+def report_envelope(
+	result: TaskResult,
+	fmt: AgentFormat,
+	report: Report,
+	tail: int | None,
+	*,
+	report_path: Path | None,
+	log: Path | None,
+) -> wire.AgentEnvelope:
+	over_limit = len(report.document) > fmt.limit
+	return wire.AgentEnvelope(
+		name=result.name,
+		exit_code=result.completion.returncode,
+		output_kind="raw" if over_limit else fmt.kind,
+		payload=short_list(report, fmt.limit) if over_limit else report.document,
+		truncated=over_limit,
+		output=noted_tail(
+			tuple(report.around.strip().splitlines())
+			if report_path is None
+			else ()
+			if report.failures
+			else plain_lines(result.completion),
+			tail,
+			fmt.limit,
+			log,
+		),
+		log=path_text(report_path or log),
+	)
+
+
+def noted_tail(
+	lines: tuple[str, ...], tail: int | None, limit: int, log: Path | None
+) -> str | None:
+	kept = tail_of(lines, tail, limit)
+	return (
+		"\n".join(
+			(
+				*(
+					(
+						"… earlier output truncated"
+						+ (f"; full output: {log}" if log is not None else ""),
+					)
+					if kept.truncated
+					else ()
+				),
+				kept.text,
+			)
+		)
+		if kept.text.strip()
+		else None
+	)
+
+
+def verbatim_envelope(
+	plain: wire.AgentEnvelope,
+	fmt: AgentFormat,
+	document: str,
+	file: Path | None,
+	output: str | None,
+) -> wire.AgentEnvelope:
+	over_limit = len(document) > fmt.limit
+	if over_limit and file is None:
+		return plain
+	return plain.model_copy(
+		update={
+			"output_kind": fmt.kind,
+			"payload": over_limit_pointer(fmt.kind, fmt.limit, file) if over_limit else document,
+			"truncated": over_limit,
+			"output": output,
+			"log": path_text(file),
+		}
+	)
+
+
+def over_limit_pointer(kind: OutputKind, limit: int, file: Path | None) -> str:
+	return (
+		f"{kind} payload exceeds the {limit}-character limit — a truncated structured "
+		f"document would be invalid; read the full file directly: {file}"
+	)
+
+
+def path_text(path: Path | None) -> str | None:
+	return str(path) if path is not None else None
 
 
 def own_document(task: Task, result: TaskResult, report_path: Path | None) -> str | None:
@@ -238,32 +359,20 @@ def plain_lines(completion: Completion) -> tuple[str, ...]:
 			assert_never(completion)
 
 
-def over_limit_pointer(kind: OutputKind, limit: int, report_path: Path | None) -> str:
-	if report_path is not None:
-		return (
-			f"{kind} payload exceeds the {limit}-character limit — a truncated structured "
-			f"document would be invalid; read the full file directly: {report_path}"
-		)
-	return (
-		f"{kind} payload exceeds the {limit}-character limit — a truncated structured document "
-		"would be invalid, so it was omitted. Raise this task's agent_format limit=, or switch "
-		'it to path mode (agent_format=("... {report}", kind)) so the full output lives in a '
-		"file instead of this response; see camas_docs."
-	)
-
-
 class Tail(NamedTuple):
 	text: str
 	truncated: bool
 
 
-def tail_of(lines: Sequence[str], count: int, chars: int | None) -> Tail:
+def tail_of(lines: Sequence[str], count: int | None, chars: int | None) -> Tail:
 	r"""
 	>>> tail_of(("a", "b", "c"), 2, None)
 	Tail(text='b\nc', truncated=True)
 	>>> tail_of(("one", "two"), 2, 5), tail_of(("one", "two"), 2, 7)
 	(Tail(text='e\ntwo', truncated=True), Tail(text='one\ntwo', truncated=False))
 	"""
+	if count is None:
+		return Tail("\n".join(lines), truncated=False)
 	text = "\n".join(lines[-count:])
 	kept = text if chars is None else text[max(len(text) - chars, 0) :]
 	return Tail(kept, truncated=len(lines) > count or len(kept) < len(text))

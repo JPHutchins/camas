@@ -253,7 +253,7 @@ def to_gate_response(
 	outcome: GateOutcome, budget: wire.BudgetReport | None, rerun: wire.GateRerun
 ) -> wire.GateResponse:
 	diagnostics = (
-		agent_envelopes(outcome.node, outcome.result, outcome.report_paths)
+		agent_envelopes(outcome.node, outcome.result, outcome.report_paths, outcome.logs)
 		if outcome.residual_class == "needs_reasoning"
 		and outcome.node is not None
 		and outcome.result is not None

@@ -19,6 +19,7 @@ from pydantic import ValidationError
 from ..core.attached import command_shape
 from ..core.execution import run
 from ..core.gate import strip_agent_only_pipes, with_leaf_names
+from ..core.leaf_log import write_logs
 from ..core.matrix import expand_matrix
 from ..core.params import Surface, filled
 from ..core.task import did_you_mean, task_label
@@ -146,7 +147,6 @@ async def run_command(
 		run_text,
 		success,
 		with_warning,
-		write_logs,
 	)
 
 	with stdin_of(req.input) as stdin:

@@ -498,14 +498,17 @@ class AgentEnvelope(BaseModel):
 	name: str
 	exit_code: int
 	output_kind: Literal["sarif", "rdjson", "lsp", "junit", "tap", "raw"]
-	"""The format of `payload`; `raw` is any text that isn't the tool's own document."""
+	"""A `sarif` or `junit` payload always parses. camas doesn't read `rdjson`, `lsp` and `tap`: such
+	a payload is what the tool gave, or a sentence that points to `log`. `raw` is any other text."""
 	payload: str
 	truncated: bool = False
-	"""True when `payload` is a tail excerpt (`raw`) or was omitted for exceeding
-	`agent_format.limit` (structured).
-	"""
+	"""True when `payload` is an excerpt, a list of what a longer report found, or a pointer to
+	`log`."""
+	output: str | None = None
+	"""The last lines of the command's plain output: when the report in `payload` shows no failure
+	or can't be read by camas, or when the command printed other text around it."""
 	log: str | None = None
-	"""The report file that `payload` came from, if it came from one."""
+	"""The file with everything that `payload` came from: the tool's report, or the leaf's output."""
 
 
 class GateRerun(BaseModel):

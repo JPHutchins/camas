@@ -7,7 +7,6 @@ import argparse
 import asyncio
 import hashlib
 import os
-import re
 import shlex
 import shutil
 import sys
@@ -52,6 +51,7 @@ from ..core.hook_event import (
 	event_from_stdin,
 )
 from ..core.jobs import JOBS_UNIT
+from ..core.leaf_log import slug, write_logs
 from ..core.matrix import (
 	empty_variant_labels,
 	expand_matrix,
@@ -59,7 +59,7 @@ from ..core.matrix import (
 	unfilled_required_axes,
 )
 from ..core.project import event_base, occupied, project_base, search_path
-from ..core.render import render_tree_lines, strip_ansi
+from ..core.render import render_tree_lines
 from ..core.scope import coverage_message, requested_but_unusable, to_changed
 from ..core.task import did_you_mean, task_label
 from ..main.argv import apply_passthrough, parse_paths
@@ -76,7 +76,6 @@ from ..main.parser import parse_duration, positive_jobs
 from ..main.pep723 import camas_requirement_from, version_specifier
 from ..main.state import EMPTY_STATE, LoadErr, LoadOk, TasksState
 from ..main.tasks import load_tasks
-from ..v0.completion import Errored, Finished, Skipped, Stopped
 from ..v0.config import Config
 from ..v0.task import Task
 from . import wire
@@ -126,10 +125,10 @@ else:  # pragma: no cover
 	from typing_extensions import assert_never
 
 if TYPE_CHECKING:
-	from collections.abc import Mapping, Sequence
+	from collections.abc import Mapping
 
 	from ..core.budget import BudgetSummary, OverBudget
-	from ..core.completion import RunResult, TaskResult
+	from ..core.completion import RunResult
 	from ..v0.task import TaskNode
 	from .forward import Launch
 	from .route import Destination
@@ -1044,24 +1043,6 @@ def prune_run_dirs(task_dir: Path, keep: Path, *, keep_n: int = RUN_LOG_KEEP) ->
 	return stale
 
 
-def write_logs(run_dir: Path, result: RunResult) -> tuple[Path | None, ...]:
-	return tuple(write_leaf_log(run_dir, i, leaf) for i, leaf in enumerate(result.results))
-
-
-def write_leaf_log(run_dir: Path, index: int, leaf: TaskResult) -> Path | None:
-	match leaf.completion:
-		case Finished(output=output) | Stopped(output=output):
-			if not output:
-				return None
-			path = run_dir / f"{index:03d}_{slug(leaf.name)}.log"
-			path.write_text(decode_log(output), encoding="utf-8")
-			return path
-		case Skipped() | Errored():
-			return None
-		case _:
-			assert_never(leaf.completion)
-
-
 def failing_log_links(
 	resp: wire.RunResponse, logs: tuple[Path | None, ...]
 ) -> tuple[types.ResourceLink, ...]:
@@ -1377,14 +1358,6 @@ def tail_lines(truncated: bool, log: Path | None) -> list[str]:
 	if log is not None:
 		lines.append(f"    full log: {log}")
 	return lines
-
-
-def slug(name: str) -> str:
-	return re.sub(r"[^A-Za-z0-9._-]+", "_", name)[:80]
-
-
-def decode_log(output: Sequence[bytes]) -> str:
-	return strip_ansi("".join(chunk.decode("utf-8", errors="replace") for chunk in output))
 
 
 async def gate_call(session: Session, arguments: dict[str, Any]) -> types.CallToolResult:
