@@ -178,13 +178,7 @@ async def test_a_refused_edit_is_no_edit(project: Path, tmp_path: Path) -> None:
 		assert await agent.stop(project, transcript=transcript) == {}
 
 
-@pytest.mark.parametrize("other_exit", [None, 127, 126, 1])
-async def test_a_check_whose_tool_is_missing_blocks_nobody(
-	project: Path,
-	tmp_path: Path,
-	capsys: pytest.CaptureFixture[str],
-	other_exit: int | None,
-) -> None:
+def write_a_missing_tool_beside(project: Path, other_exit: int | None) -> None:
 	(project / "tasks.py").write_text(
 		"from camas import Config, Parallel, Task\n"
 		"check = Parallel(Task(('no-such-tool-anywhere',), name='missing')"
@@ -195,17 +189,35 @@ async def test_a_check_whose_tool_is_missing_blocks_nobody(
 		)
 		+ ")\n_ = Config(default_task=check)\n"
 	)
+
+
+@pytest.mark.parametrize("other_exit", [None, 127, 126])
+async def test_a_check_whose_tool_is_missing_blocks_nobody(
+	project: Path,
+	tmp_path: Path,
+	capsys: pytest.CaptureFixture[str],
+	other_exit: int | None,
+) -> None:
+	write_a_missing_tool_beside(project, other_exit)
 	transcript = write_transcript(tmp_path / "t.jsonl", project / "tasks.py")
 	async with serving(project) as agent:
-		output = await agent.stop(project, transcript=transcript)
-	if other_exit == 1:
-		assert "missing (exit 127, raw)" in output["reason"]
-		assert "other (exit 1, raw)" in output["reason"]
-	else:
-		assert output == {}
-		printed = capsys.readouterr().err
-		assert f"no gate in {project}: " in printed
-		assert "missing (exit 127, raw)" in printed
+		assert await agent.stop(project, transcript=transcript) == {}
+	printed = capsys.readouterr().err
+	assert f"no gate in {project}: " in printed
+	assert "missing (exit 127, raw)" in printed
+
+
+@pytest.mark.parametrize("other_exit", [1, 2])
+async def test_a_missing_tool_beside_a_red_check_blocks(
+	project: Path, tmp_path: Path, other_exit: int
+) -> None:
+	"""``uv run`` exits 2 when it can't find the tool."""
+	write_a_missing_tool_beside(project, other_exit)
+	transcript = write_transcript(tmp_path / "t.jsonl", project / "tasks.py")
+	async with serving(project) as agent:
+		reason = (await agent.stop(project, transcript=transcript))["reason"]
+	assert "missing (exit 127, raw)" in reason
+	assert f"other (exit {other_exit}, raw)" in reason
 
 
 @pytest.mark.parametrize(("under", "runs"), [("100ms", 1), ("60s", 3)])

@@ -1023,7 +1023,7 @@ In this way, the agent is supercharged by a tight static analysis loop as it wor
 
 ### Subagents and worktrees
 
-A subagent that works in its own git worktree gets its own gate, and it can't report back on a red one without first seeing the diagnostics. A missing command doesn't hold it back, but a tool missing under a launcher such as `uv run` counts as red.
+A subagent that works in its own git worktree gets its own gate when it stops. If a check is red, it is sent back once with the diagnostics. Checks known to take longer than 5 seconds are skipped. A missing command doesn't hold it back, but a tool missing under a launcher such as `uv run` counts as red.
 
 Its MCP calls run in that worktree. camas starts there the way your `.mcp.json` starts it, with the absolute paths into your checkout, in its arguments and environment variables, replaced by the same paths in the worktree. Only a single path or a list like `PATH` is replaced: a comma-separated list, for example, still points into your checkout. If that worktree has no camas to start, the call is an error that asks for its environment to be created.
 
