@@ -443,7 +443,8 @@ class GateRequest(BaseModel):
 	only_scoped_fixes: bool = Field(
 		default=False,
 		description="Skip the fix commands without {paths}, which may rewrite files outside "
-		"`paths` that another agent is editing.",
+		"`paths` that another agent is editing, and every pipe in which such a stage is marked "
+		"mutates=True.",
 	)
 	jobs: int | None = Field(
 		default=None,
