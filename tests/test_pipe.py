@@ -18,16 +18,18 @@ from camas.core.execution import Interrupts, RunContext, run
 from camas.core.gate import strip_agent_only_pipes, with_agent_format
 from camas.core.matrix import expand_matrix
 from camas.core.timings import CacheKey, TaskTiming
+from camas.core.unwind import KILL_DEATH_RC, unwind
 from camas.v0.completion import INTERRUPT_RC, Errored, Finished, Skipped, Stopped
 from camas.v0.leaf_state import Waiting
 from camas.v0.task import AgentFormat
 
 if TYPE_CHECKING:
 	import subprocess
-	from collections.abc import Awaitable, Callable, Sequence
+	from collections.abc import Awaitable, Callable, Mapping, Sequence
 	from pathlib import Path
 
 	from camas.core.completion import TaskResult
+	from camas.core.unwind import Reapable
 	from camas.v0.leaf_state import LeafState
 	from camas.v0.task import TaskNode
 	from camas.v0.task_event import TaskEvent
@@ -680,12 +682,11 @@ def test_pipe_spawn_failure_never_starts_later_stages() -> None:
 	assert 2 not in started
 
 
-def test_pipe_spawn_failure_reports_a_finished_earlier_stage_as_stopped(
+def test_pipe_spawn_failure_reports_a_stage_it_killed_as_stopped(
 	monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-	"""A stage that genuinely ran before the failure reads Stopped with its own code — 0 when
-	it finished before the kill, a kill code otherwise — never Skipped with the failed
-	stage's 127, and it keeps the stderr its reader captured before the kill. The failed
+	"""A stage still running at the failure reads Stopped with the kill's code — never Skipped
+	with the failed stage's 127 — and it keeps the stderr its reader captured. The failed
 	spawn waits on the reader's OutputEvent, so the capture provably precedes the failure
 	instead of racing the stage's interpreter startup."""
 	from camas.core import execution as execution_module
@@ -742,6 +743,200 @@ def test_pipe_spawn_failure_reports_a_finished_earlier_stage_as_stopped(
 	assert first.returncode != 127
 	assert first.output == (b"warn\n",)
 	assert result.results[1].completion.returncode == 127
+
+
+async def spawn_failure_after(
+	monkeypatch: pytest.MonkeyPatch,
+	first: Task,
+	exited: Callable[[asyncio.subprocess.Process], Awaitable[None]],
+) -> tuple[TaskResult, ...]:
+	from camas.core import execution as execution_module
+
+	original_spawn = execution_module._spawn_stage  # noqa: SLF001  # pyright: ignore[reportPrivateUsage]  # the monkeypatched seam, kept for pass-through
+	spawned: list[asyncio.subprocess.Process] = []
+
+	async def spawn_once_earlier_stages_exited(
+		task: Task,
+		*,
+		stdin: int | None,
+		stdout: int,
+		stderr: int,
+		base: Path | None,
+		leaf_color: bool,
+	) -> asyncio.subprocess.Process:
+		for proc in spawned:
+			await exited(proc)
+		spawned.append(
+			await original_spawn(
+				task, stdin=stdin, stdout=stdout, stderr=stderr, base=base, leaf_color=leaf_color
+			)
+		)
+		return spawned[-1]
+
+	monkeypatch.setattr(execution_module, "_spawn_stage", spawn_once_earlier_stages_exited)
+	return (await run(Pipe(first, Task("no-such-cmd-xyz")), interactive=False)).results
+
+
+@pytest.mark.parametrize("returncode", [0, 3, 255])
+async def test_pipe_spawn_failure_reports_a_stage_that_exited_by_itself_as_finished(
+	monkeypatch: pytest.MonkeyPatch, returncode: int
+) -> None:
+	async def seen(proc: asyncio.subprocess.Process) -> None:
+		await proc.wait()
+
+	ended, failed = await spawn_failure_after(
+		monkeypatch, Task(("python", "-c", f"raise SystemExit({returncode})")), seen
+	)
+	assert isinstance(ended.completion, Finished)
+	assert ended.completion.returncode == returncode
+	assert isinstance(failed.completion, Errored)
+
+
+def before_the_unwind(
+	monkeypatch: pytest.MonkeyPatch, act: Callable[[Mapping[int, Reapable]], None]
+) -> None:
+	from camas.core import execution as execution_module
+
+	async def act_then_unwind(
+		children: Mapping[int, Reapable],
+		tasks: Sequence[asyncio.Future[None]],
+		*,
+		on_killed: Callable[[], None],
+	) -> frozenset[int]:
+		act(children)
+		return await unwind(children, tasks, on_killed=on_killed)
+
+	monkeypatch.setattr(execution_module, "unwind", act_then_unwind)
+
+
+_EXIT_7_WHEN_THE_READER_IS_GONE = """\
+import os, pathlib, sys
+pathlib.Path(sys.argv[1]).touch()
+try:
+    while True:
+        os.write(1, b"x" * 4096)
+except OSError:
+    os._exit(7)
+"""
+
+
+async def test_pipe_spawn_failure_never_breaks_a_running_stages_pipe_before_the_kill(
+	monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+	import time
+
+	writing = tmp_path / "writing"
+
+	def let_the_writer_write(_: Mapping[int, Reapable]) -> None:
+		give_up = time.monotonic() + 30
+		while (
+			not writing.exists() and time.monotonic() < give_up
+		):  # pragma: no cover  # a fast writer is already writing
+			time.sleep(0.01)
+		assert writing.exists()
+		time.sleep(0.5)
+
+	before_the_unwind(monkeypatch, let_the_writer_write)
+	writer = Task(("python", "-c", _EXIT_7_WHEN_THE_READER_IS_GONE, str(writing)))
+	first, _ = (await run(Pipe(writer, Task("no-such-cmd-xyz")), interactive=False)).results
+	assert (type(first.completion).__name__, first.completion.returncode) == (
+		"Stopped",
+		KILL_DEATH_RC,
+	)
+
+
+async def test_pipe_spawn_failure_closes_the_read_end_its_failed_stage_would_have_had(
+	monkeypatch: pytest.MonkeyPatch,
+) -> None:
+	import os
+
+	from camas.core import execution as execution_module
+
+	original_spawn = execution_module._spawn_stage  # noqa: SLF001  # pyright: ignore[reportPrivateUsage]  # the monkeypatched seam, kept for pass-through
+	stdins: list[int | None] = []
+
+	async def recording_spawn(
+		task: Task,
+		*,
+		stdin: int | None,
+		stdout: int,
+		stderr: int,
+		base: Path | None,
+		leaf_color: bool,
+	) -> asyncio.subprocess.Process:
+		stdins.append(stdin)
+		return await original_spawn(
+			task, stdin=stdin, stdout=stdout, stderr=stderr, base=base, leaf_color=leaf_color
+		)
+
+	monkeypatch.setattr(execution_module, "_spawn_stage", recording_spawn)
+	await run(Pipe(Task(("python", "-c", "pass")), Task("no-such-cmd-xyz")), interactive=False)
+	read_end = stdins[1]
+	assert read_end is not None
+	with pytest.raises(OSError):  # noqa: PT011  # EBADF's errno-specific form differs per platform
+		os.fstat(read_end)
+
+
+async def test_pipe_spawn_failure_leaves_the_unwind_out_of_a_stages_elapsed_time(
+	monkeypatch: pytest.MonkeyPatch,
+) -> None:
+	import time
+
+	async def seen(proc: asyncio.subprocess.Process) -> None:
+		await proc.wait()
+
+	entered: list[float] = []
+
+	def enter_then_delay(_: Mapping[int, Reapable]) -> None:
+		entered.append(time.perf_counter())
+		time.sleep(0.5)
+
+	before_the_unwind(monkeypatch, enter_then_delay)
+	started = time.perf_counter()
+	first, _ = await spawn_failure_after(monkeypatch, Task(("python", "-c", "pass")), seen)
+	assert isinstance(first.completion, Finished)
+	assert first.completion.elapsed <= entered[0] - started
+
+
+if sys.platform == "linux":  # pragma: no branch
+
+	def wait_for_exit_unless_a_watcher_thread_reaped(pid: int) -> None:
+		import os
+		from contextlib import suppress
+
+		with suppress(ChildProcessError):
+			os.waitid(os.P_PID, pid, os.WEXITED | os.WNOWAIT)
+
+	@pytest.mark.skipif(
+		sys.version_info[:2] == (3, 12),
+		reason="asyncio on 3.12 loses the exit code of a child killed after an exit it had not seen",
+	)
+	@pytest.mark.parametrize("returncode", [0, 3])
+	async def test_pipe_spawn_failure_reports_an_exit_the_loop_had_not_seen_as_finished(
+		monkeypatch: pytest.MonkeyPatch, tmp_path: Path, returncode: int
+	) -> None:
+		may_exit = tmp_path / "may_exit"
+		exits_when_told = (
+			"import pathlib, sys, time\n"
+			"while not pathlib.Path(sys.argv[1]).exists(): time.sleep(0.01)\n"
+			f"raise SystemExit({returncode})"
+		)
+		returncodes_at_failure: list[int | None] = []
+
+		def record_returncodes(children: Mapping[int, Reapable]) -> None:
+			returncodes_at_failure.extend(child.returncode for child in children.values())
+
+		async def unseen(proc: asyncio.subprocess.Process) -> None:
+			may_exit.touch()
+			wait_for_exit_unless_a_watcher_thread_reaped(proc.pid)
+
+		before_the_unwind(monkeypatch, record_returncodes)
+		ended, _ = await spawn_failure_after(
+			monkeypatch, Task(("python", "-c", exits_when_told, str(may_exit))), unseen
+		)
+		assert returncodes_at_failure == [None]
+		assert isinstance(ended.completion, Finished)
+		assert ended.completion.returncode == returncode
 
 
 def test_pipe_interrupted_before_spawning_stops_the_stages() -> None:
@@ -1134,9 +1329,9 @@ async def test_a_timeout_firing_during_the_spawn_failure_unwind_still_times_out(
 	from camas.core.execution import run_pipe
 	from camas.core.unwind import unwind as real_unwind
 
-	async def slow_unwind(children: Any, tasks: Any, timeout_s: float = 5.0) -> Any:
+	async def slow_unwind(children: Any, tasks: Any, *, on_killed: Any) -> Any:
 		lingering = asyncio.ensure_future(asyncio.sleep(0.3))
-		return await real_unwind(children, (*tasks, lingering), timeout_s)
+		return await real_unwind(children, (*tasks, lingering), on_killed=on_killed)
 
 	monkeypatch.setattr(execution_module, "unwind", slow_unwind)
 	stages = (

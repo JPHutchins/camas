@@ -19,7 +19,6 @@ import pytest
 
 from camas import Parallel, Pipe, Sequential, Task
 from camas.core.execution import (
-	KILL_DEATH_RC,
 	SIGINT_DEATH_SIGNATURES,
 	Interrupts,
 	RunContext,
@@ -38,6 +37,7 @@ from camas.core.execution import (
 )
 from camas.core.leaf_state import KILL_PRESSES
 from camas.core.timings import CacheKey
+from camas.core.unwind import KILL_DEATH_RC
 from camas.v0.completion import INTERRUPT_RC, NOT_FOUND_RC, Errored, Finished, Skipped, Stopped
 from camas.v0.leaf_state import Completed, Interrupting, LeafState, Running, Waiting
 from camas.v0.task_event import CompletedEvent, OutputEvent, StartedEvent

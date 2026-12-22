@@ -8,10 +8,20 @@ import sys
 from contextlib import suppress
 from typing import TYPE_CHECKING, Final, NamedTuple, NoReturn, Protocol, TypeVar
 
+from ..v0.completion import Finished, Stopped
+from ..v0.leaf_state import Interrupting
+
 if TYPE_CHECKING:
-	from collections.abc import Mapping, Sequence
+	from collections.abc import Callable, Mapping, Sequence
+
+	from ..v0.completion import Completion
+	from ..v0.leaf_state import LeafState
 
 UNWIND_TIMEOUT_S: Final = 5.0
+
+KILL_DEATH_RC: Final = -9 if sys.platform != "win32" else 1
+
+ASYNCIO_LOST_RC: Final = 255
 
 _T = TypeVar("_T")
 
@@ -62,13 +72,17 @@ class _TornDown(NamedTuple):
 
 
 async def _teardown(
-	children: Mapping[int, Reapable], tasks: Sequence[asyncio.Future[None]], timeout_s: float
+	children: Mapping[int, Reapable],
+	tasks: Sequence[asyncio.Future[None]],
+	timeout_s: float,
+	on_killed: Callable[[], None] = lambda: None,
 ) -> _TornDown:
 	deadline: Final = asyncio.get_running_loop().time() + timeout_s
 	for child in children.values():
 		if child.returncode is None:
 			with suppress(ProcessLookupError, OSError):
 				child.kill()
+	on_killed()
 	reaps: Final = {key: asyncio.ensure_future(child.wait()) for key, child in children.items()}
 	reap_outcomes: Final = await _settle_each(tuple(reaps.values()), deadline)
 	task_outcomes: Final = await _settle_each(tuple(tasks), deadline)
@@ -101,8 +115,9 @@ async def unwind(
 	children: Mapping[int, Reapable],
 	tasks: Sequence[asyncio.Future[None]],
 	timeout_s: float = UNWIND_TIMEOUT_S,
+	on_killed: Callable[[], None] = lambda: None,
 ) -> frozenset[int]:
-	torn_down: Final = await _teardown(children, tasks, timeout_s)
+	torn_down: Final = await _teardown(children, tasks, timeout_s, on_killed)
 	if torn_down.cancelled:
 		raise asyncio.CancelledError
 	return torn_down.unreaped
@@ -118,3 +133,43 @@ async def unwind_failure(
 	if torn_down.cancelled and isinstance(cause, Exception):
 		raise asyncio.CancelledError from cause
 	raise cause
+
+
+def unwound_completion(
+	state: LeafState, rc: int, elapsed: float, output: Sequence[bytes], *, exit_seen: bool
+) -> Completion:
+	return (
+		exit_completion(state, rc, elapsed, output)
+		if exit_seen or proves_own_exit(rc)
+		else Stopped(rc, elapsed, tuple(output))
+	)
+
+
+def exit_completion(
+	state: LeafState, rc: int, elapsed: float, output: Sequence[bytes]
+) -> Completion:
+	return (
+		Stopped(rc, elapsed, tuple(output))
+		if isinstance(state, Interrupting)
+		else Finished(rc, elapsed, tuple(output))
+	)
+
+
+def proves_own_exit(rc: int) -> bool:
+	"""
+	>>> proves_own_exit(0), proves_own_exit(3)
+	(True, True)
+	>>> proves_own_exit(KILL_DEATH_RC), proves_own_exit(-13), proves_own_exit(ASYNCIO_LOST_RC)
+	(False, False, False)
+	"""
+	return rc >= 0 and rc not in (KILL_DEATH_RC, ASYNCIO_LOST_RC)
+
+
+def unwound_rc(unreaped: frozenset[int], leaf_index: int, returncode: int | None) -> int:
+	"""
+	>>> unwound_rc(frozenset({1}), 1, None) == KILL_DEATH_RC
+	True
+	>>> unwound_rc(frozenset(), 0, 3)
+	3
+	"""
+	return KILL_DEATH_RC if leaf_index in unreaped else (returncode or 0)

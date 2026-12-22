@@ -13,6 +13,7 @@ import time
 from contextlib import nullcontext, suppress
 from dataclasses import dataclass
 from datetime import datetime
+from functools import partial
 from pathlib import Path
 from subprocess import DEVNULL, STDOUT
 from typing import TYPE_CHECKING, Any, Final, NamedTuple, Protocol, TypeAlias, cast
@@ -31,7 +32,6 @@ from ..v0.completion import (
 	NOT_FOUND_RC,
 	Completion,
 	Errored,
-	Finished,
 	Skipped,
 	Stopped,
 )
@@ -49,7 +49,14 @@ from .timings import (
 	reject_non_tuple_identities,
 )
 from .traversal import flatten_leaves, subtree_leaf_indices
-from .unwind import unwind, unwind_failure
+from .unwind import (
+	KILL_DEATH_RC,
+	exit_completion,
+	unwind,
+	unwind_failure,
+	unwound_completion,
+	unwound_rc,
+)
 
 if TYPE_CHECKING:
 	from collections.abc import AsyncIterator, Mapping, Sequence
@@ -141,21 +148,9 @@ def signal_press(proc: Signalable, presses: int) -> None:
 
 WINDOWS_CTRL_C_EXIT: Final = 0xC000013A
 
-KILL_DEATH_RC: Final = -9 if sys.platform != "win32" else 1
-
 SIGINT_DEATH_SIGNATURES: Final = (
 	(WINDOWS_CTRL_C_EXIT,) if sys.platform == "win32" else (-signal.SIGINT, INTERRUPT_RC)
 )
-
-
-def unwound_rc(unreaped: frozenset[int], leaf_index: int, returncode: int | None) -> int:
-	"""
-	>>> unwound_rc(frozenset({1}), 1, None) == KILL_DEATH_RC
-	True
-	>>> unwound_rc(frozenset(), 0, 3)
-	3
-	"""
-	return KILL_DEATH_RC if leaf_index in unreaped else (returncode or 0)
 
 
 def died_of_sigint(returncode: int | None) -> bool:
@@ -431,14 +426,6 @@ async def _spawn_stage(
 		raise UnstartableCommandError(spawn_error_message(exc, argv[0], cwd)) from exc
 
 
-def _completion(state: LeafState, rc: int, elapsed: float, output: Sequence[bytes]) -> Completion:
-	return (
-		Stopped(rc, elapsed, tuple(output))
-		if isinstance(state, Interrupting)
-		else Finished(rc, elapsed, tuple(output))
-	)
-
-
 async def _lines(stream: asyncio.StreamReader) -> AsyncIterator[bytes]:
 	pieces: list[bytes] = []
 	while True:
@@ -495,7 +482,7 @@ async def run_cmd(task: Task, leaf_index: int, ctx: RunContext) -> TaskResult:
 			await proc.wait()
 			elapsed: Final = time.perf_counter() - start_pc
 			rc: Final = proc.returncode or 0
-			completion: Final = _completion(ctx.states[leaf_index], rc, elapsed, output)
+			completion: Final = exit_completion(ctx.states[leaf_index], rc, elapsed, output)
 			await ctx.dispatch(
 				leaf_index, CompletedEvent(task, leaf_index, completion, datetime.now())
 			)
@@ -535,10 +522,13 @@ async def _run_pipe_stages(stages: tuple[TaskNode, ...], ctx: RunContext) -> tup
 				leaf_index, OutputEvent(ctx.leaves[leaf_index], leaf_index, line, datetime.now())
 			)
 
-	def detach(leaked_read: int | None) -> tuple[asyncio.Future[None], ...]:
-		if leaked_read is not None and leaked_read != ctx.child_stdin:
+	def close_upstream(read_end: int | None) -> None:
+		if read_end is not None and read_end != ctx.child_stdin:
 			with suppress(OSError):
-				os.close(leaked_read)
+				os.close(read_end)
+
+	def detach(leaked_read: int | None) -> tuple[asyncio.Future[None], ...]:
+		close_upstream(leaked_read)
 		for waiter in waiters:
 			waiter.cancel()
 		for leaf_index in procs:
@@ -553,7 +543,7 @@ async def _run_pipe_stages(stages: tuple[TaskNode, ...], ctx: RunContext) -> tup
 			await asyncio.shield(reader)
 		elapsed = time.perf_counter() - started_pc[leaf_index]
 		rc = proc.returncode or 0
-		completion: Completion = _completion(
+		completion: Completion = exit_completion(
 			ctx.states[leaf_index], rc, elapsed, outputs[leaf_index]
 		)
 		completions[leaf_index] = completion
@@ -596,10 +586,6 @@ async def _run_pipe_stages(stages: tuple[TaskNode, ...], ctx: RunContext) -> tup
 				if stdout >= 0:
 					with suppress(OSError):
 						os.close(stdout)
-				if prev_read is not None and prev_read != ctx.child_stdin:
-					with suppress(OSError):
-						os.close(prev_read)
-				prev_read = None
 				pending_read = None
 				pending_write = -1
 				spawn_failure = (
@@ -638,7 +624,7 @@ async def _run_pipe_stages(stages: tuple[TaskNode, ...], ctx: RunContext) -> tup
 		unreaped = await unwind(procs, detach(prev_read))
 		for leaf_index, interrupted_proc in procs.items():
 			stopped_rc = unwound_rc(unreaped, leaf_index, interrupted_proc.returncode)
-			spawned_completion: Completion = _completion(
+			spawned_completion: Completion = exit_completion(
 				ctx.states[leaf_index],
 				stopped_rc,
 				time.perf_counter() - started_pc[leaf_index],
@@ -683,7 +669,11 @@ async def _run_pipe_stages(stages: tuple[TaskNode, ...], ctx: RunContext) -> tup
 
 	if spawn_failure is not None:
 		rc, message, failed_index, failed_name = spawn_failure
-		failure_unreaped = await unwind(procs, detach(None))
+		exits_seen = {key: proc.returncode is not None for key, proc in procs.items()}
+		failed_pc = time.perf_counter()
+		failure_unreaped = await unwind(
+			procs, detach(None), on_killed=partial(close_upstream, prev_read)
+		)
 		for stage in leaves:
 			leaf_index = ctx.index_map[id(stage)]
 			spawned_proc = procs.get(leaf_index)
@@ -693,10 +683,12 @@ async def _run_pipe_stages(stages: tuple[TaskNode, ...], ctx: RunContext) -> tup
 					Errored(rc, message) if leaf_index == failed_index else Skipped(rc, failed_name)
 				)
 			else:
-				failed_completion = Stopped(
+				failed_completion = unwound_completion(
+					ctx.states[leaf_index],
 					unwound_rc(failure_unreaped, leaf_index, spawned_proc.returncode),
-					time.perf_counter() - started_pc[leaf_index],
-					tuple(outputs[leaf_index]),
+					failed_pc - started_pc[leaf_index],
+					outputs[leaf_index],
+					exit_seen=exits_seen[leaf_index],
 				)
 			await ctx.dispatch(
 				leaf_index,
