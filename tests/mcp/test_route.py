@@ -217,7 +217,7 @@ def test_calls_that_never_arrive_are_forgotten() -> None:
 	def meta(call: object) -> types.RequestParams.Meta:
 		return types.RequestParams.Meta.model_validate({route.TOOL_USE_ID: call})
 
-	callers = Callers()
+	callers = Callers({})
 	for number in range(route.MAX_CALLERS + 1):
 		callers.note(str(number), Path(str(number)))
 	assert callers.take(meta("0")) is None

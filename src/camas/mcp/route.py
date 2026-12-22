@@ -7,9 +7,7 @@ import asyncio
 import os
 import re
 import sys
-from dataclasses import dataclass, field
-from pathlib import Path
-from typing import TYPE_CHECKING, Any, Final, TypeAlias
+from typing import TYPE_CHECKING, Any, Final, NamedTuple, TypeAlias
 
 from mcp import types
 from pydantic import BaseModel, Field
@@ -25,6 +23,7 @@ else:  # pragma: no cover
 
 if TYPE_CHECKING:
 	from collections.abc import Mapping
+	from pathlib import Path
 
 ROOT: Final = "root"
 ROOT_SCHEMA: Final[Mapping[str, str]] = {
@@ -38,29 +37,25 @@ CHECKOUT_STARTUP_TIMEOUT_S: Final = 300.0
 """Long enough for the first `uv run` in a new worktree to build its environment."""
 
 
-@dataclass(frozen=True, slots=True)
-class Here:
+class Here(NamedTuple):
 	pass
 
 
-@dataclass(frozen=True, slots=True)
-class Elsewhere:
+class Elsewhere(NamedTuple):
 	project: Path
 
 
-@dataclass(frozen=True, slots=True)
-class Refused:
+class Refused(NamedTuple):
 	message: str
 
 
 Destination: TypeAlias = Here | Elsewhere | Refused
 
 
-@dataclass(slots=True)
-class Callers:
+class Callers(NamedTuple):
 	"""The directory each announced tool call comes from, until that call arrives."""
 
-	directories: dict[str, Path] = field(default_factory=dict[str, Path])
+	directories: dict[str, Path]
 
 	def note(self, call: str, directory: Path) -> None:
 		self.directories[call] = directory
@@ -159,18 +154,20 @@ class ServerEntry(BaseModel):
 	env: dict[str, str] = Field(default_factory=dict)
 
 
+class McpServers(BaseModel):
+	camas: ServerEntry = Field(alias=SERVER_NAME)
+
+
 class McpJson(BaseModel):
-	servers: dict[str, object] = Field(alias="mcpServers")
+	servers: McpServers = Field(alias="mcpServers")
 
 
 def project_launch(base: Path, project: Path) -> Launch | None:
 	"""How `base`'s `.mcp.json` starts camas, applied to `project`."""
 	try:
-		entry: Final = ServerEntry.model_validate(
-			McpJson.model_validate_json(
-				(base / MCP_JSON_PATH).read_text(encoding="utf-8")
-			).servers.get(SERVER_NAME)
-		)
+		entry: Final = McpJson.model_validate_json(
+			(base / MCP_JSON_PATH).read_text(encoding="utf-8")
+		).servers.camas
 	except (OSError, ValueError):
 		return None
 	variables: Final = {**os.environ, "CLAUDE_PROJECT_DIR": str(project)}

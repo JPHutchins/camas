@@ -312,7 +312,7 @@ def build_server(session: Session, launch: Launch | None = None) -> Server[objec
 	"""Serves every call in process when there is no `launch`."""
 	package: Final = Package(package_snapshot())
 	base: Final = session.base.resolve()
-	callers: Final = Callers()
+	callers: Final = Callers({})
 	server: Server[object] = Server(
 		"camas",
 		version=version("camas"),
@@ -394,8 +394,13 @@ def build_server(session: Session, launch: Launch | None = None) -> Server[objec
 			await notify_tools_changed()
 		return result
 
-	async def gate_checkout(project: Path, arguments: dict[str, Any]) -> types.CallToolResult:
-		return await answer(at(base, project), ToolName.GATE.value, arguments, Compat())
+	async def gate_checkout(project: Path, request: wire.GateRequest) -> types.CallToolResult:
+		return await answer(
+			at(base, project),
+			ToolName.GATE.value,
+			request.model_dump(exclude_none=True),
+			Compat(),
+		)
 
 	server.list_tools()(list_handler)  # type: ignore[no-untyped-call]
 	server.call_tool(validate_input=False)(call_handler)

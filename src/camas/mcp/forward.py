@@ -8,7 +8,7 @@ import hashlib
 import os
 import sys
 import tempfile
-from contextlib import contextmanager, suppress
+from contextlib import contextmanager
 from dataclasses import dataclass, field
 from pathlib import Path
 from types import MappingProxyType
@@ -41,7 +41,6 @@ STARTUP_TIMEOUT_S: Final = 30.0
 EXITED: Final = "it exited before answering"
 
 ReplyT = TypeVar("ReplyT", bound=BaseModel)
-Snapshot: TypeAlias = dict[str, str]
 
 
 class Launch(NamedTuple):
@@ -58,15 +57,13 @@ class Replied(Generic[ReplyT]):
 	result: ReplyT
 
 
-@dataclass(frozen=True, slots=True)
-class NeverStarted:
+class NeverStarted(NamedTuple):
 	"""The request was not sent, so serving it another way cannot run it twice."""
 
 	reason: str
 
 
-@dataclass(frozen=True, slots=True)
-class Broke:
+class Broke(NamedTuple):
 	"""The request was sent and may have taken effect, so it must not be repeated."""
 
 	reason: str
@@ -75,10 +72,15 @@ class Broke:
 Forwarded: TypeAlias = Replied[ReplyT] | NeverStarted | Broke
 
 
+class PackageFile(NamedTuple):
+	path: str
+	digest: str
+
+
 @dataclass(slots=True)
 class Package:
-	installed: Snapshot
-	seen: Snapshot = field(init=False)
+	installed: frozenset[PackageFile]
+	seen: frozenset[PackageFile] = field(init=False)
 
 	def __post_init__(self) -> None:
 		self.seen = self.installed
@@ -192,8 +194,14 @@ def with_last_words(reply: Forwarded[ReplyT], output: str) -> Forwarded[ReplyT]:
 	NeverStarted(reason='it exited before answering')
 	>>> with_last_words(NeverStarted("it did not answer within 30 s"), "Downloading")
 	NeverStarted(reason='it did not answer within 30 s')
+	>>> with_last_words(Broke(EXITED), "KeyError: 'x'")
+	Broke(reason='it exited before answering')
 	"""
-	return NeverStarted(last_line(output) or EXITED) if reply == NeverStarted(EXITED) else reply
+	return (
+		NeverStarted(last_line(output) or EXITED)
+		if isinstance(reply, NeverStarted) and reply.reason == EXITED
+		else reply
+	)
 
 
 @contextmanager
@@ -326,16 +334,25 @@ def missing_module(project: TasksState) -> bool:
 	return isinstance(project, LoadErr) and isinstance(project.exception, ModuleNotFoundError)
 
 
-def package_snapshot() -> Snapshot:
-	root = camas_package_dir()
-	snapshot: Snapshot = {}
-	for dirpath, _, filenames in os.walk(root):
-		for name in filenames:
-			if not name.endswith((".py", ".so", ".pyd")):
-				continue
-			path = Path(dirpath) / name
-			with suppress(FileNotFoundError):
-				snapshot[path.relative_to(root).as_posix()] = hashlib.sha256(
-					path.read_bytes()
-				).hexdigest()
-	return snapshot
+def package_snapshot() -> frozenset[PackageFile]:
+	root: Final = camas_package_dir()
+	return frozenset(
+		file
+		for directory, _, names in os.walk(root)
+		for name in names
+		if name.endswith((".py", ".so", ".pyd"))
+		and (file := package_file(root, Path(directory, name))) is not None
+	)
+
+
+def package_file(root: Path, path: Path) -> PackageFile | None:
+	"""
+	>>> package_file(Path("/"), Path("/deleted_since_it_was_listed.py")) is None
+	True
+	"""
+	try:
+		return PackageFile(
+			path.relative_to(root).as_posix(), hashlib.sha256(path.read_bytes()).hexdigest()
+		)
+	except FileNotFoundError:
+		return None

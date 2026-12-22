@@ -4,11 +4,10 @@
 from __future__ import annotations
 
 import asyncio
-import json
 import sys
 from collections.abc import Awaitable, Callable
 from pathlib import Path
-from typing import TYPE_CHECKING, Annotated, Any, Final, Literal, NamedTuple, TypeAlias
+from typing import TYPE_CHECKING, Annotated, Final, Literal, NamedTuple, TypeAlias
 
 from mcp import types
 from pydantic import AliasChoices, BaseModel, Field, TypeAdapter, ValidationError
@@ -16,7 +15,7 @@ from pydantic import AliasChoices, BaseModel, Field, TypeAdapter, ValidationErro
 from ..core.checkout import counterpart, has_own_work
 from ..main.parser import parse_duration
 from .scaffold import AGENT_TEMPLATES
-from .wire import GateResponse
+from .wire import GateRequest, GateResponse
 
 if sys.version_info >= (3, 11):
 	from typing import assert_never
@@ -29,8 +28,8 @@ if TYPE_CHECKING:
 	from .route import Callers
 	from .wire import AgentEnvelope
 
-GateCall: TypeAlias = Callable[[Path, dict[str, Any]], Awaitable[types.CallToolResult]]
-"""Makes one camas_gate call, with these arguments, for the project in one checkout."""
+GateCall: TypeAlias = Callable[[Path, GateRequest], Awaitable[types.CallToolResult]]
+"""Makes one camas_gate call for the project in one checkout."""
 
 FIXERS: Final = frozenset(Path(agent).stem for _, agent in AGENT_TEMPLATES)
 """These gate their own work."""
@@ -56,6 +55,11 @@ HOOK_EVENT: Final[TypeAdapter[PreToolUse | SubagentStop]] = TypeAdapter(
 )
 
 
+class Block(BaseModel):
+	decision: Literal["block"] = "block"
+	reason: str
+
+
 async def answer_hook(
 	base: Path, arguments: Mapping[str, object], callers: Callers, gate: GateCall
 ) -> types.CallToolResult:
@@ -64,22 +68,28 @@ async def answer_hook(
 		output = await hook_output(base, arguments, callers, gate)
 	except Exception as e:
 		print(f"camas mcp: the hook failed: {e!r}", file=sys.stderr)
-		output = {}
-	return types.CallToolResult(content=[types.TextContent(type="text", text=json.dumps(output))])
+		output = None
+	return types.CallToolResult(
+		content=[
+			types.TextContent(
+				type="text", text=output.model_dump_json() if output is not None else "{}"
+			)
+		]
+	)
 
 
 async def hook_output(
 	base: Path, arguments: Mapping[str, object], callers: Callers, gate: GateCall
-) -> dict[str, str]:
+) -> Block | None:
 	event: Final = parse_event(arguments)
 	match event:
 		case None:
-			return {}
+			return None
 		case PreToolUse(cwd=cwd, call=call):
 			callers.note(call, cwd)
-			return {}
+			return None
 		case SubagentStop():
-			return await stop_output(base, event, gate) if gates(event) else {}
+			return await stop_output(base, event, gate) if gates(event) else None
 		case _:
 			assert_never(event)
 
@@ -96,7 +106,7 @@ def gates(stop: SubagentStop) -> bool:
 	return bool(stop.agent_type) and stop.agent_type not in FIXERS and stop.blocked != "true"
 
 
-async def stop_output(base: Path, stop: SubagentStop, gate: GateCall) -> dict[str, str]:
+async def stop_output(base: Path, stop: SubagentStop, gate: GateCall) -> Block | None:
 	under: Final = parse_duration(stop.under)
 	residuals: Final = await asyncio.gather(
 		*(
@@ -105,7 +115,7 @@ async def stop_output(base: Path, stop: SubagentStop, gate: GateCall) -> dict[st
 		)
 	)
 	red: Final = "\n\n".join(residual for residual in residuals if residual is not None)
-	return {"decision": "block", "reason": red} if red else {}
+	return Block(reason=red) if red else None
 
 
 class Work(NamedTuple):
@@ -180,7 +190,7 @@ class AssistantLine(BaseModel):
 async def residual_in(work: Work, under: float, gate: GateCall) -> str | None:
 	"""The residual as the agent reads it, or None when the gate is green or could not run."""
 	try:
-		result: Final = await gate(work.project, {"paths": list(work.files), "under": under})
+		result: Final = await gate(work.project, GateRequest(paths=list(work.files), under=under))
 		if result.isError:
 			print(f"camas mcp: no gate in {work.project}: {text_of(result)}", file=sys.stderr)
 			return None
