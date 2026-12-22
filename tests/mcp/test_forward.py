@@ -10,10 +10,11 @@ import os
 import sys
 from contextlib import asynccontextmanager
 from pathlib import Path
-from typing import TYPE_CHECKING
+from typing import TYPE_CHECKING, TextIO
 
 import pytest
 from mcp import types
+from mcp.client.stdio import StdioServerParameters, stdio_client
 from mcp.shared.memory import create_connected_server_and_client_session
 
 import camas
@@ -21,7 +22,7 @@ from camas.mcp import forward, serve
 from camas.mcp.forward import Broke, Launch, NeverStarted, Replied
 
 if TYPE_CHECKING:
-	from collections.abc import AsyncGenerator
+	from collections.abc import AsyncGenerator, Awaitable, Callable
 
 	from mcp.client.session import ClientSession
 
@@ -122,6 +123,37 @@ async def test_a_process_that_exits_at_startup_reports_its_last_words(
 	launch = _script(tmp_path, "import sys; sys.stdin.readline(); sys.exit('half\\ninstalled')")
 	assert await forward.forward(launch, "camas_list", {}) == NeverStarted("installed")
 	assert "half\ninstalled" in capsys.readouterr().err
+
+
+async def test_a_process_gone_before_the_first_message_reports_its_last_words(
+	tmp_path: Path,
+	monkeypatch: pytest.MonkeyPatch,
+	wait_until: Callable[[Callable[[], bool], float], Awaitable[None]],
+) -> None:
+	@asynccontextmanager
+	async def connected_late(
+		server: StdioServerParameters, errlog: TextIO
+	) -> AsyncGenerator[object]:
+		async with stdio_client(server, errlog=errlog) as streams:
+			await wait_until((tmp_path / "deaf").exists, 30.0)
+			yield streams
+
+	monkeypatch.setattr(forward, "stdio_client", connected_late)
+	launch = _script(
+		tmp_path,
+		"import os, sys, time\n"
+		"print('no module', file=sys.stderr, flush=True)\n"
+		"os.close(0); open('deaf', 'w').close(); time.sleep(5)",
+	)
+	assert await forward.forward(launch, "camas_list", {}) == NeverStarted("no module")
+
+
+async def test_a_process_that_speaks_another_protocol_never_started(tmp_path: Path) -> None:
+	other = ANSWERS_INITIALIZE.replace("2025-06-18", "1999-01-01")
+	launch = _script(tmp_path, f"{other}print('hello', file=sys.stderr); answer()")
+	reply = await forward.forward(launch, "camas_list", {})
+	assert isinstance(reply, NeverStarted)
+	assert "1999-01-01" in reply.reason
 
 
 async def test_a_process_that_never_answers_is_given_up_on(tmp_path: Path) -> None:

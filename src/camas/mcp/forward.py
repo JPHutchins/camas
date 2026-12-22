@@ -18,6 +18,7 @@ import anyio
 from mcp import types
 from mcp.client.session import ClientSession
 from mcp.client.stdio import StdioServerParameters, stdio_client
+from mcp.shared.exceptions import McpError
 from pydantic import BaseModel
 
 from camas.paths import camas_package_dir
@@ -167,7 +168,7 @@ async def converse(
 				stdio_client(server_parameters(launch), errlog=stderr) as (read, write),
 				ClientSession(read, write) as session,
 			):
-				unstarted: Final = await start(session, stderr, launch.startup_timeout_s)
+				unstarted: Final = await start(session, launch.startup_timeout_s)
 				if unstarted is not None:
 					reply = unstarted
 				else:
@@ -178,8 +179,21 @@ async def converse(
 		except Exception as e:
 			print(f"camas mcp: the connection to a fresh server broke: {e!r}", file=sys.stderr)
 		finally:
-			print(read_all(stderr), end="", file=sys.stderr)
-	return reply
+			output: Final = read_all(stderr)
+			print(output, end="", file=sys.stderr)
+	return with_last_words(reply, output)
+
+
+def with_last_words(reply: Forwarded[ReplyT], output: str) -> Forwarded[ReplyT]:
+	r"""
+	>>> with_last_words(NeverStarted(EXITED), "Traceback:\nImportError: no module")
+	NeverStarted(reason='ImportError: no module')
+	>>> with_last_words(NeverStarted(EXITED), "")
+	NeverStarted(reason='it exited before answering')
+	>>> with_last_words(NeverStarted("it did not answer within 30 s"), "Downloading")
+	NeverStarted(reason='it did not answer within 30 s')
+	"""
+	return NeverStarted(last_line(output) or EXITED) if reply == NeverStarted(EXITED) else reply
 
 
 @contextmanager
@@ -192,15 +206,19 @@ def temporary_text() -> Generator[TextIO]:
 		yield file
 
 
-async def start(session: ClientSession, stderr: TextIO, timeout_s: float) -> NeverStarted | None:
+async def start(session: ClientSession, timeout_s: float) -> NeverStarted | None:
 	try:
 		with anyio.fail_after(timeout_s):
 			await session.initialize()
 	except TimeoutError:
 		return NeverStarted(f"it did not answer within {timeout_s:g} s")
 	except Exception as e:
-		return NeverStarted(last_line(read_all(stderr)) or str(e))
+		return NeverStarted(EXITED if is_connection_closed(e) else str(e))
 	return None
+
+
+def is_connection_closed(e: Exception) -> bool:
+	return isinstance(e, McpError) and e.error.code == types.CONNECTION_CLOSED
 
 
 async def ask(
