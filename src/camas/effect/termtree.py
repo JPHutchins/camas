@@ -420,7 +420,7 @@ def print_task_output(
 def print_failures(states: Sequence[LeafState], term_width: int) -> None:
 	for state in states:
 		match state:
-			case Completed(task=task, completion=Finished(returncode=rc, output=output)) if rc > 0:
+			case Completed(task=task, completion=Finished(returncode=rc, output=output)) if rc != 0:
 				print_task_output(task, output, "FAILED", RED, rc, term_width)
 			case Completed(task=task, completion=Errored(returncode=rc, message=message)):
 				print_task_output(task, (message.encode(),), "FAILED", RED, rc, term_width)

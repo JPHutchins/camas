@@ -6,12 +6,24 @@ from __future__ import annotations
 import asyncio
 import gc
 import sys
-import time
+from datetime import datetime
 from typing import TYPE_CHECKING, Any
 
 import pytest
 
-from camas.core.unwind import Settled, settle, unwind, unwind_failure
+from camas import Task
+from camas.core import unwind as unwind_module
+from camas.core.unwind import (
+	ASYNCIO_LOST_RC,
+	KILL_DEATH_RC,
+	Settled,
+	settle,
+	unwind,
+	unwind_failure,
+	unwound_completion,
+)
+from camas.v0.completion import Finished, Stopped
+from camas.v0.leaf_state import Interrupting, Running
 
 if TYPE_CHECKING:
 	from collections.abc import Iterable
@@ -138,16 +150,42 @@ async def test_unwind_kills_and_reaps_real_children() -> None:
 
 
 async def test_unwind_bounds_every_wedged_child_by_one_shared_deadline(
-	capsys: pytest.CaptureFixture[str],
+	monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
 ) -> None:
-	started = time.monotonic()
+	loop = asyncio.get_running_loop()
+	deadlines: list[float] = []
+	settled_from: list[float] = []
+
+	async def recording_settle(future: asyncio.Future[Any], deadline: float) -> Settled:
+		deadlines.append(deadline)
+		settled_from.append(loop.time())
+		return await settle(future, deadline)
+
+	monkeypatch.setattr(unwind_module, "settle", recording_settle)
+	called = loop.time()
 	assert await unwind({i: Wedged() for i in range(3)}, (), timeout_s=0.2) == frozenset({0, 1, 2})
-	assert time.monotonic() - started < 0.5
+	assert deadlines == [deadlines[0]] * 3
+	assert called + 0.2 <= deadlines[0] <= settled_from[0] + 0.2
 	assert "3 killed child(ren) not reaped within 0.2s" in capsys.readouterr().err
 
 
 async def test_unwind_leaves_an_exited_child_unsignalled() -> None:
 	assert await unwind({0: Exited()}, ()) == frozenset()
+
+
+async def test_unwind_reports_the_kill_before_it_waits_for_any_child() -> None:
+	steps: list[str] = []
+
+	class Recording(Wedged):
+		def kill(self) -> None:
+			steps.append("kill")
+
+		async def wait(self) -> int:
+			steps.append("wait")
+			return KILL_DEATH_RC
+
+	await unwind({0: Recording(), 1: Recording()}, (), on_killed=lambda: steps.append("killed"))
+	assert steps == ["kill", "kill", "killed", "wait", "wait"]
 
 
 async def test_unwind_counts_a_faulted_reap_as_unreaped(capsys: pytest.CaptureFixture[str]) -> None:
@@ -214,3 +252,32 @@ async def test_unwind_failure_never_converts_a_non_exception_failure(
 	with pytest.raises(Halt):
 		await unwinding
 	capsys.readouterr()
+
+
+@pytest.mark.parametrize(
+	("rc", "exit_seen", "kind"),
+	[
+		(0, True, Finished),
+		(-13, True, Finished),
+		(ASYNCIO_LOST_RC, True, Finished),
+		(KILL_DEATH_RC, True, Finished),
+		(0, False, Finished),
+		(3, False, Finished),
+		(-13, False, Stopped),
+		(ASYNCIO_LOST_RC, False, Stopped),
+		(KILL_DEATH_RC, False, Stopped),
+	],
+)
+def test_an_unwound_stage_is_finished_only_when_the_kill_cannot_have_ended_it(
+	rc: int, exit_seen: bool, kind: type[Finished | Stopped]
+) -> None:
+	running = Running(Task("a"), datetime.now(), b"")
+	completion = unwound_completion(running, rc, 0.1, [b"out\n"], exit_seen=exit_seen)
+	assert isinstance(completion, kind)
+	assert completion == kind(rc, 0.1, (b"out\n",))
+
+
+@pytest.mark.parametrize("exit_seen", [True, False])
+def test_an_unwound_stage_that_was_interrupted_is_stopped(exit_seen: bool) -> None:
+	interrupted = Interrupting(Task("a"), datetime.now(), b"", 1)
+	assert isinstance(unwound_completion(interrupted, 0, 0.1, (), exit_seen=exit_seen), Stopped)

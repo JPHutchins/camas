@@ -19,7 +19,6 @@ import pytest
 
 from camas import Parallel, Pipe, Sequential, Task
 from camas.core.execution import (
-	KILL_DEATH_RC,
 	SIGINT_DEATH_SIGNATURES,
 	Interrupts,
 	RunContext,
@@ -38,6 +37,7 @@ from camas.core.execution import (
 )
 from camas.core.leaf_state import KILL_PRESSES
 from camas.core.timings import CacheKey
+from camas.core.unwind import KILL_DEATH_RC
 from camas.v0.completion import INTERRUPT_RC, NOT_FOUND_RC, Errored, Finished, Skipped, Stopped
 from camas.v0.leaf_state import Completed, Interrupting, LeafState, Running, Waiting
 from camas.v0.task_event import CompletedEvent, OutputEvent, StartedEvent
@@ -390,16 +390,25 @@ def test_matrix_substitution_in_cmd() -> None:
 	assert asyncio.run(run(task)).returncode == 0
 
 
-def test_parallel_concurrency() -> None:
-	task = Parallel(
-		Task(("python", "-c", "import time; time.sleep(1.0)"), name="a"),
-		Task(("python", "-c", "import time; time.sleep(1.0)"), name="b"),
-		Task(("python", "-c", "import time; time.sleep(1.0)"), name="c"),
+_MEET_THE_OTHERS = """\
+import pathlib, sys, time
+here, *everyone = map(pathlib.Path, sys.argv[1:])
+here.touch()
+give_up = time.monotonic() + 30
+while not all(path.exists() for path in everyone):
+    if time.monotonic() > give_up:
+        sys.exit("the others never started")
+    time.sleep(0.01)
+"""
+
+
+async def test_parallel_concurrency(tmp_path: Path) -> None:
+	"""No child can succeed until all of them have started."""
+	everyone = tuple(str(tmp_path / name) for name in "abc")
+	result = await run(
+		Parallel(*(Task(("python", "-c", _MEET_THE_OTHERS, here, *everyone)) for here in everyone))
 	)
-	start = time.perf_counter()
-	asyncio.run(run(task))
-	elapsed = time.perf_counter() - start
-	assert elapsed < 2.5, f"sequential dispatch would take at least 3.0s, took {elapsed}"
+	assert [r.completion.returncode for r in result.results] == [0, 0, 0]
 
 
 def test_jobs_cap_serializes_parallel() -> None:

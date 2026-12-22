@@ -6,6 +6,7 @@
 from __future__ import annotations
 
 import sys
+from typing import Literal
 
 if sys.platform != "win32":  # pragma: no branch
 	import os
@@ -15,11 +16,12 @@ if sys.platform != "win32":  # pragma: no branch
 	import time
 	from contextlib import contextmanager, suppress
 	from textwrap import dedent
-	from typing import TYPE_CHECKING
+	from typing import TYPE_CHECKING, NamedTuple
 
 	import pytest
 
 	from camas import Sequential, Task
+	from camas.core import attached
 	from camas.core.attached import (
 		Exited,
 		Signaled,
@@ -27,7 +29,6 @@ if sys.platform != "win32":  # pragma: no branch
 		outcome_of,
 		run_attached,
 		run_step,
-		spawn_stages,
 	)
 
 	if TYPE_CHECKING:
@@ -125,11 +126,93 @@ if sys.platform != "win32":  # pragma: no branch
 		with signal_main_thread_when(ready, signal.SIGINT):
 			assert run_step(py(touch_then_sleep(30), str(ready)), None) == Signaled(signal.SIGINT)
 
-	def test_a_signal_received_before_a_stage_starts_still_reaches_it() -> None:
-		procs: list[subprocess.Popen[bytes]] = []
-		sleeper = py("import time; time.sleep(30)")
-		spawn_stages(procs, (sleeper, sleeper), None, (signal.SIGTERM, signal.SIGUSR1))
-		assert [proc.wait() for proc in procs] == [-signal.SIGTERM, -signal.SIGTERM]
+	class Arrival(NamedTuple):
+		moment: Literal["before the spawns", "in the spawn", "once started"]
+		stage: int
+
+	def sends_to_two_stages(
+		monkeypatch: pytest.MonkeyPatch, signum: int, arrival: Arrival, *, foreground: bool
+	) -> list[tuple[int, int]]:
+		sent: list[tuple[int, int]] = []
+		spawn, send = attached.spawn, attached.send
+
+		def arrive(at: Arrival) -> None:
+			if at == arrival:
+				signal.raise_signal(signum)
+
+		class Procs(list["subprocess.Popen[bytes]"]):
+			def append(self, proc: subprocess.Popen[bytes], /) -> None:
+				super().append(proc)
+				arrive(Arrival("once started", len(self) - 1))
+
+		stages = attached.Stages(procs=Procs())
+
+		def spawn_then_arrive(
+			task: Task, base: Path | None, *, stdin: int | None, stdout: int | None
+		) -> subprocess.Popen[bytes]:
+			proc = spawn(task, base, stdin=stdin, stdout=stdout)
+			arrive(Arrival("in the spawn", len(stages.procs)))
+			return proc
+
+		def record_send(proc: subprocess.Popen[bytes], signum: int) -> None:
+			sent.append((stages.procs.index(proc), signum))
+			send(proc, signum)
+
+		monkeypatch.setattr(attached, "in_foreground", lambda: foreground)
+		monkeypatch.setattr(attached, "spawn", spawn_then_arrive)
+		monkeypatch.setattr(attached, "send", record_send)
+		with attached.relaying(stages), attached.reaping(stages.procs):
+			arrive(Arrival("before the spawns", 0))
+			attached.spawn_stages(stages, (py("pass"), py("pass")), None)
+		return sent
+
+	@pytest.mark.parametrize(
+		("signum", "foreground"),
+		[(signal.SIGTERM, True), (signal.SIGTERM, False), (signal.SIGINT, False)],
+	)
+	@pytest.mark.parametrize(
+		"arrival",
+		[
+			Arrival("before the spawns", 0),
+			Arrival("in the spawn", 0),
+			Arrival("once started", 0),
+			Arrival("in the spawn", 1),
+			Arrival("once started", 1),
+		],
+	)
+	def test_a_signal_camas_forwards_reaches_each_stage_once(
+		monkeypatch: pytest.MonkeyPatch, signum: int, foreground: bool, arrival: Arrival
+	) -> None:
+		assert sends_to_two_stages(monkeypatch, signum, arrival, foreground=foreground) == [
+			(0, signum),
+			(1, signum),
+		]
+
+	@pytest.mark.parametrize(
+		("arrival", "unreached_by_the_terminal"),
+		[
+			(Arrival("before the spawns", 0), [0, 1]),
+			(Arrival("in the spawn", 0), [1]),
+			(Arrival("once started", 0), [1]),
+			(Arrival("in the spawn", 1), []),
+			(Arrival("once started", 1), []),
+		],
+	)
+	def test_a_terminal_ctrl_c_is_sent_only_to_stages_whose_spawn_had_not_begun(
+		monkeypatch: pytest.MonkeyPatch, arrival: Arrival, unreached_by_the_terminal: list[int]
+	) -> None:
+		assert sends_to_two_stages(monkeypatch, signal.SIGINT, arrival, foreground=True) == [
+			(stage, signal.SIGINT) for stage in unreached_by_the_terminal
+		]
+
+	@pytest.mark.parametrize(
+		"arrival", [Arrival("before the spawns", 0), Arrival("once started", 0)]
+	)
+	def test_no_stage_is_sent_a_signal_where_camas_forwards_none(
+		monkeypatch: pytest.MonkeyPatch, arrival: Arrival
+	) -> None:
+		monkeypatch.setattr(attached, "FORWARDABLE", frozenset[int]())
+		assert sends_to_two_stages(monkeypatch, signal.SIGINT, arrival, foreground=False) == []
 
 	IN_TERMINAL = dedent("""\
 		import fcntl, os, sys, termios

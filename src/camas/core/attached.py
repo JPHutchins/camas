@@ -187,16 +187,30 @@ def run_attached(node: TaskNode, base: Path | None) -> Outcome:
 	)
 
 
+class Received(NamedTuple):
+	signum: int
+	replay_from: int
+
+
+@dataclasses.dataclass
+class Stages:
+	procs: list[subprocess.Popen[bytes]] = dataclasses.field(
+		default_factory=list[subprocess.Popen[bytes]]
+	)
+	received: list[Received] = dataclasses.field(default_factory=list[Received])
+	spawns_begun: int = 0
+
+
 def run_step(step: Step, base: Path | None) -> Outcome:
-	procs: Final[list[subprocess.Popen[bytes]]] = []
-	with relaying(procs) as received, reaping(procs):
+	stages: Final = Stages()
+	with relaying(stages), reaping(stages.procs):
 		try:
-			spawn_stages(procs, stages_of(step), base, received)
+			spawn_stages(stages, stages_of(step), base)
 		except UnstartableCommandError as exc:
 			print(f"error: {exc}", file=sys.stderr)
 			return Exited(NOT_FOUND_RC)
-		returncode: Final = pipefail(tuple(proc.wait() for proc in procs))
-	return outcome_of(returncode, received)
+		returncode: Final = pipefail(tuple(proc.wait() for proc in stages.procs))
+	return outcome_of(returncode, tuple(signum for signum, _ in stages.received))
 
 
 def stages_of(step: Step) -> tuple[Task, ...]:
@@ -245,26 +259,22 @@ def outcome_of(returncode: int, received: Sequence[int]) -> Outcome:
 	return Exited(128 - returncode)
 
 
-def spawn_stages(
-	procs: list[subprocess.Popen[bytes]],
-	stages: tuple[Task, ...],
-	base: Path | None,
-	received: Sequence[int],
-) -> None:
+def spawn_stages(stages: Stages, tasks: tuple[Task, ...], base: Path | None) -> None:
 	upstream: int | None = None
-	for index, stage in enumerate(stages):
-		read_end, write_end = os.pipe() if index < len(stages) - 1 else (None, None)
+	for index, task in enumerate(tasks):
+		read_end, write_end = os.pipe() if index < len(tasks) - 1 else (None, None)
 		try:
-			proc = spawn(stage, base, stdin=upstream, stdout=write_end)
+			stages.spawns_begun = index + 1
+			proc = spawn(task, base, stdin=upstream, stdout=write_end)
 		except BaseException:
 			close_fd(read_end)
 			raise
 		finally:
 			close_fd(write_end)
 			close_fd(upstream)
-		procs.append(proc)
-		for signum in tuple(received):
-			if signum in FORWARDABLE:
+		stages.procs.append(proc)
+		for signum, replay_from in tuple(stages.received):
+			if signum in FORWARDABLE and replay_from <= index:
 				send(proc, signum)
 		upstream = read_end
 
@@ -309,18 +319,19 @@ def reaping(procs: Sequence[subprocess.Popen[bytes]]) -> Generator[None]:
 
 
 @contextmanager
-def relaying(procs: Sequence[subprocess.Popen[bytes]]) -> Generator[Sequence[int]]:
-	received: Final[list[int]] = []
-
+def relaying(stages: Stages) -> Generator[None]:
 	def relay(signum: int, _frame: FrameType | None) -> None:
-		received.append(signum)
-		if signum in FORWARDED or (signum in FORWARDED_OFF_TTY and not in_foreground()):
-			for proc in procs:
+		left_to_terminal: Final = signum in FORWARDED_OFF_TTY and in_foreground()
+		stages.received.append(
+			Received(signum, stages.spawns_begun if left_to_terminal else len(stages.procs))
+		)
+		if signum in FORWARDABLE and not left_to_terminal:
+			for proc in stages.procs:
 				send(proc, signum)
 
 	previous: Final = {signum: signal.signal(signum, relay) for signum in RELAYED}
 	try:
-		yield received
+		yield
 	finally:
 		for signum, handler in previous.items():
 			signal.signal(signum, handler if handler is not None else signal.SIG_DFL)
