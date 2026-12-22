@@ -1,8 +1,6 @@
 # SPDX-License-Identifier: MIT
 # SPDX-FileCopyrightText: 2026 JP Hutchins
-r"""camas — parallel and sequential task-tree runner.
-
-The README documents camas, and the MCP tool `camas_docs` serves it. These
+r"""The README documents camas, and the MCP tool `camas_docs` serves it. These
 examples drive the CLI as a subprocess, with `python -c` leaves only because
 every CI environment has Python.
 

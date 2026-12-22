@@ -12,6 +12,11 @@ import pytest
 
 from camas.main import main
 
+if sys.version_info >= (3, 11):
+	import tomllib
+else:  # pragma: no cover
+	import tomli as tomllib
+
 
 def test_help(tmp_path: Path) -> None:
 	result = subprocess.run(
@@ -24,6 +29,15 @@ def test_help(tmp_path: Path) -> None:
 	)
 	assert result.returncode == 0
 	assert "expression" in result.stdout
+
+
+def test_help_shows_the_description_in_pyproject(capsys: pytest.CaptureFixture[str]) -> None:
+	pyproject = tomllib.loads(
+		(Path(__file__).parent.parent / "pyproject.toml").read_text(encoding="utf-8")
+	)
+	with pytest.raises(SystemExit, match="0"), patch("sys.argv", ["camas", "--help"]):
+		main()
+	assert pyproject["project"]["description"] in capsys.readouterr().out.splitlines()
 
 
 def test_version(tmp_path: Path) -> None:

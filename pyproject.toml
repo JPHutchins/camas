@@ -1,6 +1,6 @@
 [project]
 name = "camas"
-description = "Parallel and sequential task-tree runner with matrix expansion and effects plugins."
+description = "A language-agnostic task runner with parallel execution, matrix expansion, MCP, and pluggable output effects."
 readme = "README.md"
 license = "MIT"
 authors = [{ name = "JP Hutchins", email = "jphutchins@gmail.com" }]

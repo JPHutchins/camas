@@ -2425,7 +2425,7 @@ usage: camas [-h] [--version] [--dry-run | --github-matrix [SHAPE]] [--list] [--
              [--under DURATION] [--paths PATH[,PATH...]]
              [expression | hook | mcp]
 
-A task runner with parallel execution, matrix expansion, MCP, and pluggable output effects.
+A language-agnostic task runner with parallel execution, matrix expansion, MCP, and pluggable output effects.
 
 positional arguments:
   expression | hook | mcp
