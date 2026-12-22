@@ -201,6 +201,41 @@ def _suffix_only_prune(pruned: tuple[int, ...], kept: int, total: int) -> bool:
 	return pruned == tuple(range(kept, total))
 
 
+def only_scoped(node: TaskNode) -> TaskNode | None:
+	"""
+	>>> only_scoped(Task("ruff --fix {paths}") + Task("make generate")).tasks
+	(Task(cmd='ruff --fix {paths}', name=None, env={}, cwd=None),)
+	>>> only_scoped(Task("make generate")) is None
+	True
+	"""
+	match node:
+		case Task():
+			return node if takes_paths(node) else None
+		case Pipe(tasks=stages):
+			return node if writes_only_to_paths(cast("tuple[Task, ...]", stages)) else None
+		case Group() as group:
+			scoped: Final = tuple(
+				child for task in group.tasks if (child := only_scoped(task)) is not None
+			)
+			return rebuilt(group, *scoped) if scoped else None
+		case _:
+			assert_never(node)
+
+
+def writes_only_to_paths(stages: tuple[Task, ...]) -> bool:
+	"""
+	>>> writes_only_to_paths((Task("cat names"), Task("ruff --fix {paths}", mutates=True)))
+	True
+	>>> writes_only_to_paths((Task("make generate", mutates=True), Task("ruff --fix {paths}")))
+	False
+	>>> writes_only_to_paths((Task("cat names"),))
+	False
+	"""
+	return any(map(takes_paths, stages)) and not any(
+		stage.mutates and not takes_paths(stage) for stage in stages
+	)
+
+
 def takes_paths(task: Task) -> bool:
 	"""
 	>>> takes_paths(Task("ruff {paths}")), takes_paths(Task(("ruff", "{paths}")))
@@ -209,21 +244,6 @@ def takes_paths(task: Task) -> bool:
 	False
 	"""
 	return PATHS_TOKEN in task.cmd
-
-
-def only_scoped(node: TaskNode) -> TaskNode | None:
-	"""`node` without the leaves that no path narrows. A pipe is kept when any stage takes paths.
-
-	>>> only_scoped(Task("ruff --fix {paths}") + Task("make generate")).tasks
-	(Task(cmd='ruff --fix {paths}', name=None, env={}, cwd=None),)
-	>>> only_scoped(Task("make generate")) is None
-	True
-	"""
-	return prune_pipes(
-		node,
-		lambda leaf: leaf if takes_paths(leaf) else None,
-		lambda stages: any(map(takes_paths, stages)),
-	).node
 
 
 class Pruned(NamedTuple):

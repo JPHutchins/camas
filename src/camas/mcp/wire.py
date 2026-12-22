@@ -443,7 +443,8 @@ class GateRequest(BaseModel):
 	only_scoped_fixes: bool = Field(
 		default=False,
 		description="Skip the fix commands without {paths}, which may rewrite files outside "
-		"`paths` that another agent is editing.",
+		"`paths` that another agent is editing, and every pipe in which such a stage is marked "
+		"mutates=True.",
 	)
 	jobs: int | None = Field(
 		default=None,
@@ -513,8 +514,7 @@ class GateRerun(BaseModel):
 	"""
 
 	root: str = "."
-	"""The project directory gated, which `paths` start at. An older camas in another worktree
-	doesn't report it."""
+	"""The project directory gated, which `paths` start at."""
 	task: str | None = None
 	"""The named task gated, or null for the project's check node."""
 	paths: tuple[str, ...] = ()
@@ -522,7 +522,6 @@ class GateRerun(BaseModel):
 	under: float | None = None
 	"""The wall-clock budget applied, if any."""
 	only_scoped_fixes: bool = False
-	"""Whether the fix commands without {paths} were skipped."""
 
 
 class GateResponse(BaseModel):

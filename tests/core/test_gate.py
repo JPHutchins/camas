@@ -304,18 +304,26 @@ def _written(directory: Path) -> set[str]:
 async def test_settle_can_leave_out_the_fixes_that_no_path_narrows(
 	tmp_path: Path, only_scoped_fixes: bool, ran: set[str]
 ) -> None:
-	"""A pipe's paths are read by any one of its stages, and the others work on what it prints."""
 	fix = Sequential(
 		_writes("anywhere"),
-		Parallel(_writes("listed", "{paths}"), Pipe(Task("echo {paths}"), _writes("piped"))),
+		Parallel(_writes("listed", "{paths}"), Pipe(Task("echo x"), _writes("piped", "{paths}"))),
 	)
 	await settle(fix, ("a.py",), camas_dir=None, base=tmp_path, only_scoped_fixes=only_scoped_fixes)
 	assert _written(tmp_path) == ran
 	assert (tmp_path / "listed").read_text() == "a.py"
 
 
-@pytest.mark.parametrize("fix", [_writes("anywhere"), Pipe(Task("echo x"), _writes("anywhere"))])
-async def test_settle_runs_nothing_when_no_path_narrows_any_fix(
+@pytest.mark.parametrize(
+	"fix",
+	[
+		_writes("anywhere"),
+		Pipe(Task("echo x"), _writes("anywhere")),
+		Pipe(_writes("anywhere"), _writes("listed", "{paths}")),
+		Pipe(_writes("listed", "{paths}"), _writes("anywhere")),
+		Pipe(_writes("{V}"), _writes("listed-{V}", "{paths}"), matrix={"V": ("1", "2")}),
+	],
+)
+async def test_settle_runs_no_fix_that_writes_beyond_the_paths(
 	tmp_path: Path, fix: TaskNode
 ) -> None:
 	assert (

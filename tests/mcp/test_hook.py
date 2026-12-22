@@ -51,6 +51,25 @@ async def test_a_green_worktree_passes_while_the_main_checkout_is_red(
 		assert await agent.stop(linked) == {}
 
 
+async def test_a_broken_worktree_is_not_gated_on_the_main_checkouts_code(
+	project: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+	(project / "src").mkdir()
+	(project / "src" / "camas_test_module.py").write_text("works = True\n")
+	(project / "tasks.py").write_text(
+		"from camas import Config, Task\n"
+		"check = Task(('python', '-c', 'import camas_test_module as m; assert m.works'))\n"
+		"_ = Config(default_task=check)\n"
+	)
+	git(project, "add", ".")
+	git(project, "commit", "-m", "module")
+	own = add_worktree(project, tmp_path / "agent-a1")
+	(own / "src" / "camas_test_module.py").write_text("works = False\n")
+	monkeypatch.setenv("PYTHONPATH", str(project / "src"))
+	async with serving(project) as agent:
+		assert "AssertionError" in (await agent.stop(own))["reason"]
+
+
 async def test_an_untouched_worktree_is_not_gated(
 	project: Path, tmp_path: Path, capfd: pytest.CaptureFixture[str]
 ) -> None:
@@ -83,6 +102,43 @@ async def test_in_a_shared_checkout_only_the_files_it_edited_count(
 	assert f"camas: the gate is red in {project}\n" in blocked["reason"]
 	assert "mine.txt: BAD" in blocked["reason"]
 	assert "other.txt" not in blocked["reason"]
+
+
+async def test_a_project_without_git_is_gated_on_the_files_edited_in_it(
+	project: Path, tmp_path: Path
+) -> None:
+	(project / ".git").rename(tmp_path / "removed")
+	(project / "sub").mkdir()
+	mine, outside = project / "sub" / "mine.txt", tmp_path / "outside.txt"
+	for file in (mine, outside, project / "other.txt"):
+		file.write_text("BAD")
+	async with serving(project) as agent:
+		transcript = write_transcript(tmp_path / "outside.jsonl", outside)
+		assert await agent.stop(project, transcript=transcript) == {}
+		transcript = write_transcript(tmp_path / "both.jsonl", mine, outside)
+		reason = (await agent.stop(project, transcript=transcript))["reason"]
+	assert f"camas: the gate is red in {project}\n" in reason
+	assert "mine.txt: BAD" in reason
+	assert "outside.txt" not in reason
+	assert "other.txt" not in reason
+
+
+async def test_a_nested_worktree_is_not_taken_for_the_project_when_git_is_missing(
+	project: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+	nested = add_worktree(project, project / ".claude" / "worktrees" / "agent-a1")
+	(nested / "a.txt").write_text("BAD")
+	(project / "a.txt").write_text("BAD")
+
+	def missing(directory: Path, *args: str) -> None:
+		return None
+
+	monkeypatch.setattr("camas.core.checkout.git_output", missing)
+	async with serving(project) as agent:
+		transcript = write_transcript(tmp_path / "nested.jsonl", nested / "a.txt")
+		assert await agent.stop(nested, transcript=transcript) == {}
+		transcript = write_transcript(tmp_path / "main.jsonl", project / "a.txt")
+		assert "a.txt: BAD" in (await agent.stop(project, transcript=transcript))["reason"]
 
 
 async def test_a_worktree_that_is_not_its_own_is_a_shared_checkout(
@@ -122,13 +178,7 @@ async def test_a_refused_edit_is_no_edit(project: Path, tmp_path: Path) -> None:
 		assert await agent.stop(project, transcript=transcript) == {}
 
 
-@pytest.mark.parametrize("other_exit", [None, 127, 126, 1])
-async def test_a_check_whose_tool_is_missing_blocks_nobody(
-	project: Path,
-	tmp_path: Path,
-	capsys: pytest.CaptureFixture[str],
-	other_exit: int | None,
-) -> None:
+def write_a_missing_tool_beside(project: Path, other_exit: int | None) -> None:
 	(project / "tasks.py").write_text(
 		"from camas import Config, Parallel, Task\n"
 		"check = Parallel(Task(('no-such-tool-anywhere',), name='missing')"
@@ -139,17 +189,54 @@ async def test_a_check_whose_tool_is_missing_blocks_nobody(
 		)
 		+ ")\n_ = Config(default_task=check)\n"
 	)
+
+
+@pytest.mark.parametrize("other_exit", [None, 127, 126])
+async def test_a_check_whose_tool_is_missing_blocks_nobody(
+	project: Path,
+	tmp_path: Path,
+	capsys: pytest.CaptureFixture[str],
+	other_exit: int | None,
+) -> None:
+	write_a_missing_tool_beside(project, other_exit)
 	transcript = write_transcript(tmp_path / "t.jsonl", project / "tasks.py")
 	async with serving(project) as agent:
-		output = await agent.stop(project, transcript=transcript)
-	if other_exit == 1:
-		assert "missing (exit 127, raw)" in output["reason"]
-		assert "other (exit 1, raw)" in output["reason"]
-	else:
-		assert output == {}
-		printed = capsys.readouterr().err
-		assert f"no gate in {project}: " in printed
-		assert "missing (exit 127, raw)" in printed
+		assert await agent.stop(project, transcript=transcript) == {}
+	printed = capsys.readouterr().err
+	assert f"no gate in {project}: " in printed
+	assert "missing (exit 127, raw)" in printed
+
+
+@pytest.mark.parametrize("other_exit", [1, 2])
+async def test_a_missing_tool_beside_a_red_check_blocks(
+	project: Path, tmp_path: Path, other_exit: int
+) -> None:
+	"""``uv run`` exits 2 when it can't find the tool."""
+	write_a_missing_tool_beside(project, other_exit)
+	transcript = write_transcript(tmp_path / "t.jsonl", project / "tasks.py")
+	async with serving(project) as agent:
+		reason = (await agent.stop(project, transcript=transcript))["reason"]
+	assert "missing (exit 127, raw)" in reason
+	assert f"other (exit {other_exit}, raw)" in reason
+
+
+@pytest.mark.parametrize(("under", "runs"), [("100ms", 1), ("60s", 3)])
+async def test_a_red_check_in_a_worktree_runs_again_only_when_it_fits_the_budget(
+	project: Path, tmp_path: Path, under: str, runs: int
+) -> None:
+	(project / ".camas").mkdir()
+	(project / "tasks.py").write_text(
+		"from camas import Config, Task\n"
+		"code = \"import sys, time; open('runs.log', 'a').write('x'); time.sleep(0.2); sys.exit(1)\"\n"
+		"_ = Config(default_task=Task(('python', '-c', code), name='check'))\n"
+	)
+	git(project, "commit", "-am", "slow")
+	own = add_worktree(project, tmp_path / "agent-a1")
+	(own / "a.txt").write_text("mine")
+	async with serving(project) as agent:
+		blocked = [bool(await agent.stop(own, under=under)) for _ in range(3)]
+	assert (own / "runs.log").read_text() == "x" * runs
+	assert blocked == [True] * runs + [False] * (3 - runs)
 
 
 _UNSCOPED_FIX = (

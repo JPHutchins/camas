@@ -8,7 +8,7 @@ import functools
 from typing import TYPE_CHECKING, Any
 
 from ..core.timings import (
-	Observed,  # runtime name get_type_hints resolves; TYPE_CHECKING-only would NameError
+	Observed,
 	shared_camas_dir,
 )
 from ..v0.effect import Effect

@@ -9,10 +9,6 @@ name: Claude Code hook harness
 # through the MCP tools works against a real Claude Code: camas mcp init --claude produces a
 # loadable surface, the camas server connects, and the fixer reaches green via camas_gate.
 #
-# It also covers subagents in their own git worktree: the shipped mcp_tool hooks reach camas_hook
-# with every placeholder filled in, a camas_gate call without a root acts on the caller's worktree
-# (the claudecode/toolUseId contract), and SubagentStop holds back a subagent that leaves a residual.
-#
 # It uses the same DeepSeek backend the agentic review workflow does (ANTHROPIC_BASE_URL +
 # ANTHROPIC_AUTH_TOKEN=MODEL_API_KEY, a burner key with a hard spend cap), on the cheap
 # deepseek-flash tier.

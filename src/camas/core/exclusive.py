@@ -18,7 +18,6 @@ if TYPE_CHECKING:
 
 @contextmanager
 def exclusive(name: str, *, wait_s: float = 0.0, poll_s: float = 0.1) -> Generator[bool]:
-	"""Yield whether this context got the machine-wide lock `name` within `wait_s`."""
 	handle: Final = open_lock(lock_path(name))
 	if handle is None:
 		yield True

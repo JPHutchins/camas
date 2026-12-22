@@ -27,7 +27,7 @@ def lock(handle: IO[str], *, exclusive: bool) -> None:
 def lock_before(
 	deadline: float, handle: IO[str] | IO[bytes], *, exclusive: bool, poll_s: float
 ) -> bool:
-	"""Whether `handle` is locked until it is closed. Also true where the file system has no locks."""
+	"""True where the file system has no locks."""
 	while not (held := try_lock(handle.fileno(), exclusive=exclusive)) and (
 		time.monotonic() < deadline
 	):

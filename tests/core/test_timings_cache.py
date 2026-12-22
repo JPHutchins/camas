@@ -366,6 +366,27 @@ def test_a_fast_failure_in_a_linked_worktree_changes_no_shared_estimate(
 	assert timings.load(main) != before
 
 
+def test_a_failure_in_a_linked_worktree_is_a_first_estimate_only_beyond_its_budget(
+	repository: Path, tmp_path: Path
+) -> None:
+	main = repository / ".camas"
+	main.mkdir()
+	linked = add_worktree(repository, tmp_path / "linked") / ".camas"
+	timings.record(main, [timings.Observation(cache_key("timed"), 1.0, True)])
+	timings.record_observed(
+		linked,
+		[
+			timings.Observation(cache_key(label), elapsed_s, False)
+			for label, elapsed_s in (("timed", 9.0), ("slow", 9.0), ("fast", 0.1))
+		],
+		budget_s=5.0,
+	)
+	assert timings.load(main) == {
+		cache_key("timed"): timings.TaskTiming(1.0, 1),
+		cache_key("slow"): timings.TaskTiming(9.0, 1),
+	}
+
+
 def test_a_linked_worktree_folds_every_run_into_a_cache_of_its_own(
 	repository: Path, tmp_path: Path
 ) -> None:

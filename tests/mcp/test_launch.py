@@ -127,6 +127,144 @@ def test_every_path_into_this_checkout_becomes_the_same_path_in_the_other(
 		assert launch.env["VIRTUAL_ENV"] == str(theirs / ".venv")
 
 
+def test_every_variable_and_argument_into_this_checkout_moves_to_the_other(
+	repository: Path, linked: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+	outside = str(tmp_path / "installed")
+	monkeypatch.setenv("PYTHONPATH", os.pathsep.join((str(repository / "src"), outside)))
+	monkeypatch.setenv("CAMAS_TEST_ROOT", str(repository))
+	write_entry(
+		repository,
+		{
+			"command": "tool",
+			"args": [
+				str(repository / "serve.py"),
+				f"--project={repository / 'project'}",
+				str(repository / "a=b"),
+			],
+			"env": {
+				"CARGO_TARGET_DIR": str(repository / "target"),
+				"CAMAS_TEST_SOURCE": "${CAMAS_TEST_ROOT}/src",
+			},
+		},
+	)
+	launch = launched(repository, linked)
+	assert launch.args == (
+		str(linked / "serve.py"),
+		f"--project={linked / 'project'}",
+		str(linked / "a=b"),
+	)
+	env = server_parameters(launch).env
+	assert env is not None
+	expected = {
+		"PYTHONPATH": os.pathsep.join((str(linked / "src"), outside)),
+		"CAMAS_TEST_ROOT": str(linked),
+		"CARGO_TARGET_DIR": str(linked / "target"),
+		"CAMAS_TEST_SOURCE": f"{linked}/src",
+	}
+	assert {name: env[name] for name in expected} == expected
+
+
+def test_a_value_that_is_no_path_into_this_checkout_stays(
+	repository: Path, linked: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+	url = f"file://{repository.as_posix()}/index"
+	variables = {
+		"CAMAS_TEST_URL": url,
+		"CAMAS_TEST_RELATIVE": str(Path("src", "camas")),
+		"CAMAS_TEST_BESIDE": f"{repository}-tools",
+		"CAMAS_TEST_EMPTY": "",
+	}
+	for name, value in variables.items():
+		monkeypatch.setenv(name, value)
+	args = ("--directory=project", url, f"--index={url}")
+	monkeypatch.setenv("CAMAS_TEST_ROOT", str(repository))
+	declared = {"CAMAS_TEST_SIBLING": "${CAMAS_TEST_ROOT}-tools"}
+	write_entry(repository, {"command": "tool", "args": args, "env": declared})
+	launch = launched(repository, linked)
+	assert launch.args == args
+	env = server_parameters(launch).env
+	assert env is not None
+	assert {name: env[name] for name in variables} == variables
+	assert env["CAMAS_TEST_SIBLING"] == f"{repository}-tools"
+
+
+def test_a_value_with_several_paths_moves_whole_or_not_at_all(
+	repository: Path, linked: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+	assert_moves(
+		{
+			"{0}/src,{0}/stubs": repository,
+			"{0}/src --to {0}": repository,
+			"corp=file://{0}/index": repository,
+			"jdbc:sqlite://{0}/x.db": repository,
+			"{0}/serve --index http://host:80/simple": repository,
+			os.pathsep.join(("{0}/bin", "//usr/bin")): linked,
+			os.pathsep.join(("{0}/bin", "{0}/tools")): linked,
+		},
+		repository,
+		linked,
+		monkeypatch,
+	)
+
+
+def test_the_text_after_a_moved_path_stays(
+	repository: Path, linked: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+	assert_moves(
+		dict.fromkeys(
+			(
+				"{0}/build/",
+				"{0}/bin/bazel test //...",
+				"{0}/run a/../b ./x",
+				f"{{0}}{os.sep}tool.cmd /quiet",
+				"{0}/src/" + Path(*repository.parts[1:]).as_posix(),
+			),
+			linked,
+		),
+		repository,
+		linked,
+		monkeypatch,
+	)
+
+
+def test_a_value_that_leaves_this_checkout_again_stays(
+	repository: Path, linked: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+	up = "../" * (len(repository.parts) + 1)
+	back = Path(*repository.parts[1:]).as_posix()
+	assert_moves(
+		{
+			f"{{0}}/run {up}{back}/data": repository,
+			f"{{0}}/../{repository.name}/src": repository,
+		},
+		repository,
+		linked,
+		monkeypatch,
+	)
+
+
+def assert_moves(
+	top_by_value: dict[str, Path], ours: Path, theirs: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+	for number, value in enumerate(top_by_value):
+		monkeypatch.setenv(f"CAMAS_TEST_{number}", value.format(ours))
+	write_entry(ours, {"command": "tool"})
+	env = launched(ours, theirs).env
+	assert [env[f"CAMAS_TEST_{number}"] for number in range(len(top_by_value))] == [
+		value.format(top) for value, top in top_by_value.items()
+	]
+
+
+@pytest.mark.parametrize("name", ["HOME", "USERPROFILE", "XDG_CONFIG_HOME"])
+def test_the_users_directories_stay_when_the_checkout_is_the_home_directory(
+	repository: Path, linked: Path, monkeypatch: pytest.MonkeyPatch, name: str
+) -> None:
+	monkeypatch.setenv(name, str(repository))
+	write_entry(repository, {"command": "tool"})
+	assert launched(repository, linked).env[name] == str(repository)
+
+
 def test_the_entrys_own_path_is_mapped_too(repository: Path, linked: Path) -> None:
 	write_program(linked / "bin", "camas")
 	write_entry(repository, {"command": "camas", "env": {"PATH": str(repository / "bin")}})
@@ -171,10 +309,11 @@ def test_a_relative_path_entry_starts_in_the_other_checkout(
 	assert Path(launched(repository, linked).command) == linked / "bin" / program.name
 
 
+@pytest.mark.parametrize("environment", ["{}/.venv", ""])
 def test_an_active_environment_the_other_checkout_lacks_is_not_passed_on(
-	repository: Path, linked: Path, monkeypatch: pytest.MonkeyPatch
+	repository: Path, linked: Path, monkeypatch: pytest.MonkeyPatch, environment: str
 ) -> None:
-	monkeypatch.setenv("VIRTUAL_ENV", str(repository / ".venv"))
+	monkeypatch.setenv("VIRTUAL_ENV", environment.format(repository))
 	write_entry(repository, {"command": "tool"})
 	env = server_parameters(launched(repository, linked)).env
 	assert env is not None

@@ -174,6 +174,23 @@ async def test_a_process_that_stops_reading_is_not_an_exception(tmp_path: Path) 
 	assert not isinstance(await forward.forward(launch, "camas_list", {}), Replied)
 
 
+@pytest.mark.parametrize("error", [OSError("teardown"), RuntimeError("teardown")])
+async def test_an_error_while_stopping_the_process_keeps_the_reply(
+	tmp_path: Path, monkeypatch: pytest.MonkeyPatch, error: Exception
+) -> None:
+	@asynccontextmanager
+	async def failing_to_stop(
+		server: StdioServerParameters, errlog: TextIO
+	) -> AsyncGenerator[object]:
+		async with stdio_client(server, errlog=errlog) as streams:
+			yield streams
+		raise error
+
+	_tasks(tmp_path)
+	monkeypatch.setattr(forward, "stdio_client", failing_to_stop)
+	assert isinstance(await forward.forward(_real(tmp_path), "camas_list", {}), Replied)
+
+
 async def test_a_cancelled_call_stops_the_process_and_its_leaf(
 	tmp_path: Path, leaf_line: LeafLine
 ) -> None:

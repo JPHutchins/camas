@@ -76,6 +76,23 @@ async def test_an_explicit_root_wins_over_the_callers_checkout(
 			assert "Checkout:" not in text(result)
 
 
+async def test_relative_paths_start_at_the_root_whoever_calls(
+	project: Path, tmp_path: Path
+) -> None:
+	linked = add_worktree(project, tmp_path / "linked")
+	(linked / "a.txt").write_text("BAD")
+	(linked / "b.txt").write_text("BAD")
+	(project / "a.txt").write_text("fine")
+	async with serving(project) as agent:
+		for caller in (None, project, linked):
+			result = await agent.call(
+				"camas_gate", {"root": str(linked), "paths": ["a.txt"]}, caller
+			)
+			assert _decision(result) == "block"
+			assert "a.txt: BAD" in text(result)
+			assert "b.txt" not in text(result)
+
+
 async def test_a_root_elsewhere_is_refused(project: Path, tmp_path: Path) -> None:
 	unrelated = create_project(tmp_path / "unrelated")
 	async with serving(project) as agent:

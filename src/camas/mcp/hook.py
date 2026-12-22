@@ -7,12 +7,13 @@ import asyncio
 import sys
 from collections.abc import Awaitable, Callable
 from pathlib import Path
-from typing import TYPE_CHECKING, Annotated, Final, Literal, NamedTuple, TypeAlias
+from typing import TYPE_CHECKING, Annotated, Final, Literal, NamedTuple, TypeAlias, TypeVar
 
 from mcp import types
 from pydantic import AliasChoices, BaseModel, Field, TypeAdapter, ValidationError
 
 from ..core.checkout import checkout_of, counterpart, has_own_work
+from ..core.project import search_path
 from ..main.parser import parse_duration
 from .scaffold import AGENT_TEMPLATES
 from .wire import GateRequest, GateResponse
@@ -28,12 +29,12 @@ if TYPE_CHECKING:
 	from .route import Callers
 	from .wire import AgentEnvelope
 
+BlockT = TypeVar("BlockT", bound=BaseModel)
+
 GateCall: TypeAlias = Callable[[Path, GateRequest], Awaitable[types.CallToolResult]]
-"""Makes one camas_gate call for the project in one checkout."""
 
 FIXERS: Final = frozenset(Path(agent).stem for _, agent in AGENT_TEMPLATES)
 """These gate their own work."""
-
 
 COULD_NOT_RUN: Final = frozenset({126, 127})
 """The exit codes a shell gives a command it can't execute or can't find."""
@@ -68,12 +69,7 @@ class Block(BaseModel):
 async def answer_hook(
 	base: Path, arguments: Mapping[str, object], callers: Callers, gate: GateCall
 ) -> types.CallToolResult:
-	"""A failure here is printed and answered like a green gate, so that it never traps an agent."""
-	try:
-		output = await hook_output(base, arguments, callers, gate)
-	except Exception as e:
-		print(f"camas mcp: the hook failed: {e!r}", file=sys.stderr)
-		output = None
+	output: Final = await output_or_none(hook_output(base, arguments, callers, gate))
 	return types.CallToolResult(
 		content=[
 			types.TextContent(
@@ -81,6 +77,14 @@ async def answer_hook(
 			)
 		]
 	)
+
+
+async def output_or_none(output: Awaitable[Block | None]) -> Block | None:
+	try:
+		return await output
+	except Exception as e:
+		print(f"camas mcp: the hook failed: {e!r}", file=sys.stderr)
+		return None
 
 
 async def hook_output(
@@ -121,10 +125,9 @@ async def stop_output(base: Path, stop: SubagentStop, gate: GateCall) -> Block |
 
 
 class Work(NamedTuple):
-	"""What a subagent did in one checkout: these files, or everything there when none are named."""
-
 	project: Path
 	files: tuple[str, ...] = ()
+	"""Empty means everything in the checkout."""
 
 
 def work_of(base: Path, stop: SubagentStop) -> tuple[Work, ...]:
@@ -134,7 +137,7 @@ def work_of(base: Path, stop: SubagentStop) -> tuple[Work, ...]:
 		path for file in edited_files(stop.transcript) if (path := stop.cwd / file).is_file()
 	)
 	projects: Final = {
-		directory: counterpart(base, directory)
+		directory: project_holding(base, directory)
 		for directory in dict.fromkeys(file.parent for file in edited)
 	}
 	return (
@@ -147,6 +150,12 @@ def work_of(base: Path, stop: SubagentStop) -> tuple[Work, ...]:
 	)
 
 
+def project_holding(base: Path, directory: Path) -> Path | None:
+	return counterpart(base, directory) or (
+		base if checkout_of(base) is None and base in search_path(directory.resolve()) else None
+	)
+
+
 def in_own_worktree(stop: SubagentStop) -> bool:
 	"""Claude Code names an isolated subagent's worktree after it."""
 	checkout: Final = checkout_of(stop.cwd)
@@ -156,37 +165,47 @@ def in_own_worktree(stop: SubagentStop) -> bool:
 def edited_files(transcript: Path) -> tuple[str, ...]:
 	try:
 		with transcript.open(encoding="utf-8", errors="replace") as lines:
-			calls: Final = tuple(call for line in lines for call in calls_in(line))
+			calls: Final = tuple(calls_in(line) for line in lines)
 	except OSError:
 		return ()
-	failed: Final = frozenset(call.tool_use_id for call in calls if isinstance(call, FailedCall))
+	failed: Final = frozenset(call.tool_use_id for line in calls for call in line.failed)
 	return tuple(
 		dict.fromkeys(
-			call.input.file
-			for call in calls
-			if isinstance(call, FileEdit) and call.id not in failed
+			edit.input.file for line in calls for edit in line.edits if edit.id not in failed
 		)
 	)
 
 
-def calls_in(line: str) -> tuple[FileEdit | FailedCall, ...]:
+class Calls(NamedTuple):
+	edits: tuple[FileEdit, ...] = ()
+	failed: tuple[FailedCall, ...] = ()
+
+
+def calls_in(line: str) -> Calls:
 	try:
 		parsed: Final = TRANSCRIPT_LINE.validate_json(line)
 	except ValidationError:
-		return ()
-	call_type: Final = FileEdit if isinstance(parsed, AssistantLine) else FailedCall
+		return Calls()
+	match parsed:
+		case AssistantLine(message=message):
+			return Calls(edits=blocks_of(FileEdit, message))
+		case UserLine(message=message):
+			return Calls(failed=blocks_of(FailedCall, message))
+		case _:
+			assert_never(parsed)
+
+
+def blocks_of(block_type: type[BlockT], message: Message) -> tuple[BlockT, ...]:
 	return tuple(
-		call
-		for block in parsed.message.content
-		if (call := parsed_call(call_type, block)) is not None
+		parsed
+		for block in message.content
+		if (parsed := parsed_block(block_type, block)) is not None
 	)
 
 
-def parsed_call(
-	call_type: type[FileEdit | FailedCall], block: object
-) -> FileEdit | FailedCall | None:
+def parsed_block(block_type: type[BlockT], block: object) -> BlockT | None:
 	try:
-		return call_type.model_validate(block)
+		return block_type.model_validate(block)
 	except ValidationError:
 		return None
 
@@ -228,7 +247,6 @@ TRANSCRIPT_LINE: Final[TypeAdapter[AssistantLine | UserLine]] = TypeAdapter(
 
 
 async def residual_in(work: Work, under: float, gate: GateCall) -> str | None:
-	"""The residual as the agent reads it, or None when the gate is green or could not run."""
 	try:
 		result: Final = await gate(
 			work.project,
