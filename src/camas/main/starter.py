@@ -57,7 +57,7 @@ fix = Task('python -c "" {paths}', mutates=True, paths=".")
 # default_task — or github_task under GitHub Actions, falling back to default_task when unset.
 # agent= wires the Claude Code plugin: agent.fix is the registered fix node above; the gate
 # checks default_task (override with Claude(fix=..., check=...)). A checking
-# leaf can add agent_format=("--output-format sarif", "sarif") for machine-readable gate output.
+# leaf can add agent_format=("--output-format sarif", "sarif") for machine-readable agent runs.
 _ = Config(default_task=ci, agent=Claude(fix=fix))
 
 # The PEP 723 standalone flow (see the docstring): running this file directly

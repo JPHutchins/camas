@@ -1,7 +1,7 @@
 # SPDX-License-Identifier: MIT
 # SPDX-FileCopyrightText: 2026 JP Hutchins
 
-"""Pipe (#276): fd-wired stages, pipefail, and the gate-only agent_only split."""
+"""Pipe (#276): fd-wired stages, pipefail, and the agent_only split."""
 
 from __future__ import annotations
 
@@ -160,7 +160,7 @@ def test_strip_agent_only_pipes_keeps_an_untouched_sibling_subtree_by_identity()
 
 def test_strip_agent_only_pipes_collapses_to_the_first_stage() -> None:
 	"""The collapse keeps the group's fields on a single-stage Pipe, so env/cwd/matrix still
-	reach every non-gate run of that stage."""
+	reach every plain run of that stage."""
 	node = Sequential(
 		Pipe("cargo clippy", "clippy-sarif", agent_only=True, env={"A": "1"}),
 		Pipe("fmt", "tee"),

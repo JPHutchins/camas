@@ -207,7 +207,7 @@ OutputKind: TypeAlias = Literal["sarif", "rdjson", "lsp", "junit", "tap", "raw"]
 
 
 class AgentFormat(NamedTuple):
-	"""A leaf's gate-only structured-output variant.
+	"""A leaf's structured-output variant for agent runs (`camas_run`, `camas_gate`).
 
 	>>> AgentFormat("--output-format sarif", "sarif")
 	AgentFormat(args='--output-format sarif', kind='sarif', limit=8000)
@@ -216,11 +216,11 @@ class AgentFormat(NamedTuple):
 	"""
 
 	args: str
-	"""Appended to the command in the gate's checks; a literal `{report}` names the file the gate reads."""
+	"""Appended to the command on agent runs; a literal `{report}` names the file camas reads."""
 	kind: OutputKind
 	"""The format of the diagnostics `args` produces."""
 	limit: int = 8_000
-	"""Characters of a structured payload or report file the gate inlines."""
+	"""The most characters of a structured payload or report file; a longer SARIF or JUnit report is listed in short."""
 
 
 _EMPTY_ENV: Mapping[str, str] = MappingProxyType({})
@@ -279,7 +279,7 @@ class Task:
 	when: str | tuple[str, ...] | WhenPredicate | None
 	"""Which changes keep the leaf in a scoped run."""
 	agent_format: AgentFormat | None
-	"""The structured-output variant of the command that gate runs use."""
+	"""The structured-output variant of the command that agent runs use."""
 
 	def __init__(
 		self,
@@ -608,7 +608,7 @@ class Pipe(Group):
 	"""
 
 	agent_only: bool
-	"""Pipe in the gate's checks only; every other run keeps the first stage alone."""
+	"""Pipe on agent runs only (`camas_run`, `camas_gate`); every other run keeps the first stage alone."""
 
 	def __init__(
 		self,

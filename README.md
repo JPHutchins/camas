@@ -223,7 +223,7 @@ fix = Task('python -c "" {paths}', mutates=True, paths=".")
 # default_task — or github_task under GitHub Actions, falling back to default_task when unset.
 # agent= wires the Claude Code plugin: agent.fix is the registered fix node above; the gate
 # checks default_task (override with Claude(fix=..., check=...)). A checking
-# leaf can add agent_format=("--output-format sarif", "sarif") for machine-readable gate output.
+# leaf can add agent_format=("--output-format sarif", "sarif") for machine-readable agent runs.
 _ = Config(default_task=ci, agent=Claude(fix=fix))
 
 # The PEP 723 standalone flow (see the docstring): running this file directly
@@ -699,7 +699,7 @@ An agent runs a `Command` with the [`camas_command`](#camas_command) MCP tool, n
 
 - `camas_list` reports Commands under `commands`, apart from `tasks`. `camas_run` refuses a Command's name and points to `camas_command`.
 - `camas_command` is a separate tool, marked destructive, so permission to run `camas_run` does not extend to it: Claude Code's permission rules match MCP tools by name, not by arguments.
-- `input=` is written to the program's stdin to answer its prompts, for a Command of a single `Task` or `Pipe`. `args=` are passed through like `--`, for a Command of a single `Task`. The report defaults to `verbosity="full"`, all output, where `camas_run` defaults to `"failures"`.
+- `input=` is written to the program's stdin to answer its prompts, for a Command of a single `Task` or `Pipe`. `args=` are passed through like `--`, for a Command of a single `Task`. The report defaults to `verbosity="full"`, the last lines of every leaf, where `camas_run` defaults to `"failures"`.
 - `params=` fills a Command's params by name, such as `{"version": "0.1.33"}`. A string is read the way the CLI reads a value, so `"5"` fills an `int` param. A number fills only an `int` or `float` param, and an `int` param refuses `1.5`. `true` and `false` are refused. A missing required param, an unknown name, or a value of the wrong type is an error before anything runs. `camas_list` reports each Command's `params`, its inner Commands' included: name, type, whether it is required, default, and help.
 - A Command must exit on its own: there is no interactive session and no timeout ([#66](https://github.com/JPHutchins/camas/issues/66)), so a program that runs until Ctrl-C, like a dev server or a log monitor, does not return.
 - No `Config` task can hold a Command, so `check`, CI, the gate, and the fix hook never run one.
@@ -1095,7 +1095,7 @@ camas detects an agent (`CLAUDECODE=1` or `CAMAS_AGENT=1`) and prints line-orien
 
 ### Structured diagnostics
 
-Static analysis tooling that has structured output can be enabled for the agent's gate checks alone. This means that the programmer can continue to work with a normal UX while the agent benefits from token-saving structured report formats.
+Static analysis tooling that has structured output can be enabled for agent runs (`camas_run`, `camas_gate`) alone. This means that the programmer can continue to work with a normal UX while the agent benefits from token-saving structured report formats.
 
 ```python
 lint = Task(
@@ -1116,7 +1116,7 @@ vitest = Task(
 )
 ```
 
-> Note: for tools that write to a file, a literal `{report}` becomes a path the gate allocates and then reads
+> Note: for tools that write to a file, a literal `{report}` becomes a path that camas allocates and then reads
 
 A tool with no structured format of its own can pipe into a converter just for the agent:
 
@@ -1128,7 +1128,7 @@ clippy = Pipe(
 )
 ```
 
-Every other run, human or agent, runs `cargo clippy` alone.
+Every other run, `camas_fix` included, runs `cargo clippy` alone.
 
 <hr>
 <details><summary>Reference</summary>
@@ -1423,7 +1423,7 @@ A leaf that runs one command.
 | `mutates` | `bool` | `False` | The leaf writes the workspace. |
 | `paths` | `str \| PurePath \| PathScope \| None` → `str \| PathScope \| None` | `None` | The scope a `{paths}` command narrows to on a scoped run. |
 | `when` | `str \| Path \| tuple[str \| Path, ...] \| WhenPredicate \| None` → `str \| tuple[str, ...] \| WhenPredicate \| None` | `None` | Which changes keep the leaf in a scoped run. |
-| `agent_format` | `AgentFormat \| tuple[str, OutputKind] \| None` → `AgentFormat \| None` | `None` | The structured-output variant of the command that gate runs use. |
+| `agent_format` | `AgentFormat \| tuple[str, OutputKind] \| None` → `AgentFormat \| None` | `None` | The structured-output variant of the command that agent runs use. |
 
 <hr>
 <details><summary><code>Task</code> examples</summary>
@@ -1531,7 +1531,7 @@ Leaf stages piped stdout to stdin, each its own argv, with no shell.
 | `Pipe` | Type | Default | |
 |---|---|---|---|
 | `*tasks` | `TaskNode \| str` → `tuple[TaskNode, ...]` |  | The child nodes; a `str` becomes a `Task`. |
-| `agent_only` | `bool` | `False` | Pipe in the gate's checks only; every other run keeps the first stage alone. |
+| `agent_only` | `bool` | `False` | Pipe on agent runs only (`camas_run`, `camas_gate`); every other run keeps the first stage alone. |
 | `name` | `str \| None` | `None` | Renames a module-level binding, or names a nested node. |
 | `matrix` | `dict[str, tuple[str, ...]] \| None` | `None` | Axis values the group expands over, as a cross product. |
 | `variants` | `tuple[dict[str, str], ...] \| None` | `None` | Coupled bundles of axis values, not crossed with each other. |
@@ -1698,15 +1698,15 @@ Whether a leaf runs for the changed paths; never called on a full run.
 
 #### `AgentFormat`
 
-Provide a machine readable output for the agent's gate checks.
+Provide a machine readable output for agent runs.
 
-A leaf's gate-only structured-output variant.
+A leaf's structured-output variant for agent runs (`camas_run`, `camas_gate`).
 
 | `AgentFormat` | Type | Default | |
 |---|---|---|---|
-| `args` | `str` | required | Appended to the command in the gate's checks; a literal `{report}` names the file the gate reads. |
+| `args` | `str` | required | Appended to the command on agent runs; a literal `{report}` names the file camas reads. |
 | `kind` | `OutputKind` | required | The format of the diagnostics `args` produces. |
-| `limit` | `int` | `8_000` | Characters of a structured payload or report file the gate inlines. |
+| `limit` | `int` | `8_000` | The most characters of a structured payload or report file; a longer SARIF or JUnit report is listed in short. |
 
 <hr>
 <details><summary><code>AgentFormat</code> examples</summary>
@@ -2579,8 +2579,8 @@ keeps discovery compact); pass expand_matrix=true to inline every resolved leaf
 recursively. Two tasks are flagged: the default (what the developer runs while
 working) and the github default — the exact task this project's CI runs,
 declared via Config(github_task=...) (camas is the single definition shared by
-local and CI), so running it locally before you commit or push reproduces CI
-exactly; github_default is null when the project declares no github_task (camas
+local and CI), so running it locally before you commit or push reproduces
+CI; github_default is null when the project declares no github_task (camas
 never infers it from CI workflow files). run_default names the task a no-task
 camas_run resolves (agent default, else check, else the github or default
 task). Tasks whose leaves have been timed also
@@ -2595,10 +2595,11 @@ Run THIS project's defined tasks exactly as composed by the project — honoring
 its concurrency, matrix expansion across whatever axes it declares, and
 per-task cwd/env. Use this INSTEAD of invoking the underlying commands by hand:
 it runs the project-sanctioned command set, in the right order, in parallel
-where declared, and returns a structured per-task pass/fail report. A failed
-leaf's output is included inline (the last N lines) — read its log path only
-when you see the truncation marker, or pass verbosity='full' to inline every
-leaf's full output. For a tight inner loop, pass args=[…] to append flags to a
+where declared, and returns a structured per-task pass/fail report. Each
+failure is in `diagnostics`, as in camas_gate: the tool's structured report when
+the leaf declares agent_format, else the last lines of its output. Read its log
+only when it is truncated, or pass verbosity='full' to keep plain output whole
+and inline what the passing leaves printed. For a tight inner loop, pass args=[…] to append flags to a
 single-leaf task (camas's -- passthrough, e.g. args=['tests/test_x.py::test_y',
 '-x'] to run and fail-fast on one test); composite tasks reject args, so target
 a leaf. For a time-boxed inner loop, pass under=<seconds> to run only the leaves
