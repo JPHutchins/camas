@@ -175,7 +175,9 @@ if sys.platform != "win32":  # pragma: no branch
 		[
 			Arrival("before the spawns", 0),
 			Arrival("in the spawn", 0),
+			Arrival("once started", 0),
 			Arrival("in the spawn", 1),
+			Arrival("once started", 1),
 		],
 	)
 	def test_a_signal_camas_forwards_reaches_each_stage_once(
@@ -202,6 +204,15 @@ if sys.platform != "win32":  # pragma: no branch
 		assert sends_to_two_stages(monkeypatch, signal.SIGINT, arrival, foreground=True) == [
 			(stage, signal.SIGINT) for stage in unreached_by_the_terminal
 		]
+
+	@pytest.mark.parametrize(
+		"arrival", [Arrival("before the spawns", 0), Arrival("once started", 0)]
+	)
+	def test_no_stage_is_sent_a_signal_where_camas_forwards_none(
+		monkeypatch: pytest.MonkeyPatch, arrival: Arrival
+	) -> None:
+		monkeypatch.setattr(attached, "FORWARDABLE", frozenset[int]())
+		assert sends_to_two_stages(monkeypatch, signal.SIGINT, arrival, foreground=False) == []
 
 	IN_TERMINAL = dedent("""\
 		import fcntl, os, sys, termios

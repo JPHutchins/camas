@@ -322,7 +322,9 @@ def reaping(procs: Sequence[subprocess.Popen[bytes]]) -> Generator[None]:
 def relaying(stages: Stages) -> Generator[None]:
 	def relay(signum: int, _frame: FrameType | None) -> None:
 		left_to_terminal: Final = signum in FORWARDED_OFF_TTY and in_foreground()
-		stages.received.append(Received(signum, stages.spawns_begun if left_to_terminal else 0))
+		stages.received.append(
+			Received(signum, stages.spawns_begun if left_to_terminal else len(stages.procs))
+		)
 		if signum in FORWARDABLE and not left_to_terminal:
 			for proc in stages.procs:
 				send(proc, signum)
