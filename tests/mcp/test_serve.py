@@ -18,7 +18,7 @@ from camas.core.completion import RunResult, TaskResult
 from camas.core.leaf_log import write_logs
 from camas.main.check import CheckerErr, CheckerNotFound, CheckerOk
 from camas.main.state import LoadErr, LoadOk
-from camas.mcp import serve, wire
+from camas.mcp import run_dirs, serve, wire
 from camas.mcp.catalog import to_list_response
 from camas.mcp.serve import Compat, Session
 from camas.v0.completion import Errored, Finished, Skipped, Stopped
@@ -1072,15 +1072,15 @@ async def test_run_call_under_bad_matrix_override_errors(tmp_path: Path) -> None
 
 def test_create_run_log_dir_numbers_each_task_from_the_directories_on_disk(tmp_path: Path) -> None:
 	camas_dir = tmp_path / ".camas"
-	first = serve.create_run_log_dir(camas_dir, "ci")
+	first = run_dirs.create_run_log_dir(camas_dir, "ci")
 	assert (camas_dir / ".gitignore").read_text() == "*\n"
 	assert first == camas_dir / "runs" / "ci" / "1"
-	second = serve.create_run_log_dir(camas_dir, "ci")
+	second = run_dirs.create_run_log_dir(camas_dir, "ci")
 	assert second == camas_dir / "runs" / "ci" / "2"
-	assert serve.create_run_log_dir(camas_dir, "lint").name == "1"
+	assert run_dirs.create_run_log_dir(camas_dir, "lint").name == "1"
 	(camas_dir / "runs" / "ci" / "41").mkdir()
 	(camas_dir / "runs" / "ci" / "42").write_text("a file holds the next number")
-	assert serve.create_run_log_dir(camas_dir, "ci").name == "43"
+	assert run_dirs.create_run_log_dir(camas_dir, "ci").name == "43"
 
 
 def _mk_run_dir(task_dir: Path, name: str, *, mtime: float) -> Path:
@@ -1094,14 +1094,14 @@ def test_prune_run_dirs_noop_under_keep_n(tmp_path: Path) -> None:
 	"""Fewer run dirs than ``keep_n`` — nothing is pruned."""
 	task_dir = tmp_path / "runs" / "ci"
 	dirs = [_mk_run_dir(task_dir, str(i), mtime=i) for i in range(1, 4)]
-	assert serve.prune_run_dirs(task_dir, dirs[-1], keep_n=10) == ()
+	assert run_dirs.prune_run_dirs(task_dir, dirs[-1], keep_n=10) == ()
 	assert all(d.is_dir() for d in dirs)
 
 
 def test_prune_run_dirs_caps_at_keep_n(tmp_path: Path) -> None:
 	task_dir = tmp_path / "runs" / "ci"
 	dirs = [_mk_run_dir(task_dir, str(i), mtime=i) for i in range(1, 13)]
-	removed = serve.prune_run_dirs(task_dir, dirs[-1], keep_n=10)
+	removed = run_dirs.prune_run_dirs(task_dir, dirs[-1], keep_n=10)
 	assert {d.name for d in removed} == {"1", "2"}
 	assert sorted((d.name for d in task_dir.iterdir()), key=int) == [str(i) for i in range(3, 13)]
 
@@ -1110,7 +1110,7 @@ def test_prune_run_dirs_keeps_newest_removes_oldest(tmp_path: Path) -> None:
 	task_dir = tmp_path / "runs" / "ci"
 	oldest = _mk_run_dir(task_dir, "1", mtime=1)
 	newest = _mk_run_dir(task_dir, "2", mtime=100)
-	removed = serve.prune_run_dirs(task_dir, newest, keep_n=1)
+	removed = run_dirs.prune_run_dirs(task_dir, newest, keep_n=1)
 	assert removed == (oldest,)
 	assert not oldest.exists()
 	assert newest.exists()
@@ -1122,7 +1122,7 @@ def test_prune_run_dirs_always_keeps_the_just_created_dir(tmp_path: Path) -> Non
 	task_dir = tmp_path / "runs" / "ci"
 	older = [_mk_run_dir(task_dir, str(i), mtime=i) for i in range(1, 11)]
 	keep = _mk_run_dir(task_dir, "11", mtime=11)
-	removed = serve.prune_run_dirs(task_dir, keep, keep_n=1)
+	removed = run_dirs.prune_run_dirs(task_dir, keep, keep_n=1)
 	assert keep.exists()
 	assert set(removed) == set(older)
 
@@ -1135,7 +1135,7 @@ def test_prune_run_dirs_ignores_non_numeric_entries(tmp_path: Path) -> None:
 	stray_file.write_text("keep me")
 	stray_dir = task_dir / "latest"
 	stray_dir.mkdir()
-	removed = serve.prune_run_dirs(task_dir, keep, keep_n=1)
+	removed = run_dirs.prune_run_dirs(task_dir, keep, keep_n=1)
 	assert removed == (oldest,)
 	assert stray_file.exists()
 	assert stray_dir.exists()
@@ -1147,7 +1147,7 @@ def test_prune_run_dirs_ignores_non_decimal_digit_entries(tmp_path: Path) -> Non
 	oldest = _mk_run_dir(task_dir, "1", mtime=1)
 	keep = _mk_run_dir(task_dir, "2", mtime=2)
 	superscript = _mk_run_dir(task_dir, "²", mtime=3)
-	removed = serve.prune_run_dirs(task_dir, keep, keep_n=1)
+	removed = run_dirs.prune_run_dirs(task_dir, keep, keep_n=1)
 	assert removed == (oldest,)
 	assert superscript.exists()
 
@@ -1164,8 +1164,8 @@ def test_prune_run_dirs_deletion_is_best_effort(
 	def _fake_rmtree(d: Path, ignore_errors: bool = False) -> None:
 		calls.append((d, ignore_errors))
 
-	monkeypatch.setattr("camas.mcp.serve.shutil.rmtree", _fake_rmtree)
-	removed = serve.prune_run_dirs(task_dir, keep, keep_n=1)
+	monkeypatch.setattr("camas.mcp.run_dirs.shutil.rmtree", _fake_rmtree)
+	removed = run_dirs.prune_run_dirs(task_dir, keep, keep_n=1)
 	assert removed == (oldest,)
 	assert calls == [(oldest, True)]
 	assert oldest.exists()
@@ -1174,15 +1174,59 @@ def test_prune_run_dirs_deletion_is_best_effort(
 def test_create_run_log_dir_prunes_to_run_log_keep(tmp_path: Path) -> None:
 	"""A long session accumulating runs beyond ``RUN_LOG_KEEP`` stays capped, newest kept."""
 	camas_dir = tmp_path / ".camas"
-	total = serve.RUN_LOG_KEEP + 3
+	total = run_dirs.RUN_LOG_KEEP + 3
 	created: list[Path] = []
 	for i in range(1, total + 1):
-		d = serve.create_run_log_dir(camas_dir, "ci")
+		d = run_dirs.create_run_log_dir(camas_dir, "ci")
 		os.utime(d, ns=(i * 1_000_000_000, i * 1_000_000_000))
 		created.append(d)
 	remaining = sorted(int(p.name) for p in (camas_dir / "runs" / "ci").iterdir())
-	assert remaining == list(range(total - serve.RUN_LOG_KEEP + 1, total + 1))
+	assert remaining == list(range(total - run_dirs.RUN_LOG_KEEP + 1, total + 1))
 	assert created[-1].exists()
+
+
+def test_a_run_in_progress_is_not_pruned(tmp_path: Path) -> None:
+	with run_dirs.run_dir_for(tmp_path / ".camas", "ci") as slow:
+		for _ in range(run_dirs.RUN_LOG_KEEP + 1):
+			with run_dirs.run_dir_for(tmp_path / ".camas", "ci"):
+				pass
+		assert slow.is_dir()
+	assert list(slow.iterdir()) == []
+
+
+def test_a_run_that_died_long_ago_is_pruned(tmp_path: Path) -> None:
+	dead = _mk_run_dir(tmp_path, "1", mtime=1)
+	(dead / run_dirs.RUNNING_MARKER).touch()
+	os.utime(dead / run_dirs.RUNNING_MARKER, (1, 1))
+	os.utime(dead, (1, 1))
+	keep = _mk_run_dir(tmp_path, "2", mtime=2)
+	assert run_dirs.prune_run_dirs(tmp_path, keep, keep_n=1) == (dead,)
+
+
+def test_a_run_that_does_not_finish_leaves_no_directory(tmp_path: Path) -> None:
+	with pytest.raises(KeyboardInterrupt), run_dirs.run_dir_for(tmp_path / ".camas", "ci") as made:
+		raise KeyboardInterrupt
+	assert not made.exists()
+
+
+async def test_a_run_that_deletes_the_camas_dir_leaves_it_out_of_git(tmp_path: Path) -> None:
+	clean = Task(
+		("python", "-c", "import shutil; shutil.rmtree('.camas'); print('gone')"), name="clean"
+	)
+	await serve.run_call(_session({"clean": clean}, None, tmp_path), {"task": "clean"})
+	assert (tmp_path / ".camas" / ".gitignore").read_text() == "*\n"
+	assert (tmp_path / ".camas" / "runs" / "clean" / "1" / "000_clean.log").exists()
+
+
+@pytest.mark.parametrize("tool", ["camas_run", "camas_fix"])
+async def test_a_run_goes_on_when_the_camas_dir_cannot_be_made(tmp_path: Path, tool: str) -> None:
+	(tmp_path / ".camas").write_text("a file in the way")
+	session = _session({"bad": FAIL}, None, tmp_path, rich=True)
+	result = await serve.call(session, tool, {"task": "bad"})
+	resp = wire.RunResponse.model_validate(result.structuredContent)
+	assert resp.failed == 1
+	assert resp.leaves[0].log is not None
+	assert Path(resp.leaves[0].log).name == "000_bad.log"
 
 
 def test_write_logs_writes_output_skips_empty_and_skipped(tmp_path: Path) -> None:
@@ -1217,32 +1261,46 @@ def test_write_logs_skips_errored_leaf(tmp_path: Path) -> None:
 	assert logs == (None,)
 
 
+def test_write_logs_makes_a_missing_run_directory(tmp_path: Path) -> None:
+	result = RunResult(1, (TaskResult("slow", Finished(1, 9.0, (b"late\n",))),), 9.0)
+	(log,) = write_logs(tmp_path / "runs" / "1", result)
+	assert log is not None
+	assert log.read_text() == "late\n"
+
+
 def test_write_logs_does_without_a_log_that_cannot_be_written(tmp_path: Path) -> None:
 	(tmp_path / "runs").write_text("a file in the way")
 	result = RunResult(1, (TaskResult("lint", Finished(1, 0.1, (b"bad\n",))),), 0.1)
 	assert write_logs(tmp_path / "runs", result) == (None,)
 
 
-def test_failing_log_links_only_for_failed_leaves(tmp_path: Path) -> None:
-	resp = wire.RunResponse(
-		returncode=1,
-		elapsed=0.1,
-		passed=1,
-		failed=1,
-		skipped=0,
-		interrupt_count=0,
-		leaves=(
-			wire.LeafReport(
-				name="ok", command="c", completion=wire.Finished(returncode=0, elapsed=0.1)
-			),
-			wire.LeafReport(
-				name="bad", command="c", completion=wire.Finished(returncode=1, elapsed=0.1)
-			),
+def _logged_names(result: types.CallToolResult) -> list[str]:
+	return [link.name for link in result.content if isinstance(link, types.ResourceLink)]
+
+
+async def test_a_failed_pipe_links_the_log_that_holds_its_output(tmp_path: Path) -> None:
+	tests = Task(
+		(
+			"python",
+			"-c",
+			"import sys; print('FAILED test_x'); print('1 failed', file=sys.stderr); sys.exit(1)",
 		),
+		name="tests",
 	)
-	links = serve.failing_log_links(resp, (tmp_path / "a.log", tmp_path / "b.log"))
-	assert len(links) == 1
-	assert links[0].name == "bad"
+	tee = Task(("python", "-c", "import sys; print(sys.stdin.read())"), name="tee")
+	suite = Parallel(Pipe(tests, tee, name="suite"), PASS)
+	session = _session({"all": suite}, None, tmp_path, rich=True)
+	result = await serve.run_call(session, {"task": "all"})
+	resp = wire.RunResponse.model_validate(result.structuredContent)
+	assert _leaf_names(result) == ["tests", "tee", "lint"]
+	assert (resp.passed, resp.failed) == (2, 1)
+	assert resp.diagnostics is not None
+	assert [(e.name, e.payload.strip(), e.log) for e in resp.diagnostics] == [
+		("suite", "FAILED test_x", resp.leaves[1].log),
+		("tests", "1 failed", resp.leaves[0].log),
+	]
+	assert _logged_names(result) == ["tests", "tee"]
+	assert "suite (exit 1, raw)\n    FAILED test_x" in _text(result)
 
 
 def test_leaf_lines_covers_errored_status() -> None:
@@ -1254,12 +1312,12 @@ def test_leaf_lines_covers_errored_status() -> None:
 		),
 	)
 	lines = serve.leaf_lines(leaf, None)
-	assert lines == ["ERROR  ghost (exit 127): no such file or directory: does-not-exist"]
+	assert lines == ("ERROR  ghost (exit 127): no such file or directory: does-not-exist",)
 
 
 def test_leaf_lines_covers_planned_status() -> None:
 	leaf = wire.LeafReport(name="lint", command="ruff check .", completion=wire.Planned())
-	assert serve.leaf_lines(leaf, None) == ["PLAN   lint"]
+	assert serve.leaf_lines(leaf, None) == ("PLAN   lint",)
 
 
 def test_run_text_covers_every_status() -> None:
@@ -1277,29 +1335,30 @@ def test_run_text_covers_every_status() -> None:
 			wire.LeafReport(
 				name="bad",
 				command="c",
-				truncated=True,
-				completion=wire.Finished(returncode=2, elapsed=0.2, output=["err"]),
+				completion=wire.Finished(returncode=2, elapsed=0.2),
 			),
 			wire.LeafReport(
 				name="stp",
 				command="c",
-				completion=wire.Stopped(returncode=130, elapsed=0.3, output=["bye"]),
+				completion=wire.Stopped(returncode=0, elapsed=0.3, output=["bye"]),
 			),
 			wire.LeafReport(
 				name="s1", command="c", completion=wire.Skipped(returncode=2, blocked_by="bad")
 			),
 			wire.LeafReport(name="s2", command="c", completion=wire.Skipped(returncode=2)),
 		),
+		diagnostics=(
+			wire.AgentEnvelope(
+				name="bad", exit_code=2, output_kind="raw", payload="err", truncated=True
+			),
+		),
 	)
-	ok1_log = Path("/logs/ok1.log")
 	bad_log = Path("/logs/bad.log")
-	text = serve.run_text("ci", resp, (ok1_log, bad_log, None, None, None))
+	text = serve.run_text("ci", resp, (None, bad_log, None, None, None))
 	assert "FAILED (returncode=1)" in text
 	assert "ok     ok1" in text
-	assert str(ok1_log) not in text
 	assert "FAIL   bad" in text
-	assert "    err" in text
-	assert "truncated" in text
+	assert "Failures:\n  bad (exit 2, raw)\n    err\n    … truncated" in text
 	assert f"full log: {bad_log}" in text
 	assert "STOP   stp" in text
 	assert "    bye" in text
@@ -1591,6 +1650,18 @@ async def test_gate_call_settles_the_registered_fix_before_it_checks(tmp_path: P
 	result = await serve.call(session, "camas_gate", {})
 	assert "CONTINUE" in _text(result)
 	assert (tmp_path / "sample.py").read_text() == "clean"
+
+
+async def test_gate_call_settles_without_agent_format_args(tmp_path: Path) -> None:
+	fix = Task(
+		("python", "-c", "import pathlib, sys; pathlib.Path('args').write_text(str(sys.argv[1:]))"),
+		name="settle",
+		mutates=True,
+		agent_format=("--json", "raw"),
+	)
+	session = _session({"lint": PASS}, Config(default_task=PASS, agent=Claude(fix=fix)), tmp_path)
+	await serve.call(session, "camas_gate", {})
+	assert (tmp_path / "args").read_text() == "[]"
 
 
 async def test_gate_call_reports_the_fixes_it_was_told_to_skip(tmp_path: Path) -> None:
@@ -2311,31 +2382,148 @@ AGENT_ONLY_FIX = Pipe(
 )
 
 
-async def test_run_call_collapses_an_agent_only_pipe_to_its_first_stage(tmp_path: Path) -> None:
-	session = _session({"lint": AGENT_ONLY_LINT}, None, tmp_path, rich=True)
-	result = await serve.run_call(session, {"task": "lint", "verbosity": "full"})
-	assert result.structuredContent is not None
-	assert result.structuredContent["returncode"] == 0
-	assert _leaf_names(result) == ["producer"]
-	assert result.structuredContent["leaves"][0]["completion"]["output"] == ["[]"]
-
-
-async def test_run_call_dry_run_plans_an_agent_only_pipe_as_its_first_stage(
-	tmp_path: Path,
+@pytest.mark.parametrize("budget", [{}, {"under": 5.0}])
+async def test_run_call_keeps_an_agent_only_pipe_whole_with_its_agent_format_args(
+	tmp_path: Path, budget: dict[str, float]
 ) -> None:
 	session = _session({"lint": AGENT_ONLY_LINT}, None, tmp_path, rich=True)
-	result = await serve.run_call(session, {"task": "lint", "dry_run": True})
-	assert _leaf_names(result) == ["producer"]
+	result = await serve.run_call(session, {"task": "lint", **budget})
+	resp = wire.RunResponse.model_validate(result.structuredContent)
+	assert _leaf_names(result) == ["producer", "converter"]
+	assert resp.diagnostics is not None
+	assert [(e.name, e.payload) for e in resp.diagnostics] == [
+		("lint", "converter got: ['--json']")
+	]
 
 
-async def test_run_call_under_collapses_an_agent_only_pipe_to_its_first_stage(
-	tmp_path: Path,
+@pytest.mark.parametrize("budget", [{}, {"under": 5.0}])
+async def test_run_call_dry_run_plans_an_agent_run_and_creates_no_file(
+	tmp_path: Path, budget: dict[str, float]
 ) -> None:
-	session = _session({"lint": AGENT_ONLY_LINT}, None, tmp_path, rich=True)
-	result = await serve.run_call(session, {"task": "lint", "under": 5.0})
-	assert result.structuredContent is not None
-	assert result.structuredContent["returncode"] == 0
-	assert _leaf_names(result) == ["producer"]
+	path_mode = Task("pytest", name="t", agent_format=("--junitxml {report}", "junit"))
+	node = Parallel(AGENT_ONLY_LINT, path_mode)
+	session = _session({"all": node}, None, tmp_path, rich=True)
+	result = await serve.run_call(session, {"task": "all", "dry_run": True, **budget})
+	resp = wire.RunResponse.model_validate(result.structuredContent)
+	assert _leaf_names(result) == ["producer", "converter", "t"]
+	assert resp.leaves[0].command.endswith(" --json")
+	assert resp.leaves[2].command == "pytest --junitxml {report}"
+	assert "pytest --junitxml {report}" in _text(result)
+	assert resp.diagnostics is None
+	assert _files_under(tmp_path) == []
+
+
+def _files_under(directory: Path) -> list[Path]:
+	return [path for path in directory.rglob("*") if path.is_file()]
+
+
+async def test_run_call_puts_agent_format_args_before_passthrough_args(tmp_path: Path) -> None:
+	echo = Task(
+		("python", "-c", "import sys; print(sys.argv[1:]); sys.exit(1)"),
+		name="echo",
+		agent_format=("--format json", "raw"),
+	)
+	session = _session({"echo": echo}, None, tmp_path, rich=True)
+	arguments = {"task": "echo", "args": ["--", "-D"]}
+	text = _text(await serve.run_call(session, arguments))
+	assert "['--format', 'json', '--', '-D']" in text
+	planned = await serve.run_call(session, {**arguments, "dry_run": True})
+	assert planned.structuredContent is not None
+	assert planned.structuredContent["leaves"][0]["command"].endswith("--format json -- -D")
+
+
+@pytest.mark.parametrize("limit", [8000, 60])
+async def test_run_call_reads_the_report_from_the_runs_log_directory(
+	tmp_path: Path, limit: int
+) -> None:
+	document = '<testsuite><testcase name="x"><error message="boom"/></testcase></testsuite>'
+	writer = Task(
+		(
+			"python",
+			"-c",
+			f"import sys; print('noise'); open(sys.argv[1], 'w').write('{document}'); sys.exit(1)",
+		),
+		name="writer",
+		agent_format=AgentFormat("{report}", "junit", limit),
+	)
+	session = _session({"writer": writer}, None, tmp_path, rich=True)
+	result = await serve.run_call(session, {"task": "writer"})
+	resp = wire.RunResponse.model_validate(result.structuredContent)
+	assert resp.diagnostics is not None
+	(envelope,) = resp.diagnostics
+	assert (envelope.output_kind, envelope.payload) == (
+		("junit", document) if limit == 8000 else ("raw", "1 of 1 test failed\nx\n  boom")
+	)
+	assert envelope.log is not None
+	beside = _files_beside(envelope.log)
+	assert Path(envelope.log).parent == tmp_path / ".camas" / "runs" / "writer" / "1"
+	assert beside == {Path(envelope.log).name: document, "000_writer.log": "noise\n"}
+
+
+async def test_run_call_points_an_over_limit_payload_at_the_run_log(tmp_path: Path) -> None:
+	lint = Task(
+		("python", "-c", "print('x' * 80); raise SystemExit(1)"),
+		name="lint",
+		agent_format=AgentFormat("", "rdjson", 60),
+	)
+	session = _session({"lint": lint}, None, tmp_path, rich=True)
+	result = await serve.run_call(session, {"task": "lint"})
+	diagnostics = wire.RunResponse.model_validate(result.structuredContent).diagnostics
+	assert diagnostics is not None
+	(envelope,) = diagnostics
+	log = tmp_path / ".camas" / "runs" / "lint" / "1" / "000_lint.log"
+	assert (envelope.output_kind, envelope.log) == ("rdjson", str(log))
+	assert envelope.payload.endswith(str(log))
+	assert log.read_text() == "x" * 80 + "\n"
+
+
+@pytest.mark.parametrize("budget", [{}, {"under": 60.0}])
+async def test_run_call_times_an_agent_format_leaf_as_written(
+	tmp_path: Path, budget: dict[str, float]
+) -> None:
+	leaf = Task("python -c pass {paths}", paths=".", agent_format=("--out {report}", "junit"))
+	session = _session({"t": leaf}, None, tmp_path)
+	await serve.run_call(session, {"task": "t", **budget})
+	assert set(timings.load(session.camas_dir)) == {timings.CacheKey("python -c pass .", 0)}
+
+
+@pytest.mark.parametrize("scope", [{"paths": ["b.txt"]}, {"paths": ["../b.txt"]}])
+@pytest.mark.parametrize("budget", [{}, {"under": 60.0}])
+@pytest.mark.parametrize(
+	("mode", "expected"),
+	[({}, ()), ({"verbosity": "summary"}, None), ({"dry_run": True}, None)],
+)
+async def test_run_call_that_covers_nothing_has_the_diagnostics_of_its_mode(
+	tmp_path: Path,
+	scope: dict[str, object],
+	budget: dict[str, object],
+	mode: dict[str, object],
+	expected: tuple[wire.AgentEnvelope, ...] | None,
+) -> None:
+	leaf = Task("python -c pass {paths}", paths=lambda _: ())
+	session = _session({"t": leaf}, None, tmp_path, rich=True)
+	result = await serve.run_call(session, {"task": "t", **scope, **budget, **mode})
+	resp = wire.RunResponse.model_validate(result.structuredContent)
+	assert (resp.leaves, resp.diagnostics) == ((), expected)
+
+
+async def test_fix_call_reports_and_logs_its_failure_without_agent_format(tmp_path: Path) -> None:
+	fix = Task(
+		("python", "-c", "import sys; print(sys.argv[1:]); sys.exit(1)"),
+		name="fmt",
+		agent_format=("--rdjson", "rdjson"),
+	)
+	session = _session({"fmt": fix}, Config(agent=Claude(fix=fix)), tmp_path, rich=True)
+	result = await serve.call(session, "camas_fix", {})
+	resp = wire.RunResponse.model_validate(result.structuredContent)
+	assert resp.diagnostics is not None
+	(envelope,) = resp.diagnostics
+	assert (envelope.name, envelope.output_kind, envelope.payload) == ("fmt", "raw", "[]")
+	log = tmp_path / ".camas" / "runs" / "fmt" / "1" / "000_fmt.log"
+	assert envelope.log == str(log)
+	assert _logged_names(result) == ["fmt"]
+	assert "FIX FAILED" in _text(result)
+	assert "Failures:\n  fmt (exit 1, raw)\n    []" in _text(result)
 
 
 async def test_fix_call_collapses_an_agent_only_pipe_to_its_first_stage(tmp_path: Path) -> None:
@@ -2360,6 +2548,12 @@ async def test_gate_call_keeps_an_agent_only_pipe_whole_with_its_agent_format_ar
 	text = _text(await serve.call(session, "camas_gate", {}))
 	assert "BLOCK" in text
 	assert "converter got: ['--json']" in text
+
+
+def test_gate_dry_run_shows_the_agent_format_args() -> None:
+	leaf = Task("pytest {paths}", paths=".", agent_format=("--junitxml {report}", "junit"))
+	text = serve.gate_dry_run_text(leaf, ("a.py",), None, Path("unused"))
+	assert "pytest {paths}: pytest a.py --junitxml {report}" in text
 
 
 def test_github_matrix_call_emits_an_agent_only_pipe_child_as_its_own_job(tmp_path: Path) -> None:

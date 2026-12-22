@@ -41,10 +41,8 @@ JUNIT = (
 )
 
 
-async def _resp(
-	node: TaskNode, *, verbosity: Verbosity = "failures", tail: int = 50
-) -> wire.RunResponse:
-	return to_run_response(node, await run(node, interactive=False), verbosity=verbosity, tail=tail)
+async def _resp(node: TaskNode, *, verbosity: Verbosity = "failures") -> wire.RunResponse:
+	return to_run_response(node, await run(node, interactive=False), verbosity=verbosity)
 
 
 def test_to_plan_response_marks_every_leaf_planned() -> None:
@@ -73,36 +71,36 @@ async def test_counts_and_blocked_by() -> None:
 	assert after.blocked_by == "fail"
 
 
-async def test_failures_verbosity_shows_only_failed_output() -> None:
-	node = Parallel(
-		Task(("python", "-c", "print('ok')"), name="good"),
-		Task(("python", "-c", "import sys; print('boom'); sys.exit(1)"), name="bad"),
+def _prints(name: str, lines: int, exit_code: int) -> Task:
+	return Task(
+		("python", "-c", f"[print(i) for i in range({lines})]; raise SystemExit({exit_code})"),
+		name=name,
 	)
-	resp = await _resp(node, verbosity="failures")
-	good = next(leaf for leaf in resp.leaves if leaf.name == "good").completion
-	bad = next(leaf for leaf in resp.leaves if leaf.name == "bad").completion
+
+
+@pytest.mark.parametrize(
+	("verbosity", "failed_lines", "passed_lines"),
+	[("summary", None, 0), ("failures", 50, 0), ("full", 80, 80)],
+)
+async def test_verbosity_decides_what_output_is_inline(
+	verbosity: Verbosity, failed_lines: int | None, passed_lines: int
+) -> None:
+	node = Parallel(_prints("good", 80, 0), _prints("bad", 80, 1))
+	resp = await _resp(node, verbosity=verbosity)
+	good, bad = (leaf.completion for leaf in resp.leaves)
 	assert isinstance(good, wire.Finished)
-	assert good.output == []
 	assert isinstance(bad, wire.Finished)
-	assert any("boom" in line for line in bad.output)
+	assert (len(good.output), bad.output) == (passed_lines, [])
+	assert (
+		None
+		if resp.diagnostics is None
+		else [(e.name, len(e.payload.splitlines())) for e in resp.diagnostics]
+	) == (None if failed_lines is None else [("bad", failed_lines)])
+	assert resp.truncated is (failed_lines == 50)
 
 
-async def test_summary_verbosity_omits_all_output() -> None:
-	node = Task(("python", "-c", "import sys; print('x'); sys.exit(1)"), name="t")
-	resp = await _resp(node, verbosity="summary")
-	comp = resp.leaves[0].completion
-	assert isinstance(comp, wire.Finished)
-	assert comp.output == []
-
-
-async def test_full_verbosity_includes_passing_output_with_truncation() -> None:
-	node = Task(("python", "-c", "for i in range(10): print(i)"), name="many")
-	resp = await _resp(node, verbosity="full", tail=3)
-	comp = resp.leaves[0].completion
-	assert isinstance(comp, wire.Finished)
-	assert comp.output == ["7", "8", "9"]
-	assert resp.truncated is True
-	assert resp.leaves[0].command.startswith("python -c")
+async def test_a_run_without_a_failure_has_no_diagnostics() -> None:
+	assert (await _resp(_prints("good", 1, 0))).diagnostics == ()
 
 
 async def test_str_command_preserved() -> None:
@@ -121,7 +119,9 @@ def test_stopped_leaf_maps_to_wire_stopped() -> None:
 	resp = to_run_response(node, result, verbosity="full")
 	comp = resp.leaves[0].completion
 	assert isinstance(comp, wire.Stopped)
-	assert comp.output == ["bye"]
+	assert comp.output == []
+	assert resp.diagnostics is not None
+	assert [envelope.payload for envelope in resp.diagnostics] == ["bye"]
 	assert (resp.passed, resp.failed, resp.skipped, resp.interrupt_count) == (0, 1, 0, 1)
 
 

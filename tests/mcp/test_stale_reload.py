@@ -26,7 +26,7 @@ from mcp.client.session import ClientSession
 from mcp.client.stdio import StdioServerParameters, stdio_client
 from mcp.shared.exceptions import McpError
 
-from camas.mcp.serve import RUN_LOG_KEEP
+from camas.mcp.run_dirs import RUN_LOG_KEEP
 from camas.paths import camas_package_dir
 
 from ..repositories import git
@@ -297,7 +297,7 @@ def test_processes_allocating_run_logs_together_never_share_a_directory(tmp_path
 	camas_dir = tmp_path / ".camas"
 	runs_each = RUN_LOG_KEEP // 2
 	allocate = (
-		"import sys; from pathlib import Path; from camas.mcp.serve import create_run_log_dir\n"
+		"import sys; from pathlib import Path; from camas.mcp.run_dirs import create_run_log_dir\n"
 		"print('ready', flush=True); sys.stdin.readline()\n"
 		f"for _ in range({runs_each}): print(create_run_log_dir(Path(sys.argv[1]), 'ci').name)"
 	)

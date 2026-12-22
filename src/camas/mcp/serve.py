@@ -8,7 +8,6 @@ import asyncio
 import hashlib
 import os
 import shlex
-import shutil
 import sys
 import tempfile
 import textwrap
@@ -40,7 +39,6 @@ from ..core.budget import (
 )
 from ..core.completion import failed
 from ..core.exclusive import exclusive
-from ..core.execution import run
 from ..core.gate import GateOutcome, named_as_written, run_gate, settle, strip_agent_only_pipes
 from ..core.hook_event import (
 	NO_EVENT,
@@ -51,7 +49,6 @@ from ..core.hook_event import (
 	event_from_stdin,
 )
 from ..core.jobs import JOBS_UNIT
-from ..core.leaf_log import slug, write_logs
 from ..core.matrix import (
 	empty_variant_labels,
 	expand_matrix,
@@ -62,7 +59,7 @@ from ..core.project import event_base, occupied, project_base, search_path
 from ..core.render import render_tree_lines
 from ..core.scope import coverage_message, requested_but_unusable, to_changed
 from ..core.task import did_you_mean, task_label
-from ..main.argv import apply_passthrough, parse_paths
+from ..main.argv import parse_paths
 from ..main.command import command_name
 from ..main.compose import load_py_tasks_state
 from ..main.format import (
@@ -83,10 +80,6 @@ from .catalog import command_line, to_list_response
 from .cli import parse_serve_args
 from .command import COMMAND_ANNOTATIONS, COMMAND_DESCRIPTION, command_call, command_refusal
 from .docs import to_docs_response
-from .envelope import (
-	has_failure_without_agent_format,
-	has_truncation_agent_format_can_change,
-)
 from .forward import (
 	Package,
 	answer_fresh,
@@ -96,9 +89,10 @@ from .forward import (
 	package_snapshot,
 	take_child_root,
 )
-from .hook import answer_hook, residual_lines
+from .hook import answer_hook, envelope_lines, residual_lines
 from .hooks_file import HOOK_TOOL
 from .launch import structured
+from .logged_run import planned_for_agent, run_for_agent, run_plain
 from .result import (
 	to_check_response,
 	to_gate_response,
@@ -117,6 +111,7 @@ from .route import (
 	with_root,
 	without_root,
 )
+from .tip import agent_format_tip
 from .versions import running_version, version_satisfies
 
 if sys.version_info >= (3, 11):
@@ -125,7 +120,7 @@ else:  # pragma: no cover
 	from typing_extensions import assert_never
 
 if TYPE_CHECKING:
-	from collections.abc import Mapping
+	from collections.abc import Iterable, Mapping
 
 	from ..core.budget import BudgetSummary, OverBudget
 	from ..core.completion import RunResult
@@ -167,7 +162,6 @@ INIT_ANNOTATIONS: Final = types.ToolAnnotations(
 	readOnlyHint=False, destructiveHint=False, idempotentHint=True, openWorldHint=False
 )
 GITHUB_MATRIX_ANNOTATIONS: Final = types.ToolAnnotations(readOnlyHint=True, openWorldHint=False)
-RUN_LOG_KEEP: Final = 10
 NO_RUN_DEFAULT_MSG: Final = (
 	"camas_run has no task to run: name a task, or set a project default in tasks.py — "
 	"Config(default_task=…), Config(github_task=…), or "
@@ -282,7 +276,8 @@ def build_server(session: Session, launch: Launch | None = None) -> Server[objec
 		instructions=textwrap.dedent("""\
 			camas is the single source of truth for this project's tasks: the same
 			definitions drive local development and CI, so running a task through camas
-			reproduces CI exactly. Use the camas tools to discover, run, and validate tasks
+			reproduces CI; a task may declare a report format that camas_run and camas_gate
+			add for you. Use the camas tools to discover, run, and validate tasks
 			instead of invoking the underlying commands by hand — camas_list to see the
 			available tasks and what each one runs, camas_run to run one, camas_check to
 			validate the tasks definition after you edit it, and camas_docs for how to
@@ -472,8 +467,8 @@ def tools(
 				recursively. Two tasks are flagged: the default (what the developer runs while
 				working) and the github default — the exact task this project's CI runs,
 				declared via Config(github_task=...) (camas is the single definition shared by
-				local and CI), so running it locally before you commit or push reproduces CI
-				exactly; github_default is null when the project declares no github_task (camas
+				local and CI), so running it locally before you commit or push reproduces
+				CI; github_default is null when the project declares no github_task (camas
 				never infers it from CI workflow files). run_default names the task a no-task
 				camas_run resolves (agent default, else check, else the github or default
 				task). Tasks whose leaves have been timed also
@@ -495,10 +490,11 @@ def tools(
 				its concurrency, matrix expansion across whatever axes it declares, and
 				per-task cwd/env. Use this INSTEAD of invoking the underlying commands by hand:
 				it runs the project-sanctioned command set, in the right order, in parallel
-				where declared, and returns a structured per-task pass/fail report. A failed
-				leaf's output is included inline (the last N lines) — read its log path only
-				when you see the truncation marker, or pass verbosity='full' to inline every
-				leaf's full output. For a tight inner loop, pass args=[…] to append flags to a
+				where declared, and returns a structured per-task pass/fail report. Each
+				failure is in `diagnostics`, as in camas_gate: the tool's structured report when
+				the leaf declares agent_format, else the last lines of its output. Read its log
+				only when it is truncated, or pass verbosity='full' to keep plain output whole
+				and inline what the passing leaves printed. For a tight inner loop, pass args=[…] to append flags to a
 				single-leaf task (camas's -- passthrough, e.g. args=['tests/test_x.py::test_y',
 				'-x'] to run and fail-fast on one test); composite tasks reject args, so target
 				a leaf. For a time-boxed inner loop, pass under=<seconds> to run only the leaves
@@ -746,35 +742,41 @@ async def run_for(
 	changed = to_changed(req.paths, base_for(session))
 	expanded = expand_matrix(node)
 	if requested_but_unusable(req.paths, changed):
-		return nothing_covered_result(session, req.paths)
+		return nothing_covered_result(session, req.paths, reports_failures=req.reports_failures)
 	observed = timings.observed(session.camas_dir, expanded, changed)
 	scoped = named_as_written(observed)
 	if scoped is None:
-		return nothing_covered_result(session, req.paths)
-	node = apply_passthrough(scoped, tuple(req.args)) if req.args else scoped
+		return nothing_covered_result(session, req.paths, reports_failures=req.reports_failures)
+	args = tuple(req.args)
 	if req.dry_run:
+		plan = planned_for_agent(scoped, args)
 		return success(
-			with_warning(session, dry_run_text(node)), to_plan_response(node), session.compat
+			with_warning(session, dry_run_text(plan)), to_plan_response(plan), session.compat
 		)
-	result = await run(
-		node,
+	ran = await run_for_agent(
+		scoped,
+		session.camas_dir,
+		name,
+		args=args,
 		jobs=req.jobs,
-		interactive=False,
 		base=base_for(session),
 		leaf_color=leaf_color_of(config),
 		identities=observed.identities,
 	)
-	logs = write_logs(create_run_log_dir(session.camas_dir, name), result)
-	observed.record(result)
-	resp = attach_logs(to_run_response(node, result, verbosity=req.verbosity), logs)
-	nudge = run_loop_nudge(
-		any_failing_without_agent_format=has_failure_without_agent_format(node, result)
+	observed.record(ran.result)
+	resp = to_run_response(
+		ran.node,
+		ran.result,
+		verbosity=req.verbosity,
+		report_paths=ran.report_paths,
+		logs=ran.logs,
 	)
+	tip = agent_format_tip(ran.node, ran.result, ran.report_paths, resp.diagnostics)
 	return success(
-		with_warning(session, run_text(name, resp, logs) + nudge),
+		with_warning(session, run_text(name, resp, ran.failure_logs) + tip),
 		resp,
 		session.compat,
-		links=failing_log_links(resp, logs),
+		links=log_links(resp, ran.failure_logs),
 	)
 
 
@@ -787,15 +789,26 @@ def record_gate(camas_dir: Path | None, outcome: GateOutcome) -> None:
 		)
 
 
-def empty_run_response() -> wire.RunResponse:
+def empty_run_response(*, reports_failures: bool = True) -> wire.RunResponse:
 	return wire.RunResponse(
-		returncode=0, elapsed=0.0, passed=0, failed=0, skipped=0, interrupt_count=0, leaves=()
+		returncode=0,
+		elapsed=0.0,
+		passed=0,
+		failed=0,
+		skipped=0,
+		interrupt_count=0,
+		leaves=(),
+		diagnostics=() if reports_failures else None,
 	)
 
 
-def nothing_covered_result(session: Session, paths: list[str]) -> types.CallToolResult:
+def nothing_covered_result(
+	session: Session, paths: list[str], *, reports_failures: bool = True
+) -> types.CallToolResult:
 	return success(
-		with_warning(session, coverage_message(paths)), empty_run_response(), session.compat
+		with_warning(session, coverage_message(paths)),
+		empty_run_response(reports_failures=reports_failures),
+		session.compat,
 	)
 
 
@@ -846,7 +859,7 @@ def resolve_run_node(
 	if req.args and not isinstance(node, Task):
 		raise ValueError(f"pass-through args (--) only apply to Task, got {type(node).__name__}")
 	require_filled_axes(node)
-	return name, strip_agent_only_pipes(node)
+	return name, node
 
 
 async def run_budget(
@@ -868,9 +881,9 @@ async def run_budget(
 		return error_result(str(e))
 	changed = to_changed(req.paths, base_for(session))
 	if requested_but_unusable(req.paths, changed):
-		return nothing_covered_result(session, req.paths)
+		return nothing_covered_result(session, req.paths, reports_failures=req.reports_failures)
 	plan = plan_under(
-		expand_matrix(strip_agent_only_pipes(source)),
+		expand_matrix(source),
 		budget_s,
 		timings.load(session.camas_dir),
 		timings.scope_of(changed),
@@ -880,7 +893,10 @@ async def run_budget(
 		case NothingToRun(summary=summary, cause=cause):
 			return success(
 				with_warning(session, f"{headline(summary)}\n\n{cause}"),
-				attach_budget(empty_run_response(), to_budget_report(summary)),
+				attach_budget(
+					empty_run_response(reports_failures=req.reports_failures),
+					to_budget_report(summary),
+				),
 				session.compat,
 			)
 		case BudgetRun(keying=observed, summary=summary):
@@ -901,33 +917,40 @@ async def execute_budgeted(
 	assert run_node is not None
 	report = to_budget_report(summary)
 	if req.dry_run:
-		resp = attach_budget(to_plan_response(run_node), report)
+		plan = planned_for_agent(run_node)
 		return success(
-			with_warning(session, f"{headline(summary)}\n\n{dry_run_text(run_node)}"),
-			resp,
+			with_warning(session, f"{headline(summary)}\n\n{dry_run_text(plan)}"),
+			attach_budget(to_plan_response(plan), report),
 			session.compat,
 		)
-	result = await run(
+	ran = await run_for_agent(
 		run_node,
+		session.camas_dir,
+		label,
 		jobs=req.jobs,
-		interactive=False,
 		base=base_for(session),
 		leaf_color=leaf_color_of(config),
 		identities=observed.identities,
 	)
-	logs = write_logs(create_run_log_dir(session.camas_dir, label), result)
-	observed.record(result)
+	observed.record(ran.result)
 	resp = attach_budget(
-		attach_logs(to_run_response(run_node, result, verbosity=req.verbosity), logs), report
+		to_run_response(
+			ran.node,
+			ran.result,
+			verbosity=req.verbosity,
+			report_paths=ran.report_paths,
+			logs=ran.logs,
+		),
+		report,
 	)
-	nudge = run_loop_nudge(
-		any_failing_without_agent_format=has_failure_without_agent_format(run_node, result)
-	)
+	tip = agent_format_tip(ran.node, ran.result, ran.report_paths, resp.diagnostics)
 	return success(
-		with_warning(session, f"{headline(summary)}\n\n{run_text(label, resp, logs)}{nudge}"),
+		with_warning(
+			session, f"{headline(summary)}\n\n{run_text(label, resp, ran.failure_logs)}{tip}"
+		),
 		resp,
 		session.compat,
-		links=failing_log_links(resp, logs),
+		links=log_links(resp, ran.failure_logs),
 	)
 
 
@@ -999,51 +1022,7 @@ def headline(summary: BudgetSummary) -> str:
 	return "\n".join(summary_lines(census_of(summary)))
 
 
-def create_run_log_dir(camas_dir: Path, task: str) -> Path:
-	timings.ensure_camas_dir(camas_dir)
-	task_dir = camas_dir / "runs" / slug(task)
-	task_dir.mkdir(parents=True, exist_ok=True)
-	run_dir = claim_run_dir(
-		task_dir, 1 + max((int(d.name) for d in numbered_dirs(task_dir)), default=0)
-	)
-	prune_run_dirs(task_dir, run_dir)
-	return run_dir
-
-
-def claim_run_dir(task_dir: Path, number: int) -> Path:
-	run_dir: Final = task_dir / str(number)
-	try:
-		run_dir.mkdir()
-	except FileExistsError:
-		return claim_run_dir(task_dir, number + 1)
-	return run_dir
-
-
-def numbered_dirs(task_dir: Path) -> tuple[Path, ...]:
-	return tuple(d for d in task_dir.iterdir() if d.is_dir() and d.name.isdecimal())
-
-
-def _run_dir_recency(d: Path) -> tuple[int, int]:
-	try:
-		mtime_ns = d.stat().st_mtime_ns
-	except OSError:  # pragma: no cover
-		mtime_ns = 0
-	return (mtime_ns, int(d.name))
-
-
-def prune_run_dirs(task_dir: Path, keep: Path, *, keep_n: int = RUN_LOG_KEEP) -> tuple[Path, ...]:
-	others = sorted(
-		(d for d in numbered_dirs(task_dir) if d != keep),
-		key=_run_dir_recency,
-		reverse=True,
-	)
-	stale = tuple(others[keep_n - 1 :])
-	for d in stale:
-		shutil.rmtree(d, ignore_errors=True)
-	return stale
-
-
-def failing_log_links(
+def log_links(
 	resp: wire.RunResponse, logs: tuple[Path | None, ...]
 ) -> tuple[types.ResourceLink, ...]:
 	return tuple(
@@ -1055,7 +1034,7 @@ def failing_log_links(
 			description=f"Full output of task {leaf.name!r}",
 		)
 		for leaf, log in zip(resp.leaves, logs, strict=True)
-		if log is not None and leaf.completion.returncode != 0
+		if log is not None
 	)
 
 
@@ -1122,51 +1101,11 @@ def run_text(
 	]
 	for leaf, log in zip(resp.leaves, logs, strict=True):
 		lines.extend(leaf_lines(leaf, log))
-	return "\n".join(lines)
+	return "\n".join((*lines, *failure_lines(resp)))
 
 
-def improve_loop_nudge(*, any_truncated: bool, any_failing_without_agent_format: bool) -> str:
-	if not (any_truncated or any_failing_without_agent_format):
-		return ""
-	gaps = (
-		*(
-			(
-				"output was truncated (raw past its tail, or a structured payload past "
-				"agent_format's limit=) — see the file/log referenced above for the rest",
-			)
-			if any_truncated
-			else ()
-		),
-		*(
-			("a failing leaf has no agent_format, so its output is unstructured raw text",)
-			if any_failing_without_agent_format
-			else ()
-		),
-	)
-	return (
-		"\n\nTip: "
-		+ "; and ".join(gaps)
-		+ ". "
-		+ agent_format_advice("add/adjust", "failures carry full, structured diagnostics next time")
-	)
-
-
-def run_loop_nudge(*, any_failing_without_agent_format: bool) -> str:
-	if not any_failing_without_agent_format:
-		return ""
-	return (
-		"\n\nTip: a failing leaf has no agent_format, so camas_gate reports its output as "
-		"unstructured raw text (camas_run never applies agent_format). "
-		+ agent_format_advice("add", "camas_gate's failures carry full, structured diagnostics")
-	)
-
-
-def agent_format_advice(verb: str, payoff: str) -> str:
-	return (
-		f"This is a tasks.py gap, not a bug — {verb} that leaf's agent_format=(args, kind) (limit= "
-		"for a verbose format, or a {report} placeholder in args for a tool that writes its report "
-		f"to a file) so {payoff}; see camas_docs, then validate with camas_check."
-	)
+def failure_lines(resp: wire.RunResponse) -> tuple[str, ...]:
+	return ("", "Failures:", *envelope_lines(resp.diagnostics)) if resp.diagnostics else ()
 
 
 def dry_run_text(node: TaskNode) -> str:
@@ -1280,17 +1219,6 @@ def success(
 	)
 
 
-def attach_logs(resp: wire.RunResponse, logs: tuple[Path | None, ...]) -> wire.RunResponse:
-	return resp.model_copy(
-		update={
-			"leaves": tuple(
-				leaf.model_copy(update={"log": str(log)}) if log is not None else leaf
-				for leaf, log in zip(resp.leaves, logs, strict=True)
-			)
-		}
-	)
-
-
 def error_result(text: str) -> types.CallToolResult:
 	return types.CallToolResult(content=[types.TextContent(type="text", text=text)], isError=True)
 
@@ -1324,40 +1252,34 @@ def resolve_project_quiet(base: Path) -> TasksState:
 		return resolve_project(base)
 
 
-def leaf_lines(leaf: wire.LeafReport, log: Path | None) -> list[str]:
+def leaf_lines(leaf: wire.LeafReport, log: Path | None) -> tuple[str, ...]:
+	return (*completion_lines(leaf), *((f"    full log: {log}",) if log is not None else ()))
+
+
+def completion_lines(leaf: wire.LeafReport) -> tuple[str, ...]:
 	match leaf.completion:
 		case wire.Finished(returncode=0, elapsed=el, output=output):
-			return [
-				f"ok     {leaf.name} ({el:.2f}s)",
-				*indent_lines(output),
-				*(tail_lines(True, log) if leaf.truncated else []),
-			]
-		case wire.Finished(returncode=rc, elapsed=el, output=output):
-			head = f"FAIL   {leaf.name} (exit {rc}, {el:.2f}s)"
-			return [head, *indent_lines(output), *tail_lines(leaf.truncated, log)]
+			return (f"ok     {leaf.name} ({el:.2f}s)", *indented(output))
+		case wire.Finished(returncode=rc, elapsed=el):
+			return (f"FAIL   {leaf.name} (exit {rc}, {el:.2f}s)",)
 		case wire.Stopped(returncode=rc, elapsed=el, output=output):
-			head = f"STOP   {leaf.name} (interrupted, exit {rc}, {el:.2f}s)"
-			return [head, *indent_lines(output), *tail_lines(leaf.truncated, log)]
+			return (
+				f"STOP   {leaf.name} (interrupted, exit {rc}, {el:.2f}s)",
+				*indented(output),
+			)
 		case wire.Skipped(blocked_by=blocked_by):
 			blame = f" — blocked by {blocked_by!r}" if blocked_by is not None else ""
-			return [f"SKIP   {leaf.name}{blame}"]
+			return (f"SKIP   {leaf.name}{blame}",)
 		case wire.Errored(returncode=rc, message=message):
-			return [f"ERROR  {leaf.name} (exit {rc}): {message}"]
+			return (f"ERROR  {leaf.name} (exit {rc}): {message}",)
 		case wire.Planned():
-			return [f"PLAN   {leaf.name}"]
+			return (f"PLAN   {leaf.name}",)
 		case _:
 			assert_never(leaf.completion)
 
 
-def indent_lines(output: list[str]) -> list[str]:
-	return [f"    {line}" for line in output]
-
-
-def tail_lines(truncated: bool, log: Path | None) -> list[str]:
-	lines = ["    … earlier output truncated; see full log"] if truncated else []
-	if log is not None:
-		lines.append(f"    full log: {log}")
-	return lines
+def indented(output: Iterable[str]) -> tuple[str, ...]:
+	return tuple(f"    {line}" for line in output)
 
 
 async def gate_call(session: Session, arguments: dict[str, Any]) -> types.CallToolResult:
@@ -1419,15 +1341,8 @@ async def gate_for(
 	budget = to_budget_report(outcome.budget) if outcome.budget is not None else None
 	resp = to_gate_response(outcome, budget, rerun)
 	nudge = (
-		improve_loop_nudge(
-			any_truncated=has_truncation_agent_format_can_change(
-				outcome.node, outcome.result, outcome.report_paths, resp.diagnostics
-			),
-			any_failing_without_agent_format=has_failure_without_agent_format(
-				outcome.node, outcome.result
-			),
-		)
-		if outcome.node is not None and outcome.result is not None and resp.diagnostics is not None
+		agent_format_tip(outcome.node, outcome.result, outcome.report_paths, resp.diagnostics)
+		if outcome.node is not None and outcome.result is not None
 		else ""
 	)
 	return success(
@@ -1490,6 +1405,7 @@ async def fix_for(
 			if keying.node is not None:
 				prepared = keying
 	empty_cause: str | None
+	links: tuple[types.ResourceLink, ...] = ()
 	if prepared is None:
 		resp = empty_run_response()
 		empty_cause = (
@@ -1503,19 +1419,24 @@ async def fix_for(
 		node: Final = named_as_written(prepared)
 		if node is None:  # pragma: no cover  # prepared is only set with a node
 			return nothing_covered_result(session, req.paths)
-		result = await run(
+		ran = await run_plain(
 			node,
+			session.camas_dir,
+			req.task or (fix_node.name if fix_node else None) or "fix",
 			jobs=req.jobs,
-			interactive=False,
 			base=base_for(session),
 			leaf_color=leaf_color_of(config),
 			identities=prepared.identities,
 		)
-		prepared.record(result)
-		resp = to_run_response(node, result)
+		prepared.record(ran.result)
+		resp = to_run_response(ran.node, ran.result, logs=ran.logs)
+		links = log_links(resp, ran.failure_logs)
 		empty_cause = None
 	return success(
-		with_warning(session, fix_text(resp, empty_cause=empty_cause)), resp, session.compat
+		with_warning(session, fix_text(resp, empty_cause=empty_cause)),
+		resp,
+		session.compat,
+		links=links,
 	)
 
 
@@ -1523,9 +1444,12 @@ def fix_text(resp: wire.RunResponse, *, empty_cause: str | None = None) -> str:
 	if not resp.leaves:
 		return f"camas_fix: nothing to fix — {empty_cause}."
 	verdict = "FIXED" if resp.returncode == 0 else "FIX FAILED"
-	return (
-		f"camas_fix: {verdict} (returncode={resp.returncode}) in {resp.elapsed:.2f}s — "
-		f"{resp.passed} passed, {resp.failed} failed, {resp.skipped} skipped"
+	return "\n".join(
+		(
+			f"camas_fix: {verdict} (returncode={resp.returncode}) in {resp.elapsed:.2f}s — "
+			f"{resp.passed} passed, {resp.failed} failed, {resp.skipped} skipped",
+			*failure_lines(resp),
+		)
 	)
 
 
@@ -1823,7 +1747,7 @@ def gate_dry_run_text(
 
 
 def path_scoped_plan_text(node: TaskNode) -> str:
-	tree: Final = "\n".join(render_tree_lines(node, show_cmd=True, color=False))
+	tree: Final = "\n".join(render_tree_lines(planned_for_agent(node), show_cmd=True, color=False))
 	return f"Dry run — resolved path-scoped plan, nothing executed:\n{tree}"
 
 

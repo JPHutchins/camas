@@ -12,6 +12,7 @@ if sys.version_info >= (3, 11):
 else:  # pragma: no cover
 	from typing_extensions import assert_never
 
+from ..core.completion import failed
 from ..core.gate import decision_of
 from ..core.matrix import expand_matrix
 from ..core.scope import scope_warning_messages
@@ -42,7 +43,7 @@ from ..main.github_matrix import (
 from ..main.state import LoadErr, LoadOk
 from ..v0.completion import Errored, Finished, Skipped, Stopped
 from . import wire
-from .envelope import agent_envelopes, decode
+from .envelope import TAIL_LINES, agent_envelopes, plain_lines, truncation_note
 
 if TYPE_CHECKING:
 	from collections.abc import Mapping
@@ -58,16 +59,25 @@ Verbosity = Literal["summary", "failures", "full"]
 
 
 def to_run_response(
-	node: TaskNode, result: RunResult, *, verbosity: Verbosity = "failures", tail: int = 50
+	node: TaskNode,
+	result: RunResult,
+	*,
+	verbosity: Verbosity = "failures",
+	full_tail: int | None = None,
+	report_paths: tuple[Path | None, ...] = (),
+	logs: tuple[Path | None, ...] = (),
 ) -> wire.RunResponse:
 	leaves = tuple(info.task for info in flatten_leaves(expand_matrix(node)))
-	reports = tuple(
-		report(task, tr, verbosity=verbosity, tail=tail)
-		for task, tr in zip(leaves, result.results, strict=True)
-	)
 	completions = tuple(tr.completion for tr in result.results)
 	passed = sum(1 for c in completions if isinstance(c, Finished) and c.returncode == 0)
 	skipped = sum(1 for c in completions if isinstance(c, Skipped))
+	diagnostics = (
+		None
+		if verbosity == "summary"
+		else agent_envelopes(
+			node, result, report_paths, logs, tail=full_tail if verbosity == "full" else TAIL_LINES
+		)
+	)
 	return wire.RunResponse(
 		returncode=result.returncode,
 		elapsed=result.elapsed,
@@ -75,8 +85,21 @@ def to_run_response(
 		failed=len(completions) - passed - skipped,
 		skipped=skipped,
 		interrupt_count=result.interrupt_count,
-		leaves=reports,
-		truncated=any(report.truncated for report in reports),
+		leaves=tuple(
+			leaf_report(
+				task,
+				tr,
+				log,
+				output=noted_lines(tr.completion, full_tail, log)
+				if verbosity == "full" and not failed(tr)
+				else (),
+			)
+			for task, tr, log in zip(
+				leaves, result.results, logs or (None,) * len(leaves), strict=True
+			)
+		),
+		diagnostics=diagnostics,
+		truncated=any(envelope.truncated for envelope in diagnostics or ()),
 	)
 
 
@@ -220,33 +243,35 @@ def command_of(task: Task) -> str:
 	return task.cmd if isinstance(task.cmd, str) else shlex.join(task.cmd)
 
 
-def report(task: Task, result: TaskResult, *, verbosity: Verbosity, tail: int) -> wire.LeafReport:
-	comp: Completion = result.completion
-	include = verbosity == "full" or (verbosity == "failures" and comp.returncode != 0)
-	match comp:
-		case Finished(returncode=rc, elapsed=el, output=out):
-			lines = decode(out) if include else ()
-			completion: wire.Completion = wire.Finished(
-				returncode=rc, elapsed=el, output=list(lines[-tail:])
-			)
-		case Stopped(returncode=rc, elapsed=el, output=out):
-			lines = decode(out) if include else ()
-			completion = wire.Stopped(returncode=rc, elapsed=el, output=list(lines[-tail:]))
-		case Skipped(returncode=rc, blocked_by=bb):
-			lines = ()
-			completion = wire.Skipped(returncode=rc, blocked_by=bb)
-		case Errored(returncode=rc, message=message):
-			lines = ()
-			completion = wire.Errored(returncode=rc, message=message)
-		case _:
-			assert_never(comp)
+def leaf_report(
+	task: Task, result: TaskResult, log: Path | None, *, output: tuple[str, ...]
+) -> wire.LeafReport:
 	return wire.LeafReport(
 		name=result.name,
 		command=command_of(task),
 		cwd=str(task.cwd) if task.cwd is not None else None,
-		completion=completion,
-		truncated=len(lines) > tail,
+		completion=to_wire(result.completion, output),
+		log=str(log) if log is not None else None,
 	)
+
+
+def noted_lines(completion: Completion, tail: int | None, log: Path | None) -> tuple[str, ...]:
+	lines = plain_lines(completion)
+	return lines if tail is None or len(lines) <= tail else (truncation_note(log), *lines[-tail:])
+
+
+def to_wire(completion: Completion, output: tuple[str, ...]) -> wire.Completion:
+	match completion:
+		case Finished(returncode=rc, elapsed=el):
+			return wire.Finished(returncode=rc, elapsed=el, output=list(output))
+		case Stopped(returncode=rc, elapsed=el):
+			return wire.Stopped(returncode=rc, elapsed=el, output=list(output))
+		case Skipped(returncode=rc, blocked_by=blocked_by):
+			return wire.Skipped(returncode=rc, blocked_by=blocked_by)
+		case Errored(returncode=rc, message=message):
+			return wire.Errored(returncode=rc, message=message)
+		case _:
+			assert_never(completion)
 
 
 def to_gate_response(

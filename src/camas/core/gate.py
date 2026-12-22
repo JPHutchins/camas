@@ -105,8 +105,9 @@ def _append_args(
 			assert_never(cmd)
 
 
-def with_agent_format(node: TaskNode, report_dir: Path) -> FormattedNode:
-	"""
+def with_agent_format(node: TaskNode, report_dir: Path | None) -> FormattedNode:
+	"""With no `report_dir`, `{report}` stays literal.
+
 	>>> from camas.v0.task import AgentFormat
 	>>> import tempfile
 	>>> tmp = Path(tempfile.mkdtemp())
@@ -119,13 +120,19 @@ def with_agent_format(node: TaskNode, report_dir: Path) -> FormattedNode:
 	False
 	>>> fmt.report_paths[0].parent == tmp
 	True
+	>>> with_agent_format(Task("pytest", agent_format=AgentFormat("--junitxml {report}", "junit")), None)[0].cmd
+	'pytest --junitxml {report}'
 	"""
 	match node:
 		case Task():
 			if node.agent_format is None or not node.agent_format.args:
 				return FormattedNode(node, (None,))
 			args = node.agent_format.args
-			report_path = _allocate_report_path(report_dir) if REPORT_TOKEN in args else None
+			report_path = (
+				_allocate_report_path(report_dir)
+				if report_dir is not None and REPORT_TOKEN in args
+				else None
+			)
 			return FormattedNode(
 				dataclasses.replace(node, cmd=_append_args(node.cmd, args, report_path)),
 				(report_path,),
@@ -156,11 +163,19 @@ def named_as_written(keying: Observed) -> TaskNode | None:
 
 
 def with_leaf_names(node: TaskNode, name_of: Callable[[Task], str]) -> TaskNode:
+	return map_leaves(node, lambda leaf: dataclasses.replace(leaf, name=name_of(leaf)))
+
+
+def without_agent_format(node: TaskNode) -> TaskNode:
+	return map_leaves(node, lambda leaf: dataclasses.replace(leaf, agent_format=None))
+
+
+def map_leaves(node: TaskNode, changed: Callable[[Task], Task]) -> TaskNode:
 	match node:
 		case Task():
-			return dataclasses.replace(node, name=name_of(node))
+			return changed(node)
 		case Group() as group:
-			return rebuilt(group, *(with_leaf_names(child, name_of) for child in group.tasks))
+			return rebuilt(group, *(map_leaves(child, changed) for child in group.tasks))
 		case _:
 			assert_never(node)
 
@@ -295,7 +310,7 @@ async def run_gate(
 	scoped = named_as_written(final_keying)
 	assert scoped is not None
 	report_dir: Final = new_report_dir() if uses_path_mode(scoped) else None
-	formatted = with_agent_format(scoped, report_dir or Path(tempfile.gettempdir()))
+	formatted = with_agent_format(scoped, report_dir)
 	checks = await run(
 		formatted.node,
 		jobs=jobs,

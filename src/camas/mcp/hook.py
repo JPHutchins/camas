@@ -283,21 +283,22 @@ def text_of(result: types.CallToolResult) -> str:
 
 
 def residual_lines(diagnostics: Iterable[AgentEnvelope]) -> tuple[str, ...]:
-	return (
-		"Residual (failing checks):",
-		*(
-			line
-			for envelope in diagnostics
-			for line in (
-				f"  {envelope.name} (exit {envelope.exit_code}, {envelope.output_kind})",
-				*(f"    {payload_line}" for payload_line in envelope.payload.splitlines()),
-				*(("    … truncated",) if envelope.truncated else ()),
-				*(
-					("    output:", *(f"      {line}" for line in envelope.output.splitlines()))
-					if envelope.output is not None
-					else ()
-				),
-				*((f"    full log: {envelope.log}",) if envelope.log is not None else ()),
-			)
-		),
+	return ("Residual (failing checks):", *envelope_lines(diagnostics))
+
+
+def envelope_lines(diagnostics: Iterable[AgentEnvelope]) -> tuple[str, ...]:
+	return tuple(
+		line
+		for envelope in diagnostics
+		for line in (
+			f"  {envelope.name} (exit {envelope.exit_code}, {envelope.output_kind})",
+			*(f"    {payload_line}" for payload_line in envelope.payload.splitlines()),
+			*(("    … truncated",) if envelope.truncated else ()),
+			*(
+				("    output:", *(f"      {line}" for line in envelope.output.splitlines()))
+				if envelope.output is not None
+				else ()
+			),
+			*((f"    full log: {envelope.log}",) if envelope.log is not None else ()),
+		)
 	)

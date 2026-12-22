@@ -17,9 +17,7 @@ from mcp import types
 from pydantic import ValidationError
 
 from ..core.attached import command_shape
-from ..core.execution import run
 from ..core.gate import strip_agent_only_pipes, with_leaf_names
-from ..core.leaf_log import write_logs
 from ..core.matrix import expand_matrix
 from ..core.params import Surface, filled
 from ..core.task import did_you_mean, task_label
@@ -29,6 +27,8 @@ from ..main.state import LoadErr, LoadOk
 from ..v0.command import surfaced_params
 from ..v0.task import Pipe, Task
 from . import wire
+from .envelope import TAIL_LINES
+from .logged_run import run_plain
 from .result import to_run_response
 
 if TYPE_CHECKING:
@@ -140,24 +140,28 @@ async def run_command(
 	session: Session, req: wire.CommandRequest, node: TaskNode, *, leaf_color: bool
 ) -> types.CallToolResult:
 	from .serve import (
-		attach_logs,
 		base_for,
-		create_run_log_dir,
-		failing_log_links,
+		log_links,
 		run_text,
 		success,
 		with_warning,
 	)
 
 	with stdin_of(req.input) as stdin:
-		result: Final = await run(
-			node, interactive=False, base=base_for(session), leaf_color=leaf_color, stdin=stdin
+		ran: Final = await run_plain(
+			node,
+			session.camas_dir,
+			req.name,
+			base=base_for(session),
+			leaf_color=leaf_color,
+			stdin=stdin,
 		)
-	logs: Final = write_logs(create_run_log_dir(session.camas_dir, req.name), result)
-	resp: Final = attach_logs(to_run_response(node, result, verbosity=req.verbosity), logs)
+	resp: Final = to_run_response(
+		ran.node, ran.result, verbosity=req.verbosity, full_tail=TAIL_LINES, logs=ran.logs
+	)
 	return success(
-		with_warning(session, run_text(req.name, resp, logs, tool="camas_command")),
+		with_warning(session, run_text(req.name, resp, ran.failure_logs, tool="camas_command")),
 		resp,
 		session.compat,
-		links=failing_log_links(resp, logs),
+		links=log_links(resp, ran.failure_logs),
 	)

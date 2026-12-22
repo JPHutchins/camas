@@ -19,6 +19,8 @@ class Finished(BaseModel):
 	returncode: int
 	elapsed: float
 	output: list[str] = Field(default_factory=list)
+	"""Filled only by `verbosity` "full", and only for a leaf that didn't fail. `camas_command` keeps
+	the last lines; where it cuts, the first line here is its note, with the log if one was written."""
 
 
 class Skipped(BaseModel):
@@ -36,6 +38,8 @@ class Stopped(BaseModel):
 	returncode: int
 	elapsed: float
 	output: list[str] = Field(default_factory=list)
+	"""Filled only by `verbosity` "full", and only for a leaf that didn't fail. `camas_command` keeps
+	the last lines; where it cuts, the first line here is its note, with the log if one was written."""
 
 
 class Errored(BaseModel):
@@ -72,8 +76,6 @@ class LeafReport(BaseModel):
 	command: str
 	cwd: str | None = None
 	completion: Completion
-	truncated: bool = False
-	"""True when this leaf's `output` is a tail excerpt; the full log is on disk."""
 	log: str | None = None
 	"""Filesystem path to this leaf's full output log, when one was written."""
 
@@ -113,6 +115,28 @@ class BudgetReport(BaseModel):
 	excluded: tuple[ExcludedLeaf, ...]
 
 
+class AgentEnvelope(BaseModel):
+	"""One failure: a leaf, a whole pipe under its own name, or a failing earlier stage of a pipe.
+	A pipe's envelope has the exit code of its last failing stage and the output of its last stage,
+	even when that stage passed.
+	"""
+
+	name: str
+	exit_code: int
+	output_kind: Literal["sarif", "rdjson", "lsp", "junit", "tap", "raw"]
+	"""A `sarif` or `junit` payload always parses. camas doesn't read `rdjson`, `lsp` and `tap`: such
+	a payload is what the tool gave, or a sentence that points to `log`. `raw` is any other text."""
+	payload: str
+	truncated: bool = False
+	"""True when `payload` is an excerpt, a list of what a longer report found, or a pointer to
+	`log`."""
+	output: str | None = None
+	"""The last lines of the command's plain output: when the report in `payload` shows no failure
+	or can't be read by camas, or when the command printed other text around it."""
+	log: str | None = None
+	"""The file with everything that `payload` came from: the tool's report, or the leaf's output."""
+
+
 class RunResponse(BaseModel):
 	"""Structured result of a run — camas's `RunResult`, faithfully on the wire."""
 
@@ -125,7 +149,12 @@ class RunResponse(BaseModel):
 	"""Leaves previewed by a `dry_run` (would run, never executed); `0` for a real run."""
 	interrupt_count: int
 	leaves: tuple[LeafReport, ...]
+	diagnostics: tuple[AgentEnvelope, ...] | None = None
+	"""The failures, in order. A failed pipe has an envelope under its own name and then one for each
+	earlier stage that failed, or only the latter when its last stage never ran. Empty when nothing
+	failed; null for `verbosity` "summary" and for a `dry_run`."""
 	truncated: bool = False
+	"""True when any envelope in `diagnostics` is."""
 	budget: BudgetReport | None = None
 	"""Present when the run was time-budgeted (`camas_run` with `under`)."""
 
@@ -330,7 +359,8 @@ class RunRequest(BaseModel):
 	)
 	verbosity: Literal["summary", "failures", "full"] = Field(
 		default="failures",
-		description="summary: pass/fail only; failures: + output of failed leaves; full: all output.",
+		description="summary: pass/fail only; failures: + diagnostics, plain output cut to its last "
+		"lines; full: plain output whole, and that of passing leaves too.",
 	)
 	jobs: int | None = Field(
 		default=None,
@@ -348,6 +378,10 @@ class RunRequest(BaseModel):
 			"['tests/test_x.py::test_y', '-x']; leaf tasks only — composite tasks are rejected."
 		),
 	)
+
+	@property
+	def reports_failures(self) -> bool:
+		return not self.dry_run and self.verbosity != "summary"
 
 
 def _splice_task_enum(schema: dict[str, Any], task_names: tuple[str, ...]) -> dict[str, Any]:
@@ -398,7 +432,8 @@ class CommandRequest(BaseModel):
 	)
 	verbosity: Literal["summary", "failures", "full"] = Field(
 		default="full",
-		description="summary: pass/fail only; failures: + output of failed leaves; full: all output.",
+		description="summary: pass/fail only; failures: + diagnostics; full: + the output of passing "
+		"leaves. Every leaf's output is cut to its last lines; its log, if written, has all of it.",
 	)
 
 
@@ -487,28 +522,6 @@ def fix_input_schema(task_names: tuple[str, ...]) -> dict[str, Any]:
 	False
 	"""
 	return _splice_task_enum(FixRequest.model_json_schema(), task_names)
-
-
-class AgentEnvelope(BaseModel):
-	"""One failure: a leaf, a whole pipe under its own name, or a failing earlier stage of a pipe.
-	A pipe's envelope has the exit code of its last failing stage and the output of its last stage,
-	even when that stage passed.
-	"""
-
-	name: str
-	exit_code: int
-	output_kind: Literal["sarif", "rdjson", "lsp", "junit", "tap", "raw"]
-	"""A `sarif` or `junit` payload always parses. camas doesn't read `rdjson`, `lsp` and `tap`: such
-	a payload is what the tool gave, or a sentence that points to `log`. `raw` is any other text."""
-	payload: str
-	truncated: bool = False
-	"""True when `payload` is an excerpt, a list of what a longer report found, or a pointer to
-	`log`."""
-	output: str | None = None
-	"""The last lines of the command's plain output: when the report in `payload` shows no failure
-	or can't be read by camas, or when the command printed other text around it."""
-	log: str | None = None
-	"""The file with everything that `payload` came from: the tool's report, or the leaf's output."""
 
 
 class GateRerun(BaseModel):

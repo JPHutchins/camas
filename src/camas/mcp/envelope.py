@@ -5,7 +5,7 @@ from __future__ import annotations
 
 import dataclasses
 import sys
-from typing import TYPE_CHECKING, NamedTuple, TypeAlias
+from typing import TYPE_CHECKING, Final, NamedTuple, TypeAlias
 
 if sys.version_info >= (3, 11):
 	from typing import assert_never
@@ -31,13 +31,20 @@ if TYPE_CHECKING:
 	from .reports import Report
 
 
+TAIL_LINES: Final = 50
+
+
 def agent_envelopes(
 	node: TaskNode,
 	result: RunResult,
 	report_paths: tuple[Path | None, ...] = (),
 	logs: tuple[Path | None, ...] = (),
+	*,
+	tail: int | None = TAIL_LINES,
 ) -> tuple[wire.AgentEnvelope, ...]:
-	return tuple(map(envelope_of, failures(node, result, report_paths, logs)))
+	return tuple(
+		envelope_of(failure, tail) for failure in failures(node, result, report_paths, logs)
+	)
 
 
 def has_failure_without_agent_format(node: TaskNode, result: RunResult) -> bool:
@@ -59,8 +66,25 @@ def has_truncation_agent_format_can_change(
 	return any(
 		envelope.truncated
 		and (not failure.stdout_is_piped or envelope.log == str(failure.stage.report_path))
+		and not lacks_promised_document(failure.stage)
 		for failure, envelope in zip(failures(node, result, report_paths), envelopes, strict=True)
 	)
+
+
+def lacks_promised_document(leaf: RanLeaf) -> bool:
+	fmt = leaf.task.agent_format
+	if fmt is None or not promises_document(fmt.kind, leaf.report_path):
+		return False
+	document = own_document(leaf.task, leaf.result, leaf.report_path)
+	if document is None or not document.strip():
+		return True
+	match fmt.kind:
+		case "sarif" | "junit":
+			return read_report(fmt.kind, document) is None
+		case "rdjson" | "lsp" | "tap" | "raw":
+			return False
+		case _:
+			assert_never(fmt.kind)
 
 
 class Failure(NamedTuple):
@@ -169,12 +193,13 @@ def ran_unit(unit: Task | Pipe, stages: tuple[RanLeaf, ...]) -> Ran:
 			assert_never(unit)
 
 
-def envelope_of(failure: Failure) -> wire.AgentEnvelope:
+def envelope_of(failure: Failure, tail: int | None) -> wire.AgentEnvelope:
 	return to_agent_envelope(
 		dataclasses.replace(failure.stage.task, agent_format=None)
 		if failure.stdout_is_piped and failure.stage.report_path is None
 		else failure.stage.task,
 		failure.stage.result,
+		tail=tail,
 		report_path=failure.stage.report_path,
 		log=failure.stage.log,
 	).model_copy(update={"name": failure.name, "exit_code": failure.exit_code})
@@ -184,7 +209,7 @@ def to_agent_envelope(
 	task: Task,
 	result: TaskResult,
 	*,
-	tail: int | None = 50,
+	tail: int | None = TAIL_LINES,
 	report_path: Path | None = None,
 	log: Path | None = None,
 ) -> wire.AgentEnvelope:
@@ -284,20 +309,21 @@ def noted_tail(
 	return (
 		"\n".join(
 			(
-				*(
-					(
-						"… earlier output truncated"
-						+ (f"; full output: {log}" if log is not None else ""),
-					)
-					if kept.truncated
-					else ()
-				),
+				*((truncation_note(log),) if kept.truncated else ()),
 				kept.text,
 			)
 		)
 		if kept.text.strip()
 		else None
 	)
+
+
+def truncation_note(log: Path | None) -> str:
+	"""
+	>>> truncation_note(None)
+	'… earlier output truncated'
+	"""
+	return "… earlier output truncated" + (f"; full output: {log}" if log is not None else "")
 
 
 def verbatim_envelope(
