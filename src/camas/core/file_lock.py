@@ -3,6 +3,7 @@
 
 from __future__ import annotations
 
+import errno
 import sys
 import time
 from typing import IO, Final
@@ -10,19 +11,28 @@ from typing import IO, Final
 WRITER_WAIT_S: Final = 10.0
 READER_WAIT_S: Final = 0.5
 POLL_S: Final = 0.01
+HELD_ELSEWHERE: Final = (errno.EAGAIN, errno.EACCES)
 
 
 def lock(handle: IO[str], *, exclusive: bool) -> None:
-	"""Lock `handle` until it is closed, or go on without a lock where the file system has none.
-
+	"""
 	Raises:
 		TimeoutError: when other processes hold the lock for too long.
 	"""
 	deadline: Final = time.monotonic() + (WRITER_WAIT_S if exclusive else READER_WAIT_S)
-	while not try_lock(handle.fileno(), exclusive=exclusive):
-		if time.monotonic() >= deadline:
-			raise TimeoutError(f"{handle.name} stayed locked")
-		time.sleep(POLL_S)
+	if not lock_before(deadline, handle, exclusive=exclusive, poll_s=POLL_S):
+		raise TimeoutError(f"{handle.name} stayed locked")
+
+
+def lock_before(
+	deadline: float, handle: IO[str] | IO[bytes], *, exclusive: bool, poll_s: float
+) -> bool:
+	"""Whether `handle` is locked until it is closed. Also true where the file system has no locks."""
+	while not (held := try_lock(handle.fileno(), exclusive=exclusive)) and (
+		time.monotonic() < deadline
+	):
+		time.sleep(poll_s)
+	return held
 
 
 if sys.platform != "win32":
@@ -31,10 +41,8 @@ if sys.platform != "win32":
 	def try_lock(descriptor: int, *, exclusive: bool) -> bool:
 		try:
 			fcntl.flock(descriptor, (fcntl.LOCK_EX if exclusive else fcntl.LOCK_SH) | fcntl.LOCK_NB)
-		except (BlockingIOError, PermissionError):
-			return False
-		except OSError:
-			return True
+		except OSError as refusal:
+			return refusal.errno not in HELD_ELSEWHERE
 		return True
 
 else:  # pragma: no cover
@@ -49,10 +57,8 @@ else:  # pragma: no cover
 		os.lseek(descriptor, LOCKED_BYTE, os.SEEK_SET)
 		try:
 			msvcrt.locking(descriptor, msvcrt.LK_NBLCK, 1)
-		except PermissionError:
-			return False
-		except OSError:
-			return True
+		except OSError as refusal:
+			return refusal.errno not in HELD_ELSEWHERE
 		finally:
 			os.lseek(descriptor, position, os.SEEK_SET)
 		return True

@@ -83,10 +83,14 @@ def test_a_lock_file_that_cannot_be_opened_blocks_nothing() -> None:
 	assert is_free("gate")
 
 
-@pytest.mark.skipif(sys.platform == "win32", reason="flock is POSIX")
-def test_a_filesystem_without_locks_blocks_nothing(monkeypatch: pytest.MonkeyPatch) -> None:
-	def unsupported(*args: object) -> None:
-		raise OSError(errno.ENOLCK, "no locks available")
+@pytest.mark.parametrize(
+	("refusal", "free"), [(errno.EINVAL, True), (errno.EPERM, True), (errno.EACCES, False)]
+)
+def test_only_a_filesystem_without_locks_blocks_nothing(
+	monkeypatch: pytest.MonkeyPatch, refusal: int, free: bool
+) -> None:
+	def refused(*args: object) -> None:
+		raise OSError(refusal, "refused")
 
-	monkeypatch.setattr("fcntl.flock", unsupported)
-	assert is_free("gate")
+	monkeypatch.setattr("msvcrt.locking" if sys.platform == "win32" else "fcntl.flock", refused)
+	assert is_free("gate") is free
