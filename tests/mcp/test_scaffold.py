@@ -1270,11 +1270,18 @@ def test_write_claude_stops_on_mcp_json_failure(
 def _lock(*versions: str) -> str:
 	return "version = 1\n" + "".join(
 		f'\n[[package]]\nname = "{name}"\nversion = "{version}"\n'
-		for name, version in (("camas-extras", "0.0.1"), *(("camas", v) for v in versions))
+		for name, version in (
+			("camas-extras", "0.0.1"),
+			*(("camas", v) for v in versions),
+			("mcp", "1.24.0"),
+		)
 	)
 
 
-_EDITABLE_LOCK = '[[package]]\nname = "camas"\nsource = { editable = "." }\n'
+_EDITABLE_LOCK = (
+	'[[package]]\nname = "camas"\nsource = { editable = "." }\n\n'
+	'[[package]]\nname = "mcp"\nversion = "1.24.0"\n'
+)
 
 
 def _pinned_tasks(requirement: str) -> str:

@@ -40,7 +40,7 @@ _PYPROJECT = (
 	'name = "test-harness"\n'
 	'version = "0.0.0"\n'
 	'requires-python = ">=3.10"\n'
-	'dependencies = ["camas"]\n'
+	'dependencies = ["camas[mcp]"]\n'
 	"\n[tool.uv.sources]\n"
 	f'camas = {{ path = "{_REPO_ROOT}" }}\n'
 )

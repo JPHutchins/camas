@@ -77,6 +77,34 @@ def test_launcher_uvx_needs_no_extra_in_the_header(project: Path) -> None:
 	assert '"command": "uvx"' in (project / ".mcp.json").read_text(encoding="utf-8")
 
 
+def _locked(*names: str) -> bytes:
+	return "".join(f'[[package]]\nname = "{name}"\nversion = "1"\n\n' for name in names).encode()
+
+
+@pytest.mark.parametrize("argv", [[], ["--claude"], ["--launcher", "uv"]])
+def test_init_refuses_a_lock_without_the_extra(
+	project: Path, capsys: pytest.CaptureFixture[str], argv: list[str]
+) -> None:
+	(project / "uv.lock").write_bytes(_locked("camas", "pydantic", "mcp-types"))
+	assert _init(*argv) == 2
+	assert [path.name for path in project.iterdir()] == ["uv.lock"]
+	assert capsys.readouterr().err == (f"{extra.missing_extra_error(claude='--claude' in argv)}\n")
+
+
+@pytest.mark.parametrize(
+	"lock",
+	[
+		pytest.param(_locked("camas", "mcp"), id="with-the-extra"),
+		pytest.param(_locked("pydantic"), id="camas-from-path"),
+		pytest.param(b"\xff", id="unreadable"),
+	],
+)
+def test_init_accepts_a_lock_not_known_to_lack_the_extra(project: Path, lock: bytes) -> None:
+	(project / "uv.lock").write_bytes(lock)
+	assert _init() == 0
+	assert '"args": ["run", "camas", "mcp"]' in (project / ".mcp.json").read_text(encoding="utf-8")
+
+
 def _not_installed(name: str) -> str:
 	raise PackageNotFoundError(name)
 

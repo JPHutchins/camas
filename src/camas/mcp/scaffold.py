@@ -137,7 +137,7 @@ def write_mcp_json(argv: list[str], *, launcher: Launcher | None = None) -> int:
 		print(no_launcher_error(f"a portable {mcp_json_path}", launcher), file=sys.stderr)
 		return 2
 	command, args = resolved
-	if launches_without_extra((command, *args)):
+	if launches_without_extra((command, *args), uv_project_root() or Path.cwd()):
 		print(missing_extra_error(claude=False), file=sys.stderr)
 		return 2
 	servers[SERVER_NAME] = {"type": "stdio", "command": command, "args": args}
@@ -360,11 +360,12 @@ def write_agent_skill_templates() -> None:
 
 def write_claude(argv: list[str], *, launcher: Launcher | None = None) -> int:
 	launch: Final = launch_command(pin=resolve_pin(), launcher=launcher)
-	if launch is not None and launches_without_extra((launch[0], *launch[1])):
+	uv_root: Final = uv_project_root() or Path.cwd()
+	if launch is not None and launches_without_extra((launch[0], *launch[1]), uv_root):
 		print(missing_extra_error(claude=True), file=sys.stderr)
 		return 2
 	outdated: Final = (
-		outdated_project_error(launch, uv_root=uv_project_root() or Path.cwd(), launcher=launcher)
+		outdated_project_error(launch, uv_root=uv_root, launcher=launcher)
 		if launch is not None
 		else None
 	)

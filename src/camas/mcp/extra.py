@@ -3,10 +3,11 @@
 
 from __future__ import annotations
 
+import re
 import shlex
 from importlib.metadata import PackageNotFoundError, version
 from pathlib import Path
-from typing import TYPE_CHECKING
+from typing import TYPE_CHECKING, Final
 
 from ..main.pep723 import camas_requirement_from, has_mcp_extra
 from .versions import installed_version_spec, running_version
@@ -45,10 +46,23 @@ def extra_installed() -> bool:
 	return True
 
 
-def launches_without_extra(argv: Sequence[str]) -> bool:
+def launches_without_extra(argv: Sequence[str], uv_root: Path) -> bool:
 	match argv:
-		case ["uv", "run", script, *_] if script != "camas":
+		case ["uv", "run", "camas", *_]:
+			return locks_without_extra(uv_root / "uv.lock")
+		case ["uv", "run", script, *_]:
 			requirement = camas_requirement_from(Path.cwd() / script)
 			return requirement is not None and not has_mcp_extra(requirement)
 		case _:
 			return False
+
+
+def locks_without_extra(lock: Path) -> bool:
+	try:
+		locked = _LOCKED_NAME_RE.findall(lock.read_text(encoding="utf-8"))
+	except (OSError, ValueError):
+		return False
+	return "camas" in locked and "mcp" not in locked
+
+
+_LOCKED_NAME_RE: Final = re.compile(r'^\[\[package\]\]\nname = "([^"]+)"', re.MULTILINE)
