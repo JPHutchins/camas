@@ -90,6 +90,27 @@ def camas_requirement_from(path: Path) -> str | None:
 	return parse_camas_requirement(source)
 
 
+_EXTRAS_WITH_MCP: Final = frozenset({"mcp", "all"})
+
+
+def has_mcp_extra(req: str) -> bool:
+	"""
+	>>> has_mcp_extra("camas[check, MCP]==1"), has_mcp_extra("camas[all]")
+	(True, True)
+	>>> has_mcp_extra("camas>=0.1.8"), has_mcp_extra("camas[check]")
+	(False, False)
+
+	Raises:
+		ValueError: not a camas requirement.
+	"""
+	m = _CAMAS_REQ_RE.match(req)
+	if m is None:
+		raise ValueError(f"Not a camas requirement: {req!r}")
+	return not _EXTRAS_WITH_MCP.isdisjoint(
+		extra.strip().lower() for extra in (m.group("extras") or "").split(",")
+	)
+
+
 def with_mcp_extra(req: str) -> str:
 	"""
 	>>> with_mcp_extra('camas>=0.1.8')

@@ -9,6 +9,7 @@ import pytest
 
 from camas.main.pep723 import (
 	camas_requirement_from,
+	has_mcp_extra,
 	parse_camas_requirement,
 	version_specifier,
 	with_mcp_extra,
@@ -177,3 +178,8 @@ def test_parse_block_with_non_hash_line() -> None:
 bare line without hash
 # ///"""
 	assert parse_camas_requirement(source) == "camas>=0.1.8"
+
+
+def test_has_mcp_extra_rejects_non_camas() -> None:
+	with pytest.raises(ValueError, match="Not a camas requirement"):
+		has_mcp_extra("other-pkg>=1.0")

@@ -1,6 +1,6 @@
 # /// script
 # requires-python = ">=3.11"
-# dependencies = ["camas"]
+# dependencies = ["camas[mcp]"]
 # ///
 """Standalone PEP 723 tasks.py fixture.
 

@@ -22,6 +22,7 @@ from ..core.project import search_path
 from ..core.timings import ensure_camas_dir
 from ..v0.config import DEFAULT_CAMAS_DIR
 from .environment import local_camas, local_environment
+from .extra import launches_without_extra, missing_extra_error
 from .gitignore import warn_uncommittable
 from .hooks_file import (
 	HOOK_TOOL,
@@ -136,6 +137,9 @@ def write_mcp_json(argv: list[str], *, launcher: Launcher | None = None) -> int:
 		print(no_launcher_error(f"a portable {mcp_json_path}", launcher), file=sys.stderr)
 		return 2
 	command, args = resolved
+	if launches_without_extra((command, *args)):
+		print(missing_extra_error(claude=False), file=sys.stderr)
+		return 2
 	servers[SERVER_NAME] = {"type": "stdio", "command": command, "args": args}
 	camas_dir: Final = Path.cwd() / DEFAULT_CAMAS_DIR
 	camas_dir_note: Final = (
@@ -356,6 +360,9 @@ def write_agent_skill_templates() -> None:
 
 def write_claude(argv: list[str], *, launcher: Launcher | None = None) -> int:
 	launch: Final = launch_command(pin=resolve_pin(), launcher=launcher)
+	if launch is not None and launches_without_extra((launch[0], *launch[1])):
+		print(missing_extra_error(claude=True), file=sys.stderr)
+		return 2
 	outdated: Final = (
 		outdated_project_error(launch, uv_root=uv_project_root() or Path.cwd(), launcher=launcher)
 		if launch is not None
