@@ -84,7 +84,10 @@ from .catalog import command_line, to_list_response
 from .cli import parse_serve_args
 from .command import COMMAND_ANNOTATIONS, COMMAND_DESCRIPTION, command_call, command_refusal
 from .docs import to_docs_response
-from .envelope import has_failing_leaf_without_agent_format
+from .envelope import (
+	has_failure_without_agent_format,
+	has_truncation_agent_format_can_change,
+)
 from .forward import (
 	Package,
 	answer_fresh,
@@ -766,7 +769,7 @@ async def run_for(
 	observed.record(result)
 	resp = attach_logs(to_run_response(node, result, verbosity=req.verbosity), logs)
 	nudge = run_loop_nudge(
-		any_failing_without_agent_format=has_failing_leaf_without_agent_format(node, result)
+		any_failing_without_agent_format=has_failure_without_agent_format(node, result)
 	)
 	return success(
 		with_warning(session, run_text(name, resp, logs) + nudge),
@@ -919,7 +922,7 @@ async def execute_budgeted(
 		attach_logs(to_run_response(run_node, result, verbosity=req.verbosity), logs), report
 	)
 	nudge = run_loop_nudge(
-		any_failing_without_agent_format=has_failing_leaf_without_agent_format(run_node, result)
+		any_failing_without_agent_format=has_failure_without_agent_format(run_node, result)
 	)
 	return success(
 		with_warning(session, f"{headline(summary)}\n\n{run_text(label, resp, logs)}{nudge}"),
@@ -1442,13 +1445,17 @@ async def gate_for(
 	record_gate(session.camas_dir, outcome)
 	budget = to_budget_report(outcome.budget) if outcome.budget is not None else None
 	resp = to_gate_response(outcome, budget, rerun)
-	nudge = improve_loop_nudge(
-		any_truncated=any(env.truncated for env in resp.diagnostics or ()),
-		any_failing_without_agent_format=(
-			outcome.node is not None
-			and outcome.result is not None
-			and has_failing_leaf_without_agent_format(outcome.node, outcome.result)
-		),
+	nudge = (
+		improve_loop_nudge(
+			any_truncated=has_truncation_agent_format_can_change(
+				outcome.node, outcome.result, outcome.report_paths, resp.diagnostics
+			),
+			any_failing_without_agent_format=has_failure_without_agent_format(
+				outcome.node, outcome.result
+			),
+		)
+		if outcome.node is not None and outcome.result is not None and resp.diagnostics is not None
+		else ""
 	)
 	return success(
 		with_warning(session, gate_text(resp) + settle_note(settled) + nudge), resp, session.compat

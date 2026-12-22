@@ -42,7 +42,7 @@ from ..main.github_matrix import (
 from ..main.state import LoadErr, LoadOk
 from ..v0.completion import Errored, Finished, Skipped, Stopped
 from . import wire
-from .envelope import Decoded, agent_envelopes, decode
+from .envelope import agent_envelopes, decode
 
 if TYPE_CHECKING:
 	from collections.abc import Mapping
@@ -225,18 +225,18 @@ def report(task: Task, result: TaskResult, *, verbosity: Verbosity, tail: int) -
 	include = verbosity == "full" or (verbosity == "failures" and comp.returncode != 0)
 	match comp:
 		case Finished(returncode=rc, elapsed=el, output=out):
-			decoded = decode(out, tail) if include else Decoded([], truncated=False)
+			lines = decode(out) if include else ()
 			completion: wire.Completion = wire.Finished(
-				returncode=rc, elapsed=el, output=decoded.lines
+				returncode=rc, elapsed=el, output=list(lines[-tail:])
 			)
 		case Stopped(returncode=rc, elapsed=el, output=out):
-			decoded = decode(out, tail) if include else Decoded([], truncated=False)
-			completion = wire.Stopped(returncode=rc, elapsed=el, output=decoded.lines)
+			lines = decode(out) if include else ()
+			completion = wire.Stopped(returncode=rc, elapsed=el, output=list(lines[-tail:]))
 		case Skipped(returncode=rc, blocked_by=bb):
-			decoded = Decoded([], truncated=False)
+			lines = ()
 			completion = wire.Skipped(returncode=rc, blocked_by=bb)
 		case Errored(returncode=rc, message=message):
-			decoded = Decoded([], truncated=False)
+			lines = ()
 			completion = wire.Errored(returncode=rc, message=message)
 		case _:
 			assert_never(comp)
@@ -245,7 +245,7 @@ def report(task: Task, result: TaskResult, *, verbosity: Verbosity, tail: int) -
 		command=command_of(task),
 		cwd=str(task.cwd) if task.cwd is not None else None,
 		completion=completion,
-		truncated=decoded.truncated,
+		truncated=len(lines) > tail,
 	)
 
 

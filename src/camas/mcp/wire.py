@@ -490,22 +490,22 @@ def fix_input_schema(task_names: tuple[str, ...]) -> dict[str, Any]:
 
 
 class AgentEnvelope(BaseModel):
-	"""One task's agent-facing result: its exit code and the tool's output tagged by the
-	standard it is in (`output_kind`) and passed through verbatim — camas never parses it.
+	"""One failure: a leaf, a whole pipe under its own name, or a failing earlier stage of a pipe.
+	A pipe's envelope has the exit code of its last failing stage and the output of its last stage,
+	even when that stage passed.
 	"""
 
 	name: str
 	exit_code: int
 	output_kind: Literal["sarif", "rdjson", "lsp", "junit", "tap", "raw"]
+	"""The format of `payload`; `raw` is any text that isn't the tool's own document."""
 	payload: str
 	truncated: bool = False
 	"""True when `payload` is a tail excerpt (`raw`) or was omitted for exceeding
 	`agent_format.limit` (structured).
 	"""
 	log: str | None = None
-	"""This leaf's path-mode report file (see `agent_format`'s `{report}`) — set whenever the
-	leaf ran in path mode, whether or not `payload` was; `None` for a leaf read from stdout.
-	"""
+	"""The report file that `payload` came from, if it came from one."""
 
 
 class GateRerun(BaseModel):
@@ -531,9 +531,9 @@ class GateResponse(BaseModel):
 	"""`block` when a residual needs reasoning, else `continue` when the checks pass."""
 	residual_class: Literal["green", "needs_reasoning"]
 	diagnostics: tuple[AgentEnvelope, ...] | None = None
-	"""The failing leaves and pipes as AgentJSON envelopes (failures-only) — a failed pipe as one
-	envelope under its own name carrying its last stage's output, then one per failing earlier
-	stage; null when the checks pass."""
+	"""The failures, in order. A failed pipe has an envelope under its own name and then one for each
+	earlier stage that failed, or only the latter when its last stage never ran. Null when the
+	checks pass."""
 	budget: BudgetReport | None = None
 	"""How `under` partitioned the checks, when a budget was given."""
 	nothing_ran: str | None = None

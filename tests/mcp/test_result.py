@@ -16,7 +16,8 @@ from camas.main.state import LoadOk
 from camas.mcp import wire
 from camas.mcp.envelope import (
 	agent_envelopes,
-	has_failing_leaf_without_agent_format,
+	has_failure_without_agent_format,
+	has_truncation_agent_format_can_change,
 	to_agent_envelope,
 )
 from camas.mcp.result import (
@@ -225,35 +226,43 @@ def test_agent_envelope_path_mode_stopped_falls_back_to_stdout(tmp_path: Path) -
 		TaskResult("t", Stopped(137, 0.1, (b"Killed by signal 9\n",))),
 		report_path=report_path,
 	)
-	assert env.payload == "Killed by signal 9"
-	assert "<partial-invalid-xml" not in env.payload
-	assert env.log == str(report_path)
+	assert (env.output_kind, env.payload) == ("raw", "Killed by signal 9")
 
 
-def test_agent_envelope_path_mode_missing_report_falls_back_to_stdout(tmp_path: Path) -> None:
-	"""A tool that crashed before writing its report must still deliver its stdout diagnostics,
-	not an empty payload."""
-	report_path = tmp_path / "never-written.report"
+IMPORT_ERRORS = tuple(f"ImportError line {i}\n".encode() for i in range(80))
+
+
+@pytest.mark.parametrize("as_the_gate_leaves_it", [True, False])
+def test_a_crash_before_the_report_is_raw_and_never_omitted(
+	tmp_path: Path, as_the_gate_leaves_it: bool
+) -> None:
+	report_path = tmp_path / "pytest.report"
+	if as_the_gate_leaves_it:
+		report_path.touch()
 	task = Task("pytest", name="t", agent_format=AgentFormat("--junitxml {report}", "junit"))
 	env = to_agent_envelope(
-		task,
-		TaskResult("t", Finished(1, 0.1, (b"ImportError: boom\n",))),
-		report_path=report_path,
+		task, TaskResult("t", Finished(1, 0.1, IMPORT_ERRORS)), report_path=report_path
 	)
-	assert env.payload == "ImportError: boom"
-	assert env.log == str(report_path)
-	assert env.truncated is False
+	assert env.output_kind == "raw"
+	assert env.payload.splitlines() == [f"ImportError line {i}" for i in range(30, 80)]
+	assert env.truncated is True
+	assert env.log is None
 
 
-def test_agent_envelope_path_mode_empty_report_falls_back_to_stdout(tmp_path: Path) -> None:
-	report_path = tmp_path / "report.xml"
-	report_path.write_text("")
-	task = Task("pytest", name="t", agent_format=AgentFormat("--junitxml {report}", "junit"))
+def test_a_crash_before_the_report_keeps_within_the_limit(tmp_path: Path) -> None:
+	task = Task("pytest", name="t", agent_format=AgentFormat("--junitxml {report}", "junit", 39))
 	env = to_agent_envelope(
-		task, TaskResult("t", Finished(137, 0.1, (b"Killed\n",))), report_path=report_path
+		task, TaskResult("t", Finished(1, 0.1, IMPORT_ERRORS)), report_path=tmp_path / "missing"
 	)
-	assert env.payload == "Killed"
-	assert env.exit_code == 137
+	assert env.payload == "ImportError line 78\nImportError line 79"
+	assert env.truncated is True
+
+
+def test_a_spawn_error_is_raw() -> None:
+	task = Task("clippy-sarif", name="s", agent_format=AgentFormat("", "sarif"))
+	message = "no such file or directory: clippy-sarif"
+	env = to_agent_envelope(task, TaskResult("s", Errored(127, message)))
+	assert (env.output_kind, env.payload, env.truncated) == ("raw", message, False)
 
 
 def test_agent_envelope_path_mode_raw_over_limit_points_at_report_file(tmp_path: Path) -> None:
@@ -292,7 +301,7 @@ def test_agent_envelope_path_mode_over_limit_points_at_report_file(tmp_path: Pat
 	assert env.truncated is True
 
 
-def test_has_failing_leaf_without_agent_format_true_when_missing() -> None:
+def test_has_failure_without_agent_format_true_when_missing() -> None:
 	node = Task(("python", "-c", "raise SystemExit(1)"), name="bad")
 	result = RunResult(
 		returncode=1,
@@ -300,10 +309,10 @@ def test_has_failing_leaf_without_agent_format_true_when_missing() -> None:
 		elapsed=0.1,
 		interrupt_count=0,
 	)
-	assert has_failing_leaf_without_agent_format(node, result) is True
+	assert has_failure_without_agent_format(node, result) is True
 
 
-def test_has_failing_leaf_without_agent_format_false_when_present() -> None:
+def test_has_failure_without_agent_format_false_when_present() -> None:
 	node = Task(
 		("python", "-c", "raise SystemExit(1)"),
 		name="bad",
@@ -315,10 +324,10 @@ def test_has_failing_leaf_without_agent_format_false_when_present() -> None:
 		elapsed=0.1,
 		interrupt_count=0,
 	)
-	assert has_failing_leaf_without_agent_format(node, result) is False
+	assert has_failure_without_agent_format(node, result) is False
 
 
-def test_has_failing_leaf_without_agent_format_false_when_all_pass() -> None:
+def test_has_failure_without_agent_format_false_when_all_pass() -> None:
 	node = Task(("python", "-c", "pass"), name="ok")
 	result = RunResult(
 		returncode=0,
@@ -326,7 +335,7 @@ def test_has_failing_leaf_without_agent_format_false_when_all_pass() -> None:
 		elapsed=0.1,
 		interrupt_count=0,
 	)
-	assert has_failing_leaf_without_agent_format(node, result) is False
+	assert has_failure_without_agent_format(node, result) is False
 
 
 PRODUCER = Task("producer", name="producer")
@@ -454,15 +463,15 @@ def test_a_path_mode_upstream_stage_without_its_report_reports_its_stderr_raw(
 	producer = Task(
 		"producer",
 		name="producer",
-		agent_format=AgentFormat("--junitxml {report}", "junit", limit=5),
+		agent_format=AgentFormat("--junitxml {report}", "junit", limit=17),
 	)
 	result = _ran(
 		("producer", Finished(1, 0.1, (b"ImportError: boom\n",))),
 		("converter", Finished(0, 0.1, ())),
 	)
-	upstream = agent_envelopes(
-		Pipe(producer, CONVERTER, name="lint"), result, (tmp_path / "never-written.report", None)
-	)[1]
+	report = tmp_path / "producer.report"
+	report.touch()
+	upstream = agent_envelopes(Pipe(producer, CONVERTER, name="lint"), result, (report, None))[1]
 	assert (upstream.output_kind, upstream.payload, upstream.truncated, upstream.log) == (
 		"raw",
 		"ImportError: boom",
@@ -504,16 +513,52 @@ def test_a_failed_pipe_lacks_agent_format_only_when_its_last_stage_does(
 	converter: Task, expected: bool
 ) -> None:
 	result = _ran(("producer", Finished(1, 0.1, ())), ("converter", Finished(0, 0.1, ())))
-	assert has_failing_leaf_without_agent_format(Pipe(PRODUCER, converter), result) is expected
+	assert has_failure_without_agent_format(Pipe(PRODUCER, converter), result) is expected
 
 
-def test_a_pipe_whose_last_stage_never_ran_is_not_blamed_on_its_agent_format() -> None:
+NOT_FOUND = "no such file or directory: x"
+
+
+@pytest.mark.parametrize(
+	("node", "result"),
+	[
+		(
+			Pipe(PRODUCER, Task("converter", name="converter")),
+			_ran(("producer", Errored(127, NOT_FOUND)), ("converter", Skipped(127, "producer"))),
+		),
+		(
+			Pipe(PRODUCER, Task("converter", name="converter")),
+			_ran(("producer", Stopped(0, 0.1, ())), ("converter", Errored(127, NOT_FOUND))),
+		),
+		(PRODUCER, _ran(("producer", Errored(127, NOT_FOUND)))),
+	],
+)
+def test_a_command_that_never_ran_is_not_blamed_on_its_agent_format(
+	node: TaskNode, result: RunResult
+) -> None:
+	assert has_failure_without_agent_format(node, result) is False
+
+
+@pytest.mark.parametrize(
+	("node", "stages", "expected"),
+	[
+		(PRODUCER, 1, True),
+		(Pipe(PRODUCER, CONVERTER), 2, False),
+	],
+)
+def test_the_tip_ignores_a_truncated_upstream_stderr(
+	node: TaskNode, stages: int, expected: bool
+) -> None:
 	result = _ran(
-		("producer", Errored(127, "no such file or directory: producer")),
-		("converter", Skipped(127, "producer")),
+		*(
+			("producer", Finished(1, 0.1, IMPORT_ERRORS)),
+			("converter", Finished(0, 0.1, (b"SARIF\n",))),
+		)[:stages]
 	)
-	pipe = Pipe(PRODUCER, Task("converter", name="converter"))
-	assert has_failing_leaf_without_agent_format(pipe, result) is False
+	envelopes = agent_envelopes(node, result)
+	assert envelopes[-1].truncated is True
+	reports = (None,) * stages
+	assert has_truncation_agent_format_can_change(node, result, reports, envelopes) is expected
 
 
 async def test_the_gate_hands_a_failed_agent_only_pipe_its_structured_output() -> None:

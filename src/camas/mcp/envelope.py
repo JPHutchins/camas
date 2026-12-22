@@ -26,34 +26,69 @@ if TYPE_CHECKING:
 	from pathlib import Path
 
 	from ..core.completion import RunResult, TaskResult
+	from ..v0.completion import Completion
 	from ..v0.task import OutputKind, TaskNode
 
 
 def agent_envelopes(
 	node: TaskNode, result: RunResult, report_paths: tuple[Path | None, ...] = ()
 ) -> tuple[wire.AgentEnvelope, ...]:
-	return tuple(
-		envelope
-		for unit in ran_units(node, result, report_paths)
-		for envelope in unit_envelopes(unit)
+	return tuple(map(envelope_of, failures(node, result, report_paths)))
+
+
+def has_failure_without_agent_format(node: TaskNode, result: RunResult) -> bool:
+	return any(
+		not failure.stdout_is_piped
+		and failure.stage.task.agent_format is None
+		and not isinstance(failure.stage.result.completion, Errored)
+		for failure in failures(node, result)
 	)
 
 
-def unit_envelopes(unit: Ran) -> tuple[wire.AgentEnvelope, ...]:
+def has_truncation_agent_format_can_change(
+	node: TaskNode,
+	result: RunResult,
+	report_paths: tuple[Path | None, ...],
+	envelopes: tuple[wire.AgentEnvelope, ...],
+) -> bool:
+	"""`envelopes` must be the run's `agent_envelopes`."""
+	return any(
+		envelope.truncated
+		and (not failure.stdout_is_piped or envelope.log == str(failure.stage.report_path))
+		for failure, envelope in zip(failures(node, result, report_paths), envelopes, strict=True)
+	)
+
+
+class Failure(NamedTuple):
+	name: str
+	exit_code: int
+	stage: RanLeaf
+	stdout_is_piped: bool = False
+
+
+def failures(
+	node: TaskNode, result: RunResult, report_paths: tuple[Path | None, ...] = ()
+) -> tuple[Failure, ...]:
+	return tuple(
+		failure for unit in ran_units(node, result, report_paths) for failure in unit_failures(unit)
+	)
+
+
+def unit_failures(unit: Ran) -> tuple[Failure, ...]:
 	match unit:
-		case RanLeaf(task=task, result=result, report_path=report_path):
+		case RanLeaf(result=result):
 			return (
-				(to_agent_envelope(task, result, report_path=report_path),)
+				(Failure(result.name, result.completion.returncode, unit),)
 				if failed(result)
 				else ()
 			)
 		case RanPipe(name=name, stages=stages):
-			return pipe_envelopes(name, stages)
+			return pipe_failures(name, stages)
 		case _:
 			assert_never(unit)
 
 
-def pipe_envelopes(name: str, stages: tuple[RanLeaf, ...]) -> tuple[wire.AgentEnvelope, ...]:
+def pipe_failures(name: str, stages: tuple[RanLeaf, ...]) -> tuple[Failure, ...]:
 	exit_code = next(
 		(stage.result.completion.returncode for stage in reversed(stages) if failed(stage.result)),
 		None,
@@ -61,45 +96,19 @@ def pipe_envelopes(name: str, stages: tuple[RanLeaf, ...]) -> tuple[wire.AgentEn
 	if exit_code is None:
 		return ()
 	return (
-		*pipe_envelope(name, exit_code, stages[-1]),
-		*(upstream_envelope(stage) for stage in stages[:-1] if failed(stage.result)),
-	)
-
-
-def pipe_envelope(name: str, exit_code: int, last: RanLeaf) -> tuple[wire.AgentEnvelope, ...]:
-	if isinstance(last.result.completion, Skipped):
-		return ()
-	return (
-		to_agent_envelope(last.task, last.result, report_path=last.report_path).model_copy(
-			update={"name": name, "exit_code": exit_code}
+		*(
+			()
+			if isinstance(stages[-1].result.completion, Skipped)
+			else (Failure(name, exit_code, stages[-1]),)
+		),
+		*(
+			Failure(
+				stage.result.name, stage.result.completion.returncode, stage, stdout_is_piped=True
+			)
+			for stage in stages[:-1]
+			if failed(stage.result)
 		),
 	)
-
-
-def upstream_envelope(stage: RanLeaf) -> wire.AgentEnvelope:
-	return (
-		to_agent_envelope(stage.task, stage.result, report_path=stage.report_path)
-		if stage.report_path is not None and stage.report_path.is_file()
-		else to_agent_envelope(dataclasses.replace(stage.task, agent_format=None), stage.result)
-	)
-
-
-def has_failing_leaf_without_agent_format(node: TaskNode, result: RunResult) -> bool:
-	return any(fails_without_agent_format(unit) for unit in ran_units(node, result))
-
-
-def fails_without_agent_format(unit: Ran) -> bool:
-	match unit:
-		case RanLeaf(task=task, result=result):
-			return failed(result) and task.agent_format is None
-		case RanPipe(stages=stages):
-			return (
-				any(failed(stage.result) for stage in stages)
-				and not isinstance(stages[-1].result.completion, Skipped)
-				and stages[-1].task.agent_format is None
-			)
-		case _:
-			assert_never(unit)
 
 
 class RanLeaf(NamedTuple):
@@ -134,7 +143,7 @@ def ran_units(
 		ran_unit(unit, ran[start:end])
 		for unit, (start, end) in zip(
 			units,
-			pairwise(accumulate(map(len, map(flatten_leaves, units)), initial=0)),
+			pairwise(accumulate(map(leaf_count, units), initial=0)),
 			strict=True,
 		)
 	)
@@ -148,6 +157,85 @@ def ran_unit(unit: Task | Pipe, stages: tuple[RanLeaf, ...]) -> Ran:
 			return RanPipe(name if name is not None else group_display_name(tasks, " | "), stages)
 		case _:
 			assert_never(unit)
+
+
+def leaf_count(unit: Task | Pipe) -> int:
+	match unit:
+		case Task():
+			return 1
+		case Pipe(tasks=tasks):
+			return len(tasks)
+		case _:
+			assert_never(unit)
+
+
+def envelope_of(failure: Failure) -> wire.AgentEnvelope:
+	stage = failure.stage
+	return to_agent_envelope(
+		dataclasses.replace(stage.task, agent_format=None)
+		if failure.stdout_is_piped and stage.report_path is None
+		else stage.task,
+		stage.result,
+		report_path=stage.report_path,
+	).model_copy(update={"name": failure.name, "exit_code": failure.exit_code})
+
+
+def to_agent_envelope(
+	task: Task, result: TaskResult, *, tail: int = 50, report_path: Path | None = None
+) -> wire.AgentEnvelope:
+	fmt = task.agent_format
+	document = own_document(task, result, report_path)
+	if fmt is None or document is None:
+		plain = tail_of(
+			plain_lines(result.completion),
+			tail,
+			fmt.limit
+			if fmt is not None and (fmt.kind != "raw" or report_path is not None)
+			else None,
+		)
+		return wire.AgentEnvelope(
+			name=result.name,
+			exit_code=result.completion.returncode,
+			output_kind="raw",
+			payload=plain.text,
+			truncated=plain.truncated,
+		)
+	over_limit = len(document) > fmt.limit
+	return wire.AgentEnvelope(
+		name=result.name,
+		exit_code=result.completion.returncode,
+		output_kind=fmt.kind,
+		payload=over_limit_pointer(fmt.kind, fmt.limit, report_path) if over_limit else document,
+		truncated=over_limit,
+		log=str(report_path) if report_path is not None else None,
+	)
+
+
+def own_document(task: Task, result: TaskResult, report_path: Path | None) -> str | None:
+	if task.agent_format is None or not isinstance(result.completion, Finished):
+		return None
+	if report_path is not None:
+		return report_text(report_path) or None
+	return None if task.agent_format.kind == "raw" else "\n".join(plain_lines(result.completion))
+
+
+def report_text(report_path: Path) -> str:
+	try:
+		return report_path.read_text(encoding="utf-8-sig", errors="replace")
+	except OSError:
+		return ""
+
+
+def plain_lines(completion: Completion) -> tuple[str, ...]:
+	match completion:
+		case Finished(output=output) | Stopped(output=output):
+			return decode(output)
+		case Skipped():
+			return ()
+		case Errored(message=message):
+			return (message,)
+		case _:
+			assert_never(completion)
 
 
 def over_limit_pointer(kind: OutputKind, limit: int, report_path: Path | None) -> str:
@@ -164,58 +252,22 @@ def over_limit_pointer(kind: OutputKind, limit: int, report_path: Path | None) -
 	)
 
 
-def to_agent_envelope(
-	task: Task, result: TaskResult, *, tail: int = 50, report_path: Path | None = None
-) -> wire.AgentEnvelope:
-	comp = result.completion
-	fmt = task.agent_format
-	kind = fmt.kind if fmt is not None else "raw"
-	report_payload = (
-		report_path.read_text(encoding="utf-8", errors="replace")
-		if report_path is not None and report_path.is_file()
-		else ""
-	)
-	used_report = bool(report_payload) and isinstance(comp, Finished)
-	if used_report:
-		payload, truncated = report_payload, False
-	else:
-		match comp:
-			case Finished(output=output) | Stopped(output=output):
-				decoded = decode(output, tail if kind == "raw" else None)
-			case Skipped():
-				decoded = Decoded([], truncated=False)
-			case Errored(message=message):
-				decoded = Decoded([message], truncated=False)
-			case _:
-				assert_never(comp)
-		payload, truncated = "\n".join(decoded.lines), decoded.truncated
-	log = str(report_path) if report_path is not None else None
-	if fmt is not None and len(payload) > fmt.limit and (kind != "raw" or used_report):
-		return wire.AgentEnvelope(
-			name=result.name,
-			exit_code=comp.returncode,
-			output_kind=kind,
-			payload=over_limit_pointer(kind, fmt.limit, report_path if used_report else None),
-			truncated=True,
-			log=log,
-		)
-	return wire.AgentEnvelope(
-		name=result.name,
-		exit_code=comp.returncode,
-		output_kind=kind,
-		payload=payload,
-		truncated=truncated,
-		log=log,
-	)
-
-
-class Decoded(NamedTuple):
-	lines: list[str]
+class Tail(NamedTuple):
+	text: str
 	truncated: bool
 
 
-def decode(output: Sequence[bytes], tail: int | None) -> Decoded:
-	lines = [strip_ansi(b.decode("utf-8", errors="replace")).rstrip("\n") for b in output]
-	if tail is not None and len(lines) > tail:
-		return Decoded(lines[-tail:], truncated=True)
-	return Decoded(lines, truncated=False)
+def tail_of(lines: Sequence[str], count: int, chars: int | None) -> Tail:
+	r"""
+	>>> tail_of(("a", "b", "c"), 2, None)
+	Tail(text='b\nc', truncated=True)
+	>>> tail_of(("one", "two"), 2, 5), tail_of(("one", "two"), 2, 7)
+	(Tail(text='e\ntwo', truncated=True), Tail(text='one\ntwo', truncated=False))
+	"""
+	text = "\n".join(lines[-count:])
+	kept = text if chars is None else text[max(len(text) - chars, 0) :]
+	return Tail(kept, truncated=len(lines) > count or len(kept) < len(text))
+
+
+def decode(output: Sequence[bytes]) -> tuple[str, ...]:
+	return tuple(strip_ansi(b.decode("utf-8", errors="replace")).rstrip("\n") for b in output)
