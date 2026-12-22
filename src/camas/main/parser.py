@@ -230,9 +230,10 @@ def build_parser(
 	)
 	github: Final = os.environ.get("GITHUB_ACTIONS") == "true"
 	line_output: Final = wants_line_output()
+	distribution: Final = importlib.metadata.metadata("camas")
 	parser: Final = CamasArgumentParser(
 		prog="camas",
-		description="A task runner with parallel execution, matrix expansion, MCP, and pluggable output effects.",
+		description=distribution["Summary"],
 		formatter_class=argparse.RawDescriptionHelpFormatter,
 		allow_abbrev=False,
 	)
@@ -247,7 +248,7 @@ def build_parser(
 		parser.add_argument(
 			"--version",
 			action="version",
-			version=f"camas {importlib.metadata.version('camas')}",
+			version=f"camas {distribution['Version']}",
 			help="show camas's version and exit; after a task or command name, --version "
 			"fills that node's version axis or param",
 		)

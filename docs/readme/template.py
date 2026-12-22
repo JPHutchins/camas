@@ -12,6 +12,7 @@ from .alias import alias_section
 from .anchors import broken_links, contents
 from .callables import function_section, protocol_section
 from .cli import cli_section
+from .description import PYPROJECT, description_section
 from .example import example_section
 from .exports import exports_section
 from .fields import fields_section
@@ -86,6 +87,8 @@ def generate(directive: str) -> tuple[str, ...] | Unresolved:
 			return cli_section(directory, tuple(args))
 		case ("mcp-tools",):
 			return mcp_tools_section()
+		case ("description",):
+			return description_section()
 		case ("toc",):
 			return (TOC,)
 		case ("example", dotted, binding):
@@ -109,6 +112,8 @@ def read_by(words: tuple[str, ...] | Unresolved) -> tuple[Path, ...]:
 			return (Path(name),)
 		case ("cli", directory, *_) if directory != "-":
 			return (Path(directory) / "tasks.py",)
+		case ("description",):
+			return (PYPROJECT,)
 		case _:
 			return ()
 

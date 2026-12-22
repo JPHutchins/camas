@@ -5,10 +5,11 @@
 #      matching the released tag.
 #
 # optional-dependencies mirrors pyproject.toml's [project.optional-dependencies],
-# and nativeCheckInputs its [dependency-groups].test, by reading it from `src` at
-# eval time, so neither drifts. That read is a plain path lookup here (src = ./.);
-# a nixpkgs port whose src is a fetcher would turn it into import-from-derivation,
-# so when porting, inline both as literals alongside a hardcoded `src` and `version`.
+# nativeCheckInputs its [dependency-groups].test, and meta.description its
+# [project].description, by reading it from `src` at eval time, so none drifts.
+# That read is a plain path lookup here (src = ./.); a nixpkgs port whose src is
+# a fetcher would turn it into import-from-derivation, so when porting, inline
+# all three as literals alongside a hardcoded `src` and `version`.
 {
   lib,
   python3Packages,
@@ -85,7 +86,7 @@ python3Packages.buildPythonApplication {
   ];
 
   meta = {
-    description = "Task runner with parallel execution, matrix expansion, and pluggable output effects";
+    inherit (pyproject.project) description;
     homepage = "https://github.com/JPHutchins/camas";
     changelog = "https://github.com/JPHutchins/camas/releases";
     license = lib.licenses.mit;
