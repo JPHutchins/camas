@@ -84,6 +84,7 @@ from .catalog import command_line, to_list_response
 from .cli import parse_serve_args
 from .command import COMMAND_ANNOTATIONS, COMMAND_DESCRIPTION, command_call, command_refusal
 from .docs import to_docs_response
+from .envelope import has_failing_leaf_without_agent_format
 from .forward import (
 	Package,
 	answer_fresh,
@@ -97,7 +98,6 @@ from .hook import answer_hook, residual_lines
 from .hooks_file import HOOK_TOOL
 from .launch import structured
 from .result import (
-	has_failing_leaf_without_agent_format,
 	to_check_response,
 	to_gate_response,
 	to_github_matrix_response,
