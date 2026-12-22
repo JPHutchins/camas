@@ -280,6 +280,16 @@ def test_print_failures_outputs_failed_task(capsys: pytest.CaptureFixture[str]) 
 	assert "FAILED: a" not in captured.out
 
 
+def test_print_failures_outputs_a_task_that_died_of_a_signal(
+	capsys: pytest.CaptureFixture[str],
+) -> None:
+	print_failures([Completed(make_task("a"), Finished(-11, 0.1, (b"last words\n",)))], 80)
+	out = capsys.readouterr().out
+	assert "FAILED: a" in out
+	assert "exit code: -11" in out
+	assert "last words" in out
+
+
 def test_print_failures_outputs_errored_task(capsys: pytest.CaptureFixture[str]) -> None:
 	a = make_task("ghost")
 	states: tuple[LeafState, ...] = (
