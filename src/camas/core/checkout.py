@@ -49,30 +49,33 @@ def worktree_names(base: Path) -> frozenset[str]:
 
 
 def has_own_work(base: Path) -> bool:
-	"""Whether `base`'s checkout holds changes, or commits that no other branch has. True when git
-	cannot tell.
-	"""
+	"""True when git cannot tell."""
 	return git_output(
 		base, "--no-optional-locks", "status", "--porcelain", "--untracked-files=normal"
 	) != "" or has_own_commits(base, git_output(base, "symbolic-ref", "--short", "-q", "HEAD"))
 
 
 def has_own_commits(base: Path, branch_line: str | None) -> bool:
-	branch: Final = branch_line.strip() if branch_line is not None else None
+	start: Final = starting_commit(base)
 	return (
-		git_output(
+		start is None
+		or git_output(
 			base,
 			"rev-list",
 			"--count",
 			"HEAD",
 			"--not",
-			*((f"--exclude={branch}",) if branch is not None else ()),
-			"--branches",
-			*((f"--exclude=*/{branch}",) if branch is not None else ()),
+			start,
+			*((f"--exclude=*/{branch_line.strip()}",) if branch_line is not None else ()),
 			"--remotes",
 		)
 		!= "0\n"
 	)
+
+
+def starting_commit(base: Path) -> str | None:
+	reflog: Final = git_output(base, "reflog", "show", "--format=%H", "HEAD")
+	return reflog.split()[-1] if reflog else None
 
 
 def checkout_of(path: Path) -> Checkout | None:

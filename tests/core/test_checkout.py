@@ -172,6 +172,55 @@ def test_uncommitted_and_committed_changes_are_own_work(
 	assert has_own_work(linked / "project")
 
 
+def test_the_commits_a_worktree_started_from_are_not_its_own(
+	repository: Path, tmp_path: Path
+) -> None:
+	git(repository, "checkout", "--detach")
+	git(repository, "commit", "--allow-empty", "-m", "parent")
+	linked = add_worktree(repository, tmp_path / "linked")
+	assert not has_own_work(linked)
+	git(linked, "commit", "--allow-empty", "-m", "mine")
+	assert has_own_work(linked)
+	git(linked, "commit", "--allow-empty", "--amend", "-m", "amended")
+	assert has_own_work(linked)
+	git(linked, "reset", "--hard", "HEAD~1")
+	assert not has_own_work(linked)
+
+
+@pytest.mark.parametrize("nested", [("--detach",), ("-b", "nested")])
+def test_a_commit_is_still_its_own_when_another_worktree_starts_from_it(
+	repository: Path, tmp_path: Path, nested: tuple[str, ...]
+) -> None:
+	linked = add_worktree(repository, tmp_path / "linked")
+	git(linked, "commit", "--allow-empty", "-m", "mine")
+	git(linked, "worktree", "add", *nested, str(tmp_path / "nested"))
+	assert has_own_work(linked)
+	assert not has_own_work(tmp_path / "nested")
+
+
+def test_only_the_commits_of_its_own_count_after_a_rebase(repository: Path, tmp_path: Path) -> None:
+	linked = add_worktree(repository, tmp_path / "linked")
+	git(repository, "commit", "--allow-empty", "-m", "upstream")
+	git(repository, "clone", "--bare", str(repository), str(tmp_path / "origin.git"))
+	git(repository, "remote", "add", "origin", str(tmp_path / "origin.git"))
+	git(repository, "fetch", "origin")
+	git(linked, "rebase", "origin/main")
+	assert not has_own_work(linked)
+	git(linked, "reset", "--hard", "HEAD~1")
+	(linked / "mine.txt").write_text("mine")
+	git(linked, "add", ".")
+	git(linked, "commit", "-m", "mine")
+	git(linked, "rebase", "origin/main")
+	assert has_own_work(linked)
+
+
+def test_a_worktree_without_a_reflog_counts_as_having_work(
+	repository: Path, tmp_path: Path
+) -> None:
+	git(repository, "config", "core.logAllRefUpdates", "false")
+	assert has_own_work(add_worktree(repository, tmp_path / "linked"))
+
+
 def test_pushing_a_branch_leaves_its_commits_its_own(repository: Path, tmp_path: Path) -> None:
 	git(repository, "clone", "--bare", str(repository), str(tmp_path / "origin.git"))
 	git(repository, "remote", "add", "origin", str(tmp_path / "origin.git"))
