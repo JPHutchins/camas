@@ -1,6 +1,6 @@
 # /// script
 # requires-python = ">=3.10"
-# dependencies = ["camas"]
+# dependencies = ["camas[mcp]"]
 # ///
 """Project tasks — run with `camas`.
 
@@ -15,7 +15,7 @@ The `# /// script` block above is optional PEP 723 inline metadata. With
 it (plus the `__main__` block at the bottom), PEP 723-aware tools can run
 this file standalone — `uv run tasks.py`, `pipx run tasks.py` — building
 a throwaway env with camas installed; handy for non-Python projects. It is
-also where camas gets version-pinned (`dependencies = ["camas>=X.Y"]`).
+also where camas gets version-pinned (`dependencies = ["camas[mcp]>=X.Y"]`).
 Both are inert under plain `camas`; delete them if you don't want the
 standalone path.
 """

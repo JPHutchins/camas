@@ -3,12 +3,16 @@
 
 from __future__ import annotations
 
+import json
+import subprocess
 import sys
 from importlib.metadata import PackageNotFoundError
 from typing import TYPE_CHECKING
 
 import pytest
 
+from camas.main.dispatch import dispatch, run_cli
+from camas.main.state import EMPTY_STATE
 from camas.mcp import extra
 from camas.mcp.cli import main
 
@@ -69,6 +73,29 @@ def test_init_refuses_a_header_without_the_extra(
 def test_init_accepts_a_header_with_the_extra(project: Path, requirement: str) -> None:
 	_write_header(project, requirement)
 	assert _init() == 0
+
+
+@pytest.mark.parametrize("options", [[], ["--verbose"]])
+def test_the_starter_gets_a_launcher_that_starts(
+	project: Path, monkeypatch: pytest.MonkeyPatch, options: list[str]
+) -> None:
+	with pytest.raises(SystemExit, match="0"):
+		dispatch(EMPTY_STATE, ["--init", *options])
+	monkeypatch.setattr("sys.argv", ["tasks.py", "mcp", "init"])
+	with pytest.raises(SystemExit, match="0"):
+		run_cli({})
+	launcher = json.loads((project / ".mcp.json").read_text(encoding="utf-8"))["mcpServers"][
+		"camas"
+	]
+	assert (launcher["command"], launcher["args"][0]) == ("uv", "run")
+	started = subprocess.run(
+		[sys.executable, *launcher["args"][1:]],
+		stdin=subprocess.DEVNULL,
+		capture_output=True,
+		text=True,
+		check=False,
+	)
+	assert started.returncode == 0, started.stderr
 
 
 def test_launcher_uvx_needs_no_extra_in_the_header(project: Path) -> None:

@@ -1,6 +1,6 @@
 # /// script
 # requires-python = ">=3.10"
-# dependencies = ["camas"]
+# dependencies = ["camas[mcp]"]
 # ///
 """Project tasks — run with `camas`. Kitchen-sink edition: every Task / Sequential /
 Parallel / Config option, worked and explained, in one file — scaffolded by
