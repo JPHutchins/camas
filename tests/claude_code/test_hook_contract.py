@@ -10,6 +10,9 @@
 - ``Stop`` carries ``session_id`` and ``prompt_id`` (what the nudge's settle wait keys on).
 - ``FileChanged`` does NOT fire on Claude's own edits (it is a disk watcher), so a per-edit
   fix hook would have to be on ``PostToolBatch`` — the shipped one runs at ``Stop`` instead.
+- The shipped ``mcp_tool`` hooks reach a tool the server never lists, with every placeholder filled
+  in, and ``${tool_use_id}`` is the id the hooked call itself carries in its ``claudecode/toolUseId``
+  metadata. A subagent with ``isolation: worktree`` runs in ``.claude/worktrees/agent-<id>``.
 
 If a future Claude Code changes any of these, this suite fails and camas's hook is revisited.
 """
@@ -17,8 +20,15 @@ If a future Claude Code changes any of these, this suite fails and camas's hook 
 from __future__ import annotations
 
 import json
+import sys
 from pathlib import Path
 from typing import TYPE_CHECKING, cast
+
+from pydantic import BaseModel
+
+from camas.mcp.hooks_file import camas_groups
+
+from ._repo import commit_all, worktrees_dir, write_worktree_agent
 
 if TYPE_CHECKING:
 	from collections.abc import Callable
@@ -27,6 +37,7 @@ if TYPE_CHECKING:
 	import pytest
 
 _PROBE = Path(__file__).parent / "_probe.py"
+_STUB_SERVER = Path(__file__).parent / "_stub_server.py"
 
 
 def _settings() -> dict[str, object]:
@@ -121,3 +132,66 @@ def test_post_tool_batch_is_the_edit_event_and_file_path_is_not_interpolated(
 	assert all(_event(r) != "FileChanged" for r in records), (
 		"FileChanged should not fire on Claude's edits"
 	)
+
+
+class _ServerCall(BaseModel):
+	tool: str
+	arguments: dict[str, str]
+	call: str | None
+
+
+def test_the_shipped_mcp_tool_hooks_arrive_with_every_placeholder_filled_in(
+	tmp_path: Path, run_headless: Callable[..., CompletedProcess[str]]
+) -> None:
+	"""The stub blocks the subagent's first stop, so ``${stop_hook_active}`` is seen both ways."""
+	log = tmp_path / "server.log"
+	log.touch()
+	(tmp_path / ".mcp.json").write_text(
+		json.dumps(
+			{
+				"mcpServers": {
+					"camas": {
+						"type": "stdio",
+						"command": sys.executable,
+						"args": [str(_STUB_SERVER), str(log)],
+					}
+				}
+			}
+		)
+	)
+	write_worktree_agent(tmp_path, "probe-worker", tools="mcp__camas__whereami")
+	shipped = camas_groups("camas mcp", server="camas")
+	(tmp_path / ".claude" / "settings.json").write_text(
+		json.dumps({"hooks": {event: shipped[event] for event in ("PreToolUse", "SubagentStop")}})
+	)
+	commit_all(tmp_path)
+
+	proc = run_headless(
+		tmp_path,
+		"Spawn the probe-worker subagent with exactly this task, wait for it, then reply done: "
+		"'Call the whereami tool once. Then reply done.'",
+		permission_mode="bypassPermissions",
+		strict_mcp=True,
+	)
+	assert proc.returncode == 0, proc.stderr
+
+	received = [_ServerCall.model_validate_json(line) for line in log.read_text().splitlines()]
+	hooks = [call.arguments for call in received if call.tool == "camas_hook"]
+	callers = [hook for hook in hooks if hook["event"] == "PreToolUse"]
+	assert callers, f"no PreToolUse hook reached the server: {received}"
+	assert {hook["call"] for hook in callers} == {
+		call.call for call in received if call.tool == "whereami"
+	}
+	worktree = Path(callers[0]["cwd"]).resolve()
+	assert worktree.parent == worktrees_dir(tmp_path)
+
+	stops = [
+		hook
+		for hook in hooks
+		if hook["event"] == "SubagentStop" and hook["agent_type"] == "probe-worker"
+	]
+	assert [stop["blocked"] for stop in stops][:2] == ["false", "true"], received
+	assert all(Path(stop["cwd"]).resolve() == worktree for stop in stops), stops
+	assert all(stop["under"] == "5s" for stop in stops), stops
+	assert all(worktree.name == f"agent-{stop['agent']}" for stop in stops), stops
+	assert "whereami" in Path(stops[0]["transcript"]).read_text(encoding="utf-8")

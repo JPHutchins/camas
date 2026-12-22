@@ -27,6 +27,7 @@ from ..core.matrix import (
 	override_matrix,
 	unfilled_required_axes,
 )
+from ..core.project import event_base, occupied, project_base, search_path
 from ..core.render import color_on, print_tree, render_tree_lines
 from ..core.scope import coverage_message, requested_but_unusable, to_changed, with_default_paths
 from ..core.task import did_you_mean
@@ -37,6 +38,7 @@ from .argv import (
 	apply_passthrough,
 	parse_axis_values,
 	parse_matrix_kv,
+	parse_paths,
 	split_passthrough,
 )
 from .command import (
@@ -163,9 +165,11 @@ def fix_cli(argv: list[str]) -> int:
 	parser = argparse.ArgumentParser(
 		prog="camas mcp fix", description="Run the registered agent fix node."
 	)
+	parser.add_argument("--root", default=None, metavar="DIR", help="project directory to fix")
 	parser.add_argument(
 		"--paths",
-		action="append",
+		action="extend",
+		type=parse_paths,
 		default=[],
 		metavar="PATH[,PATH...]",
 		help="changed paths to scope to (repeatable, comma-separated)",
@@ -178,22 +182,31 @@ def fix_cli(argv: list[str]) -> int:
 	)
 	args = parser.parse_args(argv)
 	event: Final = event_from_stdin() if not args.paths else NO_EVENT
+	try:
+		base = event_base(project_base(args.root), event)
+	except ValueError as e:
+		print(f"camas mcp fix: {e}", file=sys.stderr)
+		return 2
+	if occupied(base, event):
+		return 0
 	marked: Final = NO_EVENT if args.dry_run else event
 	record_settling(marked)
 	try:
-		return _fix(tuple(args.paths), event.changed, dry_run=args.dry_run)
+		return _fix(base, tuple(args.paths), event.changed, dry_run=args.dry_run)
 	finally:
 		record_settled(marked)
 
 
-def _fix(paths: tuple[str, ...], stdin: tuple[str, ...] | None, *, dry_run: bool) -> int:
-	state, _ = resolve_tasks_source([])
+def _fix(
+	start: Path, paths: tuple[str, ...], stdin: tuple[str, ...] | None, *, dry_run: bool
+) -> int:
+	state, _ = resolve_tasks_source([], start)
 	if not isinstance(state, LoadOk) or state.config is None:
 		return 0
 	node = state.config.gate_fix()
 	if node is None:
 		return 0
-	base = state.source.parent if state.source is not None else Path.cwd()
+	base = state.source.parent if state.source is not None else start
 	if not paths and stdin is not None and not stdin:
 		return 0
 	requested = paths or (stdin or ())
@@ -573,7 +586,9 @@ def _load_py(path: Path) -> TasksState:
 	return load_py_tasks_state(path)
 
 
-def resolve_tasks_source(argv: list[str]) -> tuple[TasksState, list[str]]:
+def resolve_tasks_source(
+	argv: list[str], start: Path | None = None
+) -> tuple[TasksState, list[str]]:
 	if argv and argv[0].endswith(".py"):
 		path = Path(argv[0])
 		if not path.is_file():
@@ -581,8 +596,7 @@ def resolve_tasks_source(argv: list[str]) -> tuple[TasksState, list[str]]:
 			sys.exit(2)
 		return _load_py(path), argv[1:]
 
-	start: Final = Path.cwd()
-	for candidate in (start, *start.parents):
+	for candidate in search_path(Path.cwd() if start is None else start):
 		tasks_py = candidate / "tasks.py"
 		if tasks_py.is_file():
 			return _load_py(tasks_py), argv

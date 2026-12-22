@@ -20,6 +20,7 @@ from ..core.color import BOLD_CYAN
 from ..core.jobs import JOBS_UNIT
 from ..core.render import color_on
 from ..v0.config import Config
+from .argv import parse_paths
 from .check import describe_check_help
 from .color import maybe_color
 from .command import format_command_listing
@@ -328,7 +329,8 @@ def build_parser(
 	)
 	parser.add_argument(
 		"--paths",
-		action="append",
+		action="extend",
+		type=parse_paths,
 		default=None,
 		metavar="PATH[,PATH...]",
 		help="scope the run to these changed paths (repeatable): inject them into each "

@@ -12,6 +12,8 @@ from typing import TYPE_CHECKING, Any
 
 import pytest
 
+from .repositories import create_repository
+
 if TYPE_CHECKING:
 	from collections.abc import Awaitable, Callable
 	from pathlib import Path
@@ -46,6 +48,13 @@ def git_repo(tmp_path: Path) -> Path:
 		check=True,
 	)
 	return tmp_path
+
+
+@pytest.fixture
+def repository(tmp_path: Path) -> Path:
+	if shutil.which("git") is None:  # pragma: no cover — only hermetic builds lack git
+		pytest.skip("needs a real git repository")
+	return create_repository(tmp_path / "main")
 
 
 @pytest.fixture

@@ -11,6 +11,8 @@ mechanical test failure or coverage gap it can hand off. You are given the chang
 when the main agent already ran the gate, its failing diagnostics. `camas_gate` runs the
 project's deterministic fix (formatters, `--fix` linters) over the paths before it checks.
 
+If you were given a `root`, pass it to every `camas_gate` call.
+
 1. If you were not handed diagnostics, call `camas_gate` scoped to exactly the paths you were
    given — do not widen the scope. If it is green, you are done.
 2. Read the failing test and the source it exercises — always re-read after a gate, since its

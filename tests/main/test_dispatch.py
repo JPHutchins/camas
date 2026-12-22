@@ -25,6 +25,12 @@ if TYPE_CHECKING:
 	from camas.v0.task import TaskNode
 
 
+@pytest.fixture(autouse=True)
+def no_ambient_project(monkeypatch: pytest.MonkeyPatch) -> None:
+	for name in ("CAMAS_PROJECT_DIR", "CLAUDE_PROJECT_DIR"):
+		monkeypatch.delenv(name, raising=False)
+
+
 def _state(tasks: Mapping[str, TaskNode], config: Config | None = None) -> LoadOk:
 	loaded: dict[str, TaskNode] = dict(tasks)
 	effects: dict[str, type[Effect[Any]]] = {}
@@ -289,7 +295,9 @@ def test_dispatch_under_bad_jobs_env_errors(
 def _camas_with_timings(tmp_path: Path, leaves: list[tuple[str, float]]) -> Path:
 	camas = tmp_path / ".camas"
 	camas.mkdir()
-	timings.record(camas, [(timings.CacheKey(label, 0), s) for label, s in leaves])
+	timings.record(
+		camas, [timings.Observation(timings.CacheKey(label, 0), s, True) for label, s in leaves]
+	)
 	return camas
 
 
@@ -466,6 +474,32 @@ def test_fix_cli_dry_run_marks_no_prompt(tmp_path: Path, monkeypatch: pytest.Mon
 	assert not (tmp_path / "fixed.txt").exists()
 
 
+def test_fix_cli_does_nothing_while_a_subagent_shares_the_checkout(
+	tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+	(tmp_path / "tasks.py").write_text(_TIDY.format(scope="."))
+	monkeypatch.setattr("camas.core.hook_event.tempfile.gettempdir", lambda: str(tmp_path))
+	event = {
+		**json.loads(_STOP_EVENT),
+		"background_tasks": [{"id": "a1", "type": "subagent", "status": "running"}],
+	}
+	monkeypatch.setattr("sys.stdin", io.StringIO(json.dumps(event)))
+	assert fix_cli(["--root", str(tmp_path)]) == 0
+	assert not settled_marker("s-1").exists()
+	assert not (tmp_path / "fixed.txt").exists()
+
+
+def test_fix_cli_refuses_a_root_that_is_not_a_directory(
+	tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+	(tmp_path / "tasks.py").write_text(_TIDY.format(scope="."))
+	monkeypatch.setattr("sys.stdin", io.StringIO(""))
+	root = tmp_path / "missing"
+	assert fix_cli(["--root", str(root)]) == 2
+	assert capsys.readouterr().err == f"camas mcp fix: --root {root}: not a directory\n"
+	assert not (tmp_path / "fixed.txt").exists()
+
+
 def test_fix_cli_noop_without_config(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
 	monkeypatch.chdir(tmp_path)
 	assert fix_cli(["--paths", "x.py"]) == 0
@@ -516,6 +550,16 @@ def test_dispatch_paths_scopes_to_changed(capsys: pytest.CaptureFixture[str]) ->
 	with pytest.raises(SystemExit, match="0"):
 		dispatch(_state({"lint": task}), ["--dry-run", "lint", "--paths", "src/app.py"])
 	assert "ruff check src/app.py" in capsys.readouterr().out
+
+
+def test_dispatch_paths_splits_commas(capsys: pytest.CaptureFixture[str]) -> None:
+	task = Task("ruff check {paths}", name="lint", paths=".")
+	with pytest.raises(SystemExit):
+		dispatch(
+			_state({"lint": task}),
+			["--dry-run", "lint", "--paths", "a.py, b.py", "--paths", "c.py"],
+		)
+	assert "ruff check a.py b.py c.py" in capsys.readouterr().out
 
 
 def test_dispatch_paths_no_match_skips(capsys: pytest.CaptureFixture[str]) -> None:
@@ -694,7 +738,7 @@ def test_run_under_reports_when_the_budget_drops_the_last_runnable_leaf(
 
 	camas = tmp_path / ".camas"
 	camas.mkdir()
-	timings.record(camas, [(timings.CacheKey("gen", 0), 9.0)])
+	timings.record(camas, [timings.Observation(timings.CacheKey("gen", 0), 9.0, True)])
 	source = Pipe(
 		Task("cargo clippy", name="gen"),
 		Task("clippy-sarif {paths}", name="sarif", paths="docs"),

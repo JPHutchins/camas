@@ -5,16 +5,12 @@
 
 from __future__ import annotations
 
-import os
 import subprocess
 import sys
 from typing import Final
 
+from .core.checkout import git_env
 from .core.platform import env_case_insensitive
-
-
-def _git_env_var(key: str) -> bool:
-	return key.upper().startswith("GIT_") if env_case_insensitive() else key.startswith("GIT_")
 
 
 def _write_line(text: str) -> None:
@@ -90,7 +86,7 @@ def _write_patch(env: dict[str, str], *flags: str) -> None:
 
 
 def main() -> int:
-	env: Final = {key: value for key, value in os.environ.items() if not _git_env_var(key)}
+	env: Final = git_env()
 	try:
 		run: Final = _git(env, "status", "--porcelain", "--untracked-files=normal")
 	except OSError as exc:

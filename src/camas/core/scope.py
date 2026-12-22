@@ -34,17 +34,14 @@ def to_changed(raw: Iterable[str], base: Path) -> tuple[str, ...]:
 	>>> _ = (d / "src" / "a.py").write_text(""); _ = (d / "b.py").write_text("")
 	>>> to_changed([str(d / "src" / "a.py"), "b.py", "/elsewhere/x.py"], d)
 	('src/a.py', 'b.py')
-	>>> to_changed(["src/a.py,b.py"], d)
-	('src/a.py', 'b.py')
 	>>> to_changed(["", "  ", "b.py"], d)
 	('b.py',)
 	"""
 	root = base.resolve()
 	return tuple(
 		rp.relative_to(root).as_posix()
-		for r in raw
-		for e in r.split(",")
-		if (entry := e.strip())
+		for entry in raw
+		if entry.strip()
 		if (rp := (root / entry).resolve()).is_relative_to(root)
 	)
 
@@ -162,7 +159,7 @@ def _resolve_leaf(task: Task, changed: tuple[str, ...]) -> Task | None:
 	posix = tuple(c.replace("\\", "/") for c in changed)
 	if posix and task.when is not None and not _when_matches(task.when, posix):
 		return None
-	if PATHS_TOKEN not in task.cmd:
+	if not takes_paths(task):
 		return task
 	parts = _as_scope(task.paths if task.paths is not None else ".")(posix)
 	if changed and not parts:
@@ -202,6 +199,31 @@ def scope_to_changed(node: TaskNode, changed: tuple[str, ...]) -> TaskNode | Non
 
 def _suffix_only_prune(pruned: tuple[int, ...], kept: int, total: int) -> bool:
 	return pruned == tuple(range(kept, total))
+
+
+def takes_paths(task: Task) -> bool:
+	"""
+	>>> takes_paths(Task("ruff {paths}")), takes_paths(Task(("ruff", "{paths}")))
+	(True, True)
+	>>> takes_paths(Task("ruff ."))
+	False
+	"""
+	return PATHS_TOKEN in task.cmd
+
+
+def only_scoped(node: TaskNode) -> TaskNode | None:
+	"""`node` without the leaves that no path narrows. A pipe is kept when any stage takes paths.
+
+	>>> only_scoped(Task("ruff --fix {paths}") + Task("make generate")).tasks
+	(Task(cmd='ruff --fix {paths}', name=None, env={}, cwd=None),)
+	>>> only_scoped(Task("make generate")) is None
+	True
+	"""
+	return prune_pipes(
+		node,
+		lambda leaf: leaf if takes_paths(leaf) else None,
+		lambda stages: any(map(takes_paths, stages)),
+	).node
 
 
 class Pruned(NamedTuple):

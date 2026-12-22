@@ -12,6 +12,8 @@ its failing diagnostics. `camas_gate` runs the project's deterministic fix (form
 `--fix` linters) over the paths before it checks, so every residual it reports is one that needs
 an edit.
 
+If you were given a `root`, pass it to every `camas_gate` call.
+
 1. If you were not handed diagnostics, call `camas_gate` scoped to exactly the paths you were
    given — do not widen the scope. If it is green, you are done.
 2. Read the flagged file — always re-read after a gate, since its fix may have rewritten it —

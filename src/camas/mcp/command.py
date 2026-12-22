@@ -135,9 +135,7 @@ async def run_command(
 		result: Final = await run(
 			node, interactive=False, base=base_for(session), leaf_color=leaf_color, stdin=stdin
 		)
-	logs: Final = write_logs(
-		create_run_log_dir(session.camas_dir, req.name, session.reserve_run()), result
-	)
+	logs: Final = write_logs(create_run_log_dir(session.camas_dir, req.name), result)
 	resp: Final = attach_logs(to_run_response(node, result, verbosity=req.verbosity), logs)
 	return success(
 		with_warning(session, run_text(req.name, resp, logs, tool="camas_command")),

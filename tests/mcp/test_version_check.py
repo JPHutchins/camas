@@ -59,7 +59,7 @@ def test_mismatch_produces_warning(tmp_path: Path) -> None:
 
 
 def test_version_satisfies_equal() -> None:
-	from camas.mcp.serve import version_satisfies
+	from camas.mcp.versions import version_satisfies
 
 	assert version_satisfies("0.1.8", "==0.1.8") is True
 	assert version_satisfies("0.1.9", "==0.1.8") is False
@@ -70,7 +70,7 @@ def test_version_satisfies_equal() -> None:
 
 def test_version_satisfies_equal_zero_pads_segments() -> None:
 	"""PEP 440 release-segment equivalence: ``1.0 == 1.0.0`` either direction."""
-	from camas.mcp.serve import version_satisfies
+	from camas.mcp.versions import version_satisfies
 
 	assert version_satisfies("1.0.0", "==1.0") is True
 	assert version_satisfies("1.0", "==1.0.0") is True
@@ -79,7 +79,7 @@ def test_version_satisfies_equal_zero_pads_segments() -> None:
 
 
 def test_version_satisfies_greater_equal() -> None:
-	from camas.mcp.serve import version_satisfies
+	from camas.mcp.versions import version_satisfies
 
 	assert version_satisfies("0.2.0", ">=0.1.8") is True
 	assert version_satisfies("0.1.8", ">=0.1.8") is True
@@ -87,14 +87,14 @@ def test_version_satisfies_greater_equal() -> None:
 
 
 def test_version_satisfies_greater() -> None:
-	from camas.mcp.serve import version_satisfies
+	from camas.mcp.versions import version_satisfies
 
 	assert version_satisfies("0.2.0", ">0.1.8") is True
 	assert version_satisfies("0.1.8", ">0.1.8") is False
 
 
 def test_version_satisfies_less() -> None:
-	from camas.mcp.serve import version_satisfies
+	from camas.mcp.versions import version_satisfies
 
 	assert version_satisfies("0.1.7", "<0.1.8") is True
 	assert version_satisfies("0.1.8", "<0.1.8") is False
@@ -103,7 +103,7 @@ def test_version_satisfies_less() -> None:
 
 def test_version_satisfies_unrecognized_skips() -> None:
 	"""Unrecognized specifiers (``~=``, compound) return ``True`` (skip) to avoid false positives."""
-	from camas.mcp.serve import version_satisfies
+	from camas.mcp.versions import version_satisfies
 
 	assert version_satisfies("0.1.8", "~=0.1") is True
 	assert version_satisfies("0.1.8", ">=0.1,<0.2") is True
@@ -111,7 +111,7 @@ def test_version_satisfies_unrecognized_skips() -> None:
 
 def test_version_satisfies_unparseable_skips() -> None:
 	"""A version string that fails to parse returns ``True`` (skip)."""
-	from camas.mcp.serve import version_satisfies
+	from camas.mcp.versions import version_satisfies
 
 	assert version_satisfies("0.1.8", "==not.a.version") is True
 	assert version_satisfies("not.a.version", "==0.1.8") is True
@@ -125,7 +125,7 @@ def test_check_version_pin_no_source() -> None:
 
 
 def test_version_satisfies_less_equal() -> None:
-	from camas.mcp.serve import version_satisfies
+	from camas.mcp.versions import version_satisfies
 
 	assert version_satisfies("0.1.8", "<=0.1.8") is True
 	assert version_satisfies("0.1.9", "<=0.1.8") is False
@@ -155,7 +155,7 @@ def test_check_version_pin_missing_distribution_returns_none(
 	)
 	from importlib.metadata import PackageNotFoundError
 
-	from camas.mcp import serve as serve_mod
+	from camas.mcp import versions
 	from camas.mcp.serve import resolve_project
 
 	state = resolve_project(tmp_path)
@@ -164,7 +164,7 @@ def test_check_version_pin_missing_distribution_returns_none(
 	def _raise(name: str) -> str:
 		raise PackageNotFoundError(name)
 
-	monkeypatch.setattr(serve_mod, "version", _raise)
+	monkeypatch.setattr(versions, "version", _raise)
 	assert check_version_pin(state) is None
 
 

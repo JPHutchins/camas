@@ -110,6 +110,14 @@ def parse_matrix_kv(raw: str) -> tuple[str, tuple[str, ...]]:
 	return key, values
 
 
+def parse_paths(raw: str) -> tuple[str, ...]:
+	"""
+	>>> parse_paths("src/a.py, b.py"), parse_paths("")
+	(('src/a.py', 'b.py'), ('',))
+	"""
+	return tuple(path.strip() for path in raw.split(","))
+
+
 def parse_axis_values(raw: str) -> tuple[str, ...]:
 	"""
 	>>> parse_axis_values("3.13, 3.14")

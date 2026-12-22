@@ -12,7 +12,6 @@ import pytest
 from mcp import types
 from mcp.shared.memory import create_connected_server_and_client_session
 
-import camas
 from camas import AgentFormat, Config, Parallel, Pipe, Sequential, Task
 from camas.core import timings
 from camas.core.completion import RunResult, TaskResult
@@ -98,28 +97,6 @@ def test_resolve_project_nothing_found_is_empty(tmp_path: Path) -> None:
 	assert serve.task_names(serve.resolve_project(tmp_path)) == ()
 
 
-def test_project_base_prefers_claude_env(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
-	monkeypatch.setenv("CLAUDE_PROJECT_DIR", str(tmp_path))
-	assert serve.project_base() == tmp_path.resolve()
-
-
-def test_project_base_falls_back_to_cwd(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
-	monkeypatch.delenv("CLAUDE_PROJECT_DIR", raising=False)
-	monkeypatch.chdir(tmp_path)
-	assert serve.project_base() == Path.cwd().resolve()
-
-
-def test_project_base_resolves_relative_env(
-	tmp_path: Path, monkeypatch: pytest.MonkeyPatch
-) -> None:
-	(tmp_path / "sub").mkdir()
-	monkeypatch.chdir(tmp_path)
-	monkeypatch.setenv("CLAUDE_PROJECT_DIR", "sub")
-	base = serve.project_base()
-	assert base.is_absolute()
-	assert base == (tmp_path / "sub").resolve()
-
-
 def test_resolve_project_quiet_redirects_tasks_py_stdout(
 	tmp_path: Path, capsys: pytest.CaptureFixture[str]
 ) -> None:
@@ -155,7 +132,7 @@ def test_tools_default_omits_rich_fields() -> None:
 	assert (tool_run.outputSchema, tool_run.annotations) == (None, None)
 	assert (tool_check.title, tool_check.outputSchema, tool_check.annotations) == (None, None, None)
 	assert (tool_docs.title, tool_docs.outputSchema, tool_docs.annotations) == (None, None, None)
-	assert tool_check.inputSchema == serve.NO_ARGS_SCHEMA
+	assert list(tool_check.inputSchema["properties"]) == ["root"]
 	assert tool_docs.inputSchema == serve.NO_ARGS_SCHEMA
 	assert tool_list.inputSchema["properties"]["expand_matrix"]["type"] == "boolean"
 	assert tool_list.inputSchema["additionalProperties"] is False
@@ -590,62 +567,6 @@ def test_server_advertises_instructions(tmp_path: Path) -> None:
 	assert "camas_run" in opts.instructions
 
 
-def _fake_package(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
-	"""Point ``camas.__file__`` at a scratch package so snapshot tests don't touch the real one."""
-	pkg = tmp_path / "pkg"
-	pkg.mkdir()
-	(pkg / "__init__.py").write_text("")
-	(pkg / "a.py").write_text("x = 1\n")
-	monkeypatch.setattr(camas, "__file__", str(pkg / "__init__.py"))
-	return pkg
-
-
-@pytest.fixture(autouse=True)
-def reload_exits(monkeypatch: pytest.MonkeyPatch) -> list[int]:
-	"""Record scheduled reload exits instead of letting one kill the test process — an edit
-	landing in the real camas tree mid-suite must stay harmless."""
-	exits: list[int] = []
-	monkeypatch.setattr(serve, "exit_for_reload", lambda: exits.append(1))
-	return exits
-
-
-def test_package_snapshot_tracks_content_not_metadata(
-	tmp_path: Path, monkeypatch: pytest.MonkeyPatch
-) -> None:
-	"""Content identity: a same-size edit whose mtime is restored still changes the snapshot,
-	so a metadata-only comparison cannot mask it."""
-	pkg = _fake_package(tmp_path, monkeypatch)
-	edited = pkg / "a.py"
-	mtime_ns = edited.stat().st_mtime_ns
-	size = edited.stat().st_size
-	before = serve.package_snapshot()
-	edited.write_text("y = 2\n")
-	os.utime(edited, ns=(mtime_ns, mtime_ns))
-	after = serve.package_snapshot()
-	assert edited.stat().st_size == size
-	assert before != after
-
-
-async def test_stale_package_answers_the_call_then_schedules_reload(
-	tmp_path: Path, monkeypatch: pytest.MonkeyPatch, reload_exits: list[int], wait_until: Any
-) -> None:
-	"""A stale package still answers the triggering call — the exit is scheduled after the
-	response, so the client reconnects on the closed pipe instead of hanging (#58). The
-	in-memory transport has no writer hop to flush, so the delay is shrunk to keep the suite
-	fast."""
-	monkeypatch.setattr(serve, "RELOAD_EXIT_DELAY", 0.3)
-	pkg = _fake_package(tmp_path, monkeypatch)
-	session = _session({"lint": PASS}, None, tmp_path)
-	async with create_connected_server_and_client_session(serve.build_server(session)) as client:
-		assert not (await client.call_tool("camas_list", {})).isError
-		assert reload_exits == []
-		(pkg / "a.py").write_text("y = 2\n")
-		assert not (await client.call_tool("camas_list", {})).isError
-		assert not (await client.call_tool("camas_list", {})).isError
-		await wait_until(lambda: bool(reload_exits))
-	assert reload_exits, "the re-armed probe never fired"
-
-
 _VALID_TASKS = "from camas import Task\nlint = Task('ruff check .')\n"
 
 
@@ -759,7 +680,7 @@ def test_check_call_server_version_degrades_when_missing(
 
 	(tmp_path / "tasks.py").write_text(_VALID_TASKS)
 	monkeypatch.setattr("camas.mcp.result.run_typecheck", _fixed_checker(CheckerOk("ty")))
-	monkeypatch.setattr("camas.mcp.serve.version", _raise)
+	monkeypatch.setattr("camas.mcp.versions.version", _raise)
 	result = serve.check_call(_resolved_session(tmp_path, rich=True))
 	assert result.structuredContent is not None
 	assert result.structuredContent["server_version"] is None
@@ -907,7 +828,9 @@ def _record(base: Path, leaves: list[tuple[str, float]]) -> None:
 	"""Seed whole-tree observations — what an unscoped run would have recorded."""
 	camas = base / ".camas"
 	camas.mkdir(exist_ok=True)
-	timings.record(camas, [(timings.CacheKey(label, 0), s) for label, s in leaves])
+	timings.record(
+		camas, [timings.Observation(timings.CacheKey(label, 0), s, True) for label, s in leaves]
+	)
 
 
 _FMT = Task(("python", "-c", "print('fmt')"), name="fmt", mutates=True)
@@ -1146,13 +1069,17 @@ async def test_run_call_under_bad_matrix_override_errors(tmp_path: Path) -> None
 	assert "unknown matrix axis" in _text(result)
 
 
-def test_create_run_log_dir_namespaces_by_task_and_is_idempotent(tmp_path: Path) -> None:
+def test_create_run_log_dir_numbers_each_task_from_the_directories_on_disk(tmp_path: Path) -> None:
 	camas_dir = tmp_path / ".camas"
-	first = serve.create_run_log_dir(camas_dir, "ci", 1)
+	first = serve.create_run_log_dir(camas_dir, "ci")
 	assert (camas_dir / ".gitignore").read_text() == "*\n"
 	assert first == camas_dir / "runs" / "ci" / "1"
-	second = serve.create_run_log_dir(camas_dir, "ci", 2)
-	assert second.is_dir()
+	second = serve.create_run_log_dir(camas_dir, "ci")
+	assert second == camas_dir / "runs" / "ci" / "2"
+	assert serve.create_run_log_dir(camas_dir, "lint").name == "1"
+	(camas_dir / "runs" / "ci" / "41").mkdir()
+	(camas_dir / "runs" / "ci" / "42").write_text("a file holds the next number")
+	assert serve.create_run_log_dir(camas_dir, "ci").name == "43"
 
 
 def _mk_run_dir(task_dir: Path, name: str, *, mtime: float) -> Path:
@@ -1249,7 +1176,7 @@ def test_create_run_log_dir_prunes_to_run_log_keep(tmp_path: Path) -> None:
 	total = serve.RUN_LOG_KEEP + 3
 	created: list[Path] = []
 	for i in range(1, total + 1):
-		d = serve.create_run_log_dir(camas_dir, "ci", i)
+		d = serve.create_run_log_dir(camas_dir, "ci")
 		os.utime(d, ns=(i * 1_000_000_000, i * 1_000_000_000))
 		created.append(d)
 	remaining = sorted(int(p.name) for p in (camas_dir / "runs" / "ci").iterdir())
@@ -1657,6 +1584,18 @@ async def test_gate_call_settles_the_registered_fix_before_it_checks(tmp_path: P
 	result = await serve.call(session, "camas_gate", {})
 	assert "CONTINUE" in _text(result)
 	assert (tmp_path / "sample.py").read_text() == "clean"
+
+
+async def test_gate_call_reports_the_fixes_it_was_told_to_skip(tmp_path: Path) -> None:
+	(tmp_path / "sample.py").write_text("dirty")
+	config = Config(default_task=CLEAN_SAMPLE, agent=Claude(fix=SETTLES_SAMPLE))
+	session = _session({"clean": CLEAN_SAMPLE}, config, tmp_path, rich=True)
+	request = {"paths": ["sample.py"], "only_scoped_fixes": True}
+	result = await serve.call(session, "camas_gate", request)
+	assert (tmp_path / "sample.py").read_text() == "dirty"
+	rerun = wire.GateResponse.model_validate(result.structuredContent).rerun
+	assert rerun.paths == ("sample.py",)
+	assert rerun.only_scoped_fixes
 
 
 async def test_gate_call_runs_nothing_when_every_path_is_outside_the_repo(tmp_path: Path) -> None:

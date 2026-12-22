@@ -1,412 +1,323 @@
 # SPDX-License-Identifier: MIT
 # SPDX-FileCopyrightText: 2026 JP Hutchins
 
-"""The live server contract of the camas MCP server, driven over real stdio: reload (#58) and a
-cancelled call (#317)."""
+"""The live server contract of the camas MCP server, driven over real stdio: a package that changes
+on disk (#412) and a cancelled call (#317)."""
 
 from __future__ import annotations
 
 import asyncio
-import functools
 import json
 import os
 import queue
 import select
+import shutil
 import subprocess
 import sys
 import threading
 import time
-from contextlib import suppress
-from types import ModuleType
-from typing import TYPE_CHECKING, Any, cast
+from contextlib import asynccontextmanager
+from pathlib import Path
+from typing import TYPE_CHECKING, Any, NamedTuple, cast
 
 import pytest
-from mcp.shared.memory import create_connected_server_and_client_session
+from mcp import types
+from mcp.client.session import ClientSession
+from mcp.client.stdio import StdioServerParameters, stdio_client
+from mcp.shared.exceptions import McpError
 
-import camas
-from camas import Config, Task
-from camas.main.state import LoadOk
-from camas.mcp import serve
-from camas.mcp.serve import Compat, Session
-from camas.mcp.serve import call as _dispatch
+from camas.mcp.serve import RUN_LOG_KEEP
+from camas.paths import camas_package_dir
+
+from ..repositories import git
+from .checkouts import write_transcript
 
 if TYPE_CHECKING:
-	from pathlib import Path
+	from collections.abc import AsyncGenerator
 	from typing import IO
 
-	from camas.v0.task import TaskNode
+	from .conftest import LeafLine
 
 
-PASS = Task(("python", "-c", "pass"), name="pass")
-_PAST_FIRST_PROBE_THAT_SAW_UNCHANGED_PACKAGE_S = 1.6
-
-
-async def _slow_call(
-	counter: list[int], session: Session, name: str, arguments: dict[str, Any]
-) -> Any:
-	"""A call that takes 0.3s the first time and 0.6s after, so a concurrently-dispatched call
-	is still in flight when an earlier stale call's exit probe fires."""
-	counter[0] += 1
-	await asyncio.sleep(0.3 if counter[0] == 1 else 0.6)
-	return await _dispatch(session, name, arguments)
-
-
-async def _raising_call(session: Session, name: str, arguments: dict[str, Any]) -> Any:
-	raise RuntimeError("boom")
-
-
-def _session(tasks: dict[str, TaskNode], config: Config | None, base: Path) -> Session:
-	state = LoadOk(tasks=tasks, source=base / "tasks.py", scope_effects={}, config=config)
-	return Session(state, base, Compat())
-
-
-@pytest.fixture(autouse=True)
-def reload_exits(monkeypatch: pytest.MonkeyPatch) -> list[int]:
-	"""Record scheduled reload exits instead of letting one kill the test process."""
-	exits: list[int] = []
-	monkeypatch.setattr(serve, "exit_for_reload", lambda: exits.append(1))
-	return exits
-
-
-def _fake_package(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
-	"""Point ``camas.__file__`` at a scratch package so snapshot tests don't touch the real one."""
-	pkg = tmp_path / "pkg"
-	pkg.mkdir()
-	(pkg / "__init__.py").write_text("")
-	(pkg / "a.py").write_text("x = 1\n")
-	monkeypatch.setattr(camas, "__file__", str(pkg / "__init__.py"))
-	return pkg
-
-
-async def test_reverted_package_keeps_the_server_up(
-	tmp_path: Path, monkeypatch: pytest.MonkeyPatch, reload_exits: list[int], wait_until: Any
-) -> None:
-	"""The exit re-checks the snapshot when it fires: a package reverted before the probe ran
-	keeps the server up instead of exiting on a stale observation."""
-	monkeypatch.setattr(serve, "RELOAD_EXIT_DELAY", 1.0)
-	pkg = _fake_package(tmp_path, monkeypatch)
-	session = _session({"lint": PASS}, None, tmp_path)
-	real_snapshot = serve.package_snapshot
-	walks = 0
-
-	def counting_snapshot() -> dict[str, str]:
-		nonlocal walks
-		result = real_snapshot()
-		walks += 1
-		return result
-
-	monkeypatch.setattr(serve, "package_snapshot", counting_snapshot)
-	async with create_connected_server_and_client_session(serve.build_server(session)) as client:
-		(pkg / "a.py").write_text("y = 2\n")
-		assert not (await client.call_tool("camas_list", {})).isError
-		(pkg / "a.py").write_text("x = 1\n")
-		await wait_until(lambda: walks >= 2)
-	assert reload_exits == []
-
-
-async def test_probe_skips_the_walk_while_a_call_is_in_flight(
-	tmp_path: Path, monkeypatch: pytest.MonkeyPatch, reload_exits: list[int], wait_until: Any
-) -> None:
-	"""The pre-walk idle check: a probe firing while a call runs returns without walking the
-	package — the walk count stays at the build-time one. The first call to finish arms the
-	probe while the other is still in flight, so no scheduling delay can open an idle window."""
-	monkeypatch.setattr(serve, "RELOAD_EXIT_DELAY", 0.5)
-	_fake_package(tmp_path, monkeypatch)
-	session = _session({"lint": PASS}, None, tmp_path)
-	initial = serve.package_snapshot()
-	walks = 0
-
-	def counting_snapshot() -> dict[str, str]:
-		nonlocal walks
-		walks += 1
-		return {"changed": "1"} if walks > 1 else initial
-
-	monkeypatch.setattr(serve, "package_snapshot", counting_snapshot)
-	arrived = 0
-	both_in_flight = asyncio.Event()
-	release_last = asyncio.Event()
-
-	async def held_call(session: Session, name: str, arguments: dict[str, Any]) -> Any:
-		nonlocal arrived
-		arrived += 1
-		if arrived == 1:
-			await both_in_flight.wait()
-		else:
-			both_in_flight.set()
-			await release_last.wait()
-		return await _dispatch(session, name, arguments)
-
-	monkeypatch.setattr(serve, "call", held_call)
-	async with create_connected_server_and_client_session(serve.build_server(session)) as client:
-		calls = {asyncio.create_task(client.call_tool("camas_list", {})) for _ in range(2)}
-		done, (last,) = await asyncio.wait(calls, return_when=asyncio.FIRST_COMPLETED)
-		assert not done.pop().result().isError
-		await asyncio.sleep(serve.RELOAD_EXIT_DELAY * 2)
-		assert walks == 1
-		release_last.set()
-		assert not (await last).isError
-		await wait_until(lambda: bool(reload_exits))
-	assert reload_exits == [1]
-
-
-async def test_mid_call_change_arms_the_exit(
-	tmp_path: Path, monkeypatch: pytest.MonkeyPatch, reload_exits: list[int], wait_until: Any
-) -> None:
-	"""A package change landing before the fire-time probe runs is caught — the call-end probe
-	is armed unconditionally, so the flip needs no call-start sample."""
-	monkeypatch.setattr(serve, "RELOAD_EXIT_DELAY", 0.05)
-	_fake_package(tmp_path, monkeypatch)
-	session = _session({"lint": PASS}, None, tmp_path)
-	initial = serve.package_snapshot()
-	changed = False
-
-	def snapshot() -> dict[str, str]:
-		return {"changed": "1"} if changed else initial
-
-	async def mid_call_change(session: Session, name: str, arguments: dict[str, Any]) -> Any:
-		nonlocal changed
-		changed = True
-		return await _dispatch(session, name, arguments)
-
-	monkeypatch.setattr(serve, "package_snapshot", snapshot)
-	monkeypatch.setattr(serve, "call", mid_call_change)
-	async with create_connected_server_and_client_session(serve.build_server(session)) as client:
-		assert not (await client.call_tool("camas_list", {})).isError
-		await wait_until(lambda: bool(reload_exits))
-	assert reload_exits == [1]
-
-
-def _pause_first_probe(
-	monkeypatch: pytest.MonkeyPatch, initial: dict[str, str]
-) -> tuple[asyncio.Event, threading.Event, asyncio.Event]:
-	"""Hold the first off-loop package walk until the test advances it."""
-	loop = asyncio.get_running_loop()
-	started = asyncio.Event()
-	release = threading.Event()
-	compared = asyncio.Event()
-	walks = 0
-
-	class Changed(dict[str, str]):
-		def __ne__(self, other: object) -> bool:
-			# This comparison runs on the event loop, after the worker returns.
-			compared.set()
-			return super().__ne__(other)
-
-	def snapshot() -> dict[str, str]:
-		nonlocal walks
-		walks += 1
-		if walks == 1:
-			return initial  # build_server's synchronous baseline
-		if walks == 2:
-			loop.call_soon_threadsafe(started.set)
-			assert release.wait(timeout=10), "first probe walk was not released"
-			return Changed({"changed": "1"})
-		return {"changed": "1"}
-
-	monkeypatch.setattr(serve, "package_snapshot", snapshot)
-	return started, release, compared
-
-
-async def test_call_arriving_during_the_probe_walk_survives(
-	tmp_path: Path, monkeypatch: pytest.MonkeyPatch, reload_exits: list[int], wait_until: Any
-) -> None:
-	"""The idle re-check happens after the off-loop walk: a call in flight when the walk
-	returns changed is never the one the exit kills — the exit waits for the next idle gap."""
-	monkeypatch.setattr(serve, "RELOAD_EXIT_DELAY", 0.05)
-	_fake_package(tmp_path, monkeypatch)
-	session = _session({"lint": PASS}, None, tmp_path)
-	walk_started, release_walk, walk_compared = _pause_first_probe(
-		monkeypatch, serve.package_snapshot()
-	)
-	second_started = asyncio.Event()
-	release_second = asyncio.Event()
-	calls = 0
-
-	async def held_second(session: Session, name: str, arguments: dict[str, Any]) -> Any:
-		nonlocal calls
-		calls += 1
-		if calls == 2:
-			second_started.set()
-			await release_second.wait()
-		return await _dispatch(session, name, arguments)
-
-	monkeypatch.setattr(serve, "call", held_second)
-	async with create_connected_server_and_client_session(serve.build_server(session)) as client:
-		try:
-			assert not (await client.call_tool("camas_list", {})).isError
-			await asyncio.wait_for(walk_started.wait(), 5)
-			second = asyncio.create_task(client.call_tool("camas_list", {}))
-			await asyncio.wait_for(second_started.wait(), 5)
-			release_walk.set()
-			await asyncio.wait_for(walk_compared.wait(), 5)
-			assert reload_exits == []
-			release_second.set()
-			assert not (await second).isError
-			await wait_until(lambda: bool(reload_exits))
-		finally:
-			release_second.set()
-			release_walk.set()
-	assert reload_exits == [1]
-
-
-async def test_call_completing_during_the_probe_walk_keeps_its_flush_window(
-	tmp_path: Path, monkeypatch: pytest.MonkeyPatch, reload_exits: list[int], wait_until: Any
-) -> None:
-	"""A probe spawned before a call cannot exit while the call's new flush window is open."""
-	_fake_package(tmp_path, monkeypatch)
-	session = _session({"lint": PASS}, None, tmp_path)
-	walk_started, release_walk, _ = _pause_first_probe(monkeypatch, serve.package_snapshot())
-	flush_started = asyncio.Event()
-	release_flush = asyncio.Event()
-	probes: list[asyncio.Task[Any]] = []
-
-	async def wait_for_flush(delay: float) -> None:
-		assert delay == serve.RELOAD_EXIT_DELAY
-		probe = asyncio.current_task()
-		assert probe is not None
-		probes.append(probe)
-		if len(probes) == 2:
-			flush_started.set()
-			await release_flush.wait()
-
-	# Replace only the sleep used by the server's background probe, not the
-	# client's or pytest's clock. Windows timers can wake one tick early.
-	probe_asyncio = ModuleType("asyncio")
-	vars(probe_asyncio).update(vars(asyncio))
-	monkeypatch.setattr(probe_asyncio, "sleep", wait_for_flush)
-	monkeypatch.setattr(serve, "asyncio", probe_asyncio)
-	async with create_connected_server_and_client_session(serve.build_server(session)) as client:
-		try:
-			assert not (await client.call_tool("camas_list", {})).isError
-			await asyncio.wait_for(walk_started.wait(), 5)
-			assert not (await client.call_tool("camas_list", {})).isError
-			await asyncio.wait_for(flush_started.wait(), 5)
-			release_walk.set()
-			await asyncio.wait_for(asyncio.gather(probes[0], return_exceptions=True), 5)
-			assert reload_exits == []
-			release_flush.set()
-			await wait_until(lambda: bool(reload_exits))
-		finally:
-			release_walk.set()
-			release_flush.set()
-	assert reload_exits == [1]
-
-
-async def test_exit_arms_at_call_end_not_call_entry(
-	tmp_path: Path, monkeypatch: pytest.MonkeyPatch, reload_exits: list[int], wait_until: Any
-) -> None:
-	"""The probe must arm from the call's finally — an arm-at-entry probe counts the call's
-	own duration against the flush window and the gap assert fails."""
-	monkeypatch.setattr(serve, "RELOAD_EXIT_DELAY", 1.0)
-	_fake_package(tmp_path, monkeypatch)
-	session = _session({"lint": PASS}, None, tmp_path)
-	initial = serve.package_snapshot()
-	exit_times: list[float] = []
-	loop = asyncio.get_running_loop()
-	changed = False
-
-	def slow_snapshot() -> dict[str, str]:
-		time.sleep(0.5)
-		return {"changed": "1"} if changed else initial
-
-	calls = 0
-
-	async def slow_second(session: Session, name: str, arguments: dict[str, Any]) -> Any:
-		nonlocal calls, changed
-		calls += 1
-		if calls == 2:
-			changed = True
-			await asyncio.sleep(0.8)
-		return await _dispatch(session, name, arguments)
-
-	def record_exit() -> None:
-		reload_exits.append(1)
-		exit_times.append(loop.time())
-
-	monkeypatch.setattr(serve, "package_snapshot", slow_snapshot)
-	monkeypatch.setattr(serve, "call", slow_second)
-	monkeypatch.setattr(serve, "exit_for_reload", record_exit)
-	async with create_connected_server_and_client_session(serve.build_server(session)) as client:
-		assert not (await client.call_tool("camas_list", {})).isError
-		await asyncio.sleep(_PAST_FIRST_PROBE_THAT_SAW_UNCHANGED_PACKAGE_S)
-		second = asyncio.create_task(client.call_tool("camas_list", {}))
-		assert not (await second).isError
-		call_end = loop.time()
-		await wait_until(lambda: bool(reload_exits), 4.0)
-	assert reload_exits == [1]
-	assert exit_times[0] - call_end >= serve.RELOAD_EXIT_DELAY
-
-
-@pytest.mark.parametrize("exc", [OSError("locked"), RuntimeError("no thread")])
-async def test_unreadable_package_stays_up_without_an_unretrieved_exception(
-	tmp_path: Path,
-	monkeypatch: pytest.MonkeyPatch,
-	reload_exits: list[int],
-	wait_until: Any,
-	exc: OSError | RuntimeError,
-) -> None:
-	"""A probe whose walk raises stays up — the suppression behind the docstring's "unreadable
-	stays up" promise — and the next call re-probes cleanly."""
-	monkeypatch.setattr(serve, "RELOAD_EXIT_DELAY", 0.05)
-	_fake_package(tmp_path, monkeypatch)
-	session = _session({"lint": PASS}, None, tmp_path)
-	initial = serve.package_snapshot()
-	raises: list[BaseException] = []
-	walking = False
-
-	def flaky_snapshot() -> dict[str, str]:
-		if walking:
-			raises.append(exc)
-			raise exc
-		return initial
-
-	monkeypatch.setattr(serve, "package_snapshot", flaky_snapshot)
-	server = serve.build_server(session)
-	walking = True
-	async with create_connected_server_and_client_session(server) as client:
-		assert not (await client.call_tool("camas_list", {})).isError
-		await wait_until(lambda: bool(raises), 4.0)
-		walking = False
-		assert raises == [exc]
-		assert reload_exits == []
-		assert not (await client.call_tool("camas_list", {})).isError
-	assert reload_exits == []
-
-
-async def test_stale_package_schedules_reload_even_when_the_call_raises(
-	tmp_path: Path, monkeypatch: pytest.MonkeyPatch, reload_exits: list[int], wait_until: Any
-) -> None:
-	"""A raising handler cannot strand the server on stale code — the exit arms in the
-	``finally``, and the client gets the tool error before the reconnect."""
-	monkeypatch.setattr(serve, "RELOAD_EXIT_DELAY", 0.05)
-	monkeypatch.setattr(serve, "call", _raising_call)
-	pkg = _fake_package(tmp_path, monkeypatch)
-	session = _session({"lint": PASS}, None, tmp_path)
-	async with create_connected_server_and_client_session(serve.build_server(session)) as client:
-		(pkg / "a.py").write_text("y = 2\n")
-		assert (await client.call_tool("camas_list", {})).isError
-		await wait_until(lambda: bool(reload_exits))
-	assert reload_exits == [1]
-
-
-async def test_concurrent_calls_exit_after_the_last_finishes(
-	tmp_path: Path, monkeypatch: pytest.MonkeyPatch, reload_exits: list[int], wait_until: Any
-) -> None:
-	"""A probe firing while a call is in flight is dropped — the slow concurrent call is never
-	killed, and the exit fires only after the last call arms a fresh probe and the client is
-	idle."""
-	monkeypatch.setattr(serve, "RELOAD_EXIT_DELAY", 0.05)
-	monkeypatch.setattr(serve, "call", functools.partial(_slow_call, [0]))
-	pkg = _fake_package(tmp_path, monkeypatch)
-	session = _session({"lint": PASS}, None, tmp_path)
-	async with create_connected_server_and_client_session(serve.build_server(session)) as client:
-		(pkg / "a.py").write_text("y = 2\n")
-		await asyncio.gather(
-			client.call_tool("camas_list", {}),
-			client.call_tool("camas_list", {}),
+@pytest.fixture
+def installed(tmp_path: Path) -> Path:
+	"""A copy of the camas package that a server runs from, so a test can change it on disk."""
+	return Path(
+		shutil.copytree(
+			camas_package_dir(),
+			tmp_path / "site" / "camas",
 		)
-		await wait_until(lambda: bool(reload_exits))
-	assert reload_exits == [1]
+	)
+
+
+@pytest.fixture
+def project(tmp_path: Path) -> Path:
+	"""A project whose tasks.py records the process id of each process that evaluates it."""
+	base = tmp_path / "project"
+	(base / ".camas").mkdir(parents=True)
+	(base / "tasks.py").write_text(
+		"import os\n"
+		"from pathlib import Path\n"
+		"from camas import Task\n"
+		"with (Path(__file__).parent / 'pids').open('a') as pids:\n"
+		"\tpids.write(f'{os.getpid()}\\n')\n"
+		"leaf = Task(('python', 'leaf.py'))\n"
+	)
+	return base
+
+
+def _pids(project: Path) -> list[str]:
+	return (project / "pids").read_text().split()
+
+
+class _Server(NamedTuple):
+	client: ClientSession
+	messages: list[object]
+
+	def list_changes(self) -> int:
+		return sum(
+			isinstance(message, types.ServerNotification)
+			and isinstance(message.root, types.ToolListChangedNotification)
+			for message in self.messages
+		)
+
+	async def docs(self) -> str:
+		return _text(await self.client.call_tool("camas_docs", {}))
+
+
+def _text(result: types.CallToolResult) -> str:
+	return "\n".join(c.text for c in result.content if isinstance(c, types.TextContent))
+
+
+@asynccontextmanager
+async def _serving(project: Path, site: Path, *args: str) -> AsyncGenerator[_Server]:
+	messages: list[object] = []
+
+	async def received(message: object) -> None:
+		messages.append(message)
+
+	with (project / "stderr.log").open("w") as errlog:
+		async with (
+			stdio_client(
+				StdioServerParameters(
+					command=sys.executable,
+					args=list(args) if args else ["-m", "camas", "mcp"],
+					cwd=project,
+					env={
+						**os.environ,
+						"CLAUDE_PROJECT_DIR": str(project),
+						"PYTHONPATH": os.pathsep.join(
+							(str(site), *filter(None, (os.environ.get("PYTHONPATH"),)))
+						),
+					},
+				),
+				errlog=errlog,
+			) as (read, write),
+			ClientSession(read, write, message_handler=received) as client,
+		):
+			await client.initialize()
+			yield _Server(client, messages)
+
+
+def _append(source: Path, code: str) -> str:
+	"""Add ``code`` to a module of the installed package, and return what it held before."""
+	before = source.read_text(encoding="utf-8")
+	source.write_text(f"{before}\n\n{code}\n", encoding="utf-8")
+	return before
+
+
+async def test_a_changed_package_answers_from_the_new_code_and_the_server_stays_up(
+	installed: Path, project: Path
+) -> None:
+	async with _serving(project, installed.parent) as server:
+		await server.client.list_tools()
+		original = await server.docs()
+		assert server.list_changes() == 0
+
+		before = _append(
+			installed / "mcp" / "serve.py",
+			"def docs_text(resp): return 'answered by the new code'\n"
+			"COMMAND_DESCRIPTION = 'listed by the new code'",
+		)
+		assert await server.docs() == "answered by the new code"
+		assert server.list_changes() == 1
+		listed = await server.client.list_tools()
+		assert "listed by the new code" in [tool.description for tool in listed.tools]
+		assert await server.docs() == "answered by the new code"
+
+		(installed / "mcp" / "serve.py").write_text(before, encoding="utf-8")
+		assert await server.docs() == original
+		assert server.list_changes() == 2
+		listed = await server.client.list_tools()
+		assert "listed by the new code" not in [tool.description for tool in listed.tools]
+	server_pid, *_, last_pid = _pids(project)
+	assert last_pid == server_pid
+	assert len(set(_pids(project))) == 4
+
+
+async def test_the_hook_answers_after_the_package_is_gone(
+	installed: Path, project: Path, tmp_path: Path
+) -> None:
+	"""With no package left to import from, only what the server loaded at startup can answer.
+	Windows keeps the compiled modules that are loaded.
+	"""
+	if shutil.which("git") is None:  # pragma: no cover — only hermetic builds lack git
+		pytest.skip("needs a real git repository")
+	git(project, "init", "-b", "main")
+	(project / "tasks.py").write_text(
+		"from camas import Config, Task\n"
+		"check = Task(('python', '-c', 'raise SystemExit(\"RED\")'))\n"
+		"_ = Config(default_task=check)\n"
+	)
+	async with _serving(project, installed.parent) as server:
+		await server.client.list_tools()
+		shutil.rmtree(installed, ignore_errors=True)
+		assert not (installed / "__init__.py").exists()
+		result = await server.client.call_tool(
+			"camas_hook",
+			{
+				"event": "SubagentStop",
+				"cwd": str(project),
+				"agent": "a1",
+				"agent_type": "worker",
+				"transcript": str(write_transcript(tmp_path / "t.jsonl", project / "tasks.py")),
+				"blocked": "false",
+				"under": "60s",
+			},
+		)
+	output = json.loads(_text(result))
+	assert output["decision"] == "block"
+	assert "RED" in output["reason"]
+
+
+async def test_new_code_that_cannot_start_is_served_in_process_with_a_notice(
+	installed: Path, project: Path
+) -> None:
+	async with _serving(project, installed.parent) as server:
+		await server.client.list_tools()
+		original = await server.docs()
+		_append(installed / "mcp" / "serve.py", "def (")
+		result = await server.client.call_tool("camas_docs", {})
+		reply, notice = (c.text for c in result.content if isinstance(c, types.TextContent))
+		assert not result.isError
+		assert reply == original
+		assert "did not start (SyntaxError: " in notice
+		assert "Reconnect the MCP server" in notice
+		assert len(notice.splitlines()) == 1
+		assert {tool.name for tool in (await server.client.list_tools()).tools} >= {"camas_run"}
+	assert "SyntaxError" in (project / "stderr.log").read_text()
+
+
+async def test_a_process_that_dies_mid_call_is_an_error_and_the_call_is_not_repeated(
+	installed: Path, project: Path
+) -> None:
+	async with _serving(project, installed.parent) as server:
+		await server.client.list_tools()
+		before = _append(
+			installed / "mcp" / "serve.py",
+			"def docs_text(resp):\n"
+			"\twith open('effects', 'a') as effects:\n"
+			"\t\teffects.write('once\\n')\n"
+			"\tos._exit(3)",
+		)
+		result = await server.client.call_tool("camas_docs", {})
+		assert result.isError
+		assert "was not run again" in _text(result)
+		assert (project / "effects").read_text() == "once\n"
+		(installed / "mcp" / "serve.py").write_text(before, encoding="utf-8")
+		assert not (await server.client.call_tool("camas_docs", {})).isError
+
+
+async def test_cancelling_a_forwarded_run_stops_its_leaf(
+	installed: Path, project: Path, leaf_line: LeafLine
+) -> None:
+	leaf_line.write_leaf(project)
+	async with _serving(project, installed.parent) as server:
+		_append(installed / "paths.py", "CHANGED = True")
+		run = asyncio.create_task(server.client.call_tool("camas_run", {"task": "leaf"}))
+		leaf = await leaf_line.started()
+		await server.client.send_notification(
+			types.ClientNotification(
+				types.CancelledNotification(params=types.CancelledNotificationParams(requestId=1))
+			)
+		)
+		with pytest.raises(McpError, match="cancelled"):
+			await run
+		await leaf.closed()
+		assert not (await server.client.call_tool("camas_list", {})).isError
+
+
+async def test_two_forwarded_runs_at_once_keep_their_own_logs(
+	installed: Path, project: Path, leaf_line: LeafLine
+) -> None:
+	leaf_line.write_leaf(project)
+	async with _serving(project, installed.parent) as server:
+		_append(installed / "paths.py", "CHANGED = True")
+		runs = asyncio.gather(
+			*(server.client.call_tool("camas_run", {"task": "leaf"}) for _ in range(2))
+		)
+		leaves = [await leaf_line.started() for _ in range(2)]
+		for leaf in leaves:
+			leaf.release()
+		assert [result.isError for result in await runs] == [False, False]
+	assert sorted(d.name for d in (project / ".camas" / "runs" / "leaf").iterdir()) == ["1", "2"]
+
+
+async def test_a_module_installed_after_startup_is_found_by_a_fresh_process(
+	tmp_path: Path, installed: Path, project: Path
+) -> None:
+	"""Python reads ``.pth`` files only at startup (#384)."""
+	late = tmp_path / "late"
+	late.mkdir()
+	(late / "late_package.py").write_text("COMMAND = 'echo late'\n")
+	packages = tmp_path / "packages"
+	packages.mkdir()
+	(project / "tasks.py").write_text(
+		"from camas import Task\nfrom late_package import COMMAND\nlate = Task(COMMAND)\n"
+	)
+	async with _serving(
+		project,
+		installed.parent,
+		"-c",
+		"import site, sys; site.addsitedir(sys.argv[1]); "
+		"from camas.mcp.serve import serve_stdio; serve_stdio([])",
+		str(packages),
+	) as server:
+		missing = await server.client.call_tool("camas_list", {})
+		assert missing.isError
+		assert "No module named 'late_package'" in _text(missing)
+		(packages / "late.pth").write_text(f"{late}\n")
+		found = await server.client.call_tool("camas_list", {})
+		assert not found.isError
+		assert "echo late" in _text(found)
+
+
+def test_processes_allocating_run_logs_together_never_share_a_directory(tmp_path: Path) -> None:
+	"""As many runs as are kept, because a number is free again once its run is pruned."""
+	camas_dir = tmp_path / ".camas"
+	runs_each = RUN_LOG_KEEP // 2
+	allocate = (
+		"import sys; from pathlib import Path; from camas.mcp.serve import create_run_log_dir\n"
+		"print('ready', flush=True); sys.stdin.readline()\n"
+		f"for _ in range({runs_each}): print(create_run_log_dir(Path(sys.argv[1]), 'ci').name)"
+	)
+	processes = [
+		subprocess.Popen(
+			[sys.executable, "-c", allocate, str(camas_dir)],
+			stdin=subprocess.PIPE,
+			stdout=subprocess.PIPE,
+			text=True,
+		)
+		for _ in range(2)
+	]
+	for process in processes:
+		assert cast("IO[str]", process.stdout).readline() == "ready\n"
+	for process in processes:
+		cast("IO[str]", process.stdin).write("\n")
+		cast("IO[str]", process.stdin).flush()
+	numbers = [n for process in processes for n in process.communicate(timeout=30)[0].split()]
+	assert [process.returncode for process in processes] == [0, 0]
+	assert sorted(map(int, numbers)) == list(range(1, 2 * runs_each + 1))
 
 
 @pytest.mark.skipif(sys.platform == "win32", reason="select on pipes is POSIX-only")
@@ -530,102 +441,6 @@ def _stderr(  # pragma: no cover  # behavior pinned by tests; coverage misreport
 			break
 		data += chunk
 	return data.decode(errors="replace")
-
-
-def _send_rpc(server: subprocess.Popen[str], call_id: int) -> None:
-	"""Write one ``camas_list`` call over the live server's stdio."""
-	assert server.stdin is not None
-	server.stdin.write(
-		f'{{"jsonrpc":"2.0","id":{call_id},"method":"tools/call",'
-		'"params":{"name":"camas_list","arguments":{}}}\n'
-	)
-	server.stdin.flush()
-
-
-def _read_rpc(
-	server: subprocess.Popen[str], call_id: int, stderr_chunks: list[bytes] | None = None
-) -> None:
-	"""Read one ``camas_list`` response and assert it answers ``call_id`` without an error."""
-	line = _readline(server, stderr_chunks=stderr_chunks)
-	assert f'"id":{call_id}' in line
-	assert '"error"' not in line
-
-
-@pytest.mark.skipif(sys.platform == "win32", reason="select on pipes is POSIX-only")
-def test_live_server_answers_then_dies_when_the_package_changes(tmp_path: Path) -> None:
-	"""Drive the real stdio server over JSON-RPC: a stale package is answered, then the process
-	exits so the client sees EOF — the two contract halves the in-memory transport cannot
-	exercise (its exit is faked and it has no ``to_thread`` writer hop)."""
-	(tmp_path / "tasks.py").write_text("from camas import Task\nlint = Task('echo hi')\n")
-	scratch = tmp_path / "scratch"
-	scratch.mkdir()
-	bootstrap_pointing_camas_file_at_owned_scratch_dir = (
-		"import camas, pathlib, sys; "
-		"scratch = pathlib.Path(sys.argv[1]); "
-		"(scratch / '__init__.py').write_text(''); "
-		"camas.__file__ = str(scratch / '__init__.py'); "
-		"from camas.mcp.serve import serve_stdio; serve_stdio(sys.argv[2:])"
-	)
-	server = subprocess.Popen(
-		[
-			sys.executable,
-			"-c",
-			bootstrap_pointing_camas_file_at_owned_scratch_dir,
-			str(scratch),
-			"--plain",
-		],
-		cwd=tmp_path,
-		stdin=subprocess.PIPE,
-		stdout=subprocess.PIPE,
-		stderr=subprocess.PIPE,
-		text=True,
-		bufsize=1,
-	)
-	assert server.stdin is not None
-	assert server.stdout is not None
-	assert server.stderr is not None
-	stderr_chunks: list[bytes] = []
-	stderr_fd = server.stderr.fileno()
-
-	def drain() -> None:
-		for chunk in iter(lambda: os.read(stderr_fd, 4096), b""):
-			stderr_chunks.append(chunk)  # pragma: no cover  # noqa: PERF402
-
-	threading.Thread(target=drain, daemon=True).start()
-	try:
-		server.stdin.write(
-			'{"jsonrpc":"2.0","id":0,"method":"initialize","params":'
-			'{"protocolVersion":"2024-11-05","capabilities":{},'
-			'"clientInfo":{"name":"t","version":"1"}}}\n'
-		)
-		server.stdin.flush()
-		assert '"id":0' in _readline(server, stderr_chunks=stderr_chunks)
-		for call_id in (1, 2):
-			_send_rpc(server, call_id)
-			_read_rpc(server, call_id, stderr_chunks)
-		probe = scratch / "_stale_probe.py"
-		# send call 3 before the probe file exists so an early fire still sees an unchanged package
-		_send_rpc(server, 3)
-		probe.write_text("")
-		try:
-			with suppress(_ServerEofError):  # pragma: no cover  # the exit raced call 3's flush
-				_read_rpc(server, 3, stderr_chunks)
-			try:
-				_send_rpc(server, 4)
-				_read_rpc(server, 4, stderr_chunks)
-			except (BrokenPipeError, _ServerEofError):  # pragma: no cover  # the exit already fired
-				pass
-			server.wait(timeout=15)
-		finally:
-			probe.unlink(missing_ok=True)
-	finally:
-		if server.poll() is None:
-			server.kill()  # pragma: no cover  # only a wedged server takes this
-		server.wait()
-		server.stdin.close()
-		server.stdout.close()
-		server.stderr.close()
-	assert server.returncode == 0
 
 
 def _write(server: subprocess.Popen[str], message: dict[str, Any]) -> None:

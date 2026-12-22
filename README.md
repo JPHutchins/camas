@@ -50,6 +50,7 @@ A task runner with parallel execution, matrix expansion, MCP, and pluggable outp
   - [The MCP server](#the-mcp-server)
   - [Claude Code setup](#claude-code-setup)
   - [Fix and gate hooks](#fix-and-gate-hooks)
+  - [Subagents and worktrees](#subagents-and-worktrees)
   - [Agents on the CLI](#agents-on-the-cli)
   - [Structured diagnostics](#structured-diagnostics)
 - [Project layout](#project-layout)
@@ -985,14 +986,14 @@ The MCP client starts the MCP server with the `camas mcp` entrypoint and refresh
 
 ### Claude Code setup
 
-camas enhances Claude Code by enabling agent-driven static analysis loops. `camas mcp init --claude` writes the whole setup: `.mcp.json`, two `Stop` hooks, three camas-fixer subagents, and the `gate` skill.
+camas enhances Claude Code by enabling agent-driven static analysis loops. `camas mcp init --claude` writes the whole setup: `.mcp.json`, the hooks, three camas-fixer subagents, and the `gate` skill.
 
 Your agent's defaults can differ from your own by configuring them: `_ = Config(agent=Claude(fix=..., check=..., default=...))`
 
 <hr>
 <details><summary>Reference</summary>
 
-- [Fix and gate hooks](#fix-and-gate-hooks): what the two hooks do
+- [Fix and gate hooks](#fix-and-gate-hooks) and [Subagents and worktrees](#subagents-and-worktrees): what the hooks do
 - [Standalone `tasks.py` (PEP 723)](#standalone-taskspy-pep-723): the header the pin follows
 - The files init writes: the [`gate` skill](https://github.com/JPHutchins/camas/blob/main/src/camas/main/claude_gate_skill.md) and the camas-fixer subagents ([lint, Haiku](https://github.com/JPHutchins/camas/blob/main/src/camas/main/claude_agent_lint_haiku.md); [lint, Sonnet](https://github.com/JPHutchins/camas/blob/main/src/camas/main/claude_agent_lint_sonnet.md); [tests](https://github.com/JPHutchins/camas/blob/main/src/camas/main/claude_agent_test_fixer.md))
 - Claude Code: [hooks](https://code.claude.com/docs/en/hooks), [subagents](https://code.claude.com/docs/en/sub-agents), [skills](https://code.claude.com/docs/en/skills)
@@ -1004,7 +1005,7 @@ Your agent's defaults can differ from your own by configuring them: `_ = Config(
 
 Think of the fix hook as "format and fix on save" for your agent. At the end of each turn, it applies your deterministic formatters and lint fixers so that your agent never needs to think about it.
 
-camas also initializes an async "nudge". It runs `camas mcp gate --under 5s --nudge`, which may reveal static analysis reports that could not be resolved automatically. The agent may choose to deploy fixer subagents scoped to `--paths` slices of the file tree, or reason about the reports itself.
+camas also initializes an async "nudge". It runs the gate with a 5 second budget, which may reveal static analysis reports that could not be resolved automatically. The agent may choose to deploy fixer subagents scoped to `--paths` slices of the file tree, or reason about the reports itself.
 
 In this way, the agent is supercharged by a tight static analysis loop as it works, rather than needing to fix everything at the end, or worse, after CI fails!
 
@@ -1016,6 +1017,26 @@ In this way, the agent is supercharged by a tight static analysis loop as it wor
 - [Time budget](#time-budget): the `--under` behind the nudge
 - [MCP tools](#mcp-tools): `camas_gate` and `camas_fix`
 - [Claude Code: hooks](https://code.claude.com/docs/en/hooks): `Stop`, `async`, and `asyncRewake`
+
+</details>
+<hr>
+
+### Subagents and worktrees
+
+A subagent that works in its own git worktree gets its own gate, and it can't report back on a red one without first seeing the diagnostics. A check whose tool isn't installed doesn't hold it back.
+
+Its MCP calls run in that worktree. camas starts there the way your `.mcp.json` starts it, with each `PATH` entry inside your checkout replaced by the same directory in the worktree. If that worktree has no camas to start, the call is an error that asks for its environment to be created.
+
+A subagent that shares your checkout is gated on the files that it edited. Before that gate, only the fix commands that take `{paths}` run. A check that takes no paths still covers the whole tree.
+
+Every MCP tool also takes a `root`, the path of any worktree of the repository.
+
+<hr>
+<details><summary>Reference</summary>
+
+- [Fix and gate hooks](#fix-and-gate-hooks): the same loop for the main agent
+- [MCP tools](#mcp-tools): `root` and `camas_gate`
+- Claude Code: [worktrees](https://code.claude.com/docs/en/worktrees) and [`SubagentStop`](https://code.claude.com/docs/en/hooks#subagentstop)
 
 </details>
 <hr>
@@ -2457,26 +2478,37 @@ camas mcp — serve this project's tasks to AI agents over the Model Context Pro
 
 Usage:
   camas mcp [--plain]        run the MCP stdio server (rich output by default)
+    [--root DIR]
   camas mcp init [--claude]  write this project's .mcp.json entry for the camas server;
     [--launcher uv|uvx|camas]  with --claude also configure Claude Code: .mcp.json +
-                              the Stop hooks (fix + async nudge) + the tiered
+                              the Stop hooks (fix + async nudge) + the subagent hooks
+                              (PreToolUse: a camas tool acts on its caller's worktree;
+                              SubagentStop: gate the subagent's work) + the tiered
                               camas-fixer agents + gate skill; --launcher forces
                               the launch strategy instead of auto-detecting
   camas mcp fix [--paths P]… run the registered agent fix node (Config.agent.fix) over the
-                              changed paths (--paths, else a piped PostToolBatch event; a Stop
+    [--root DIR]              changed paths (--paths, else a piped PostToolBatch event; a Stop
                               event names none, so the whole tree) — the Stop fix hook;
                               no-op if unregistered
   camas mcp gate [task]     run the gate once, headless and read-only — print the verdict as
     [--paths P]… [--under D]  JSON, exit 0 (continue) / 2 (block); scope to --paths or a piped
     [--jobs N] [--nudge]      PostToolBatch event; a Stop event gates the whole tree (CI +
-                              benchmark); --under takes a duration (5, 1.5s, 500ms, 2m, 1h);
-                              --nudge waits for the Stop fix, then emits the async Stop-hook
+    [--nudge-exit N]          benchmark); --under takes a duration (5, 1.5s, 500ms, 2m, 1h);
+    [--root DIR]              --nudge waits for the Stop fix, then emits the async Stop-hook
                               nudge text instead of the JSON verdict — at most once per prompt,
-                              and exit 0 (no rewake) when no check node or camas[mcp] is missing
+                              after any other nudge of this checkout, and exit 0 (no rewake) when
+                              no check node or camas[mcp] is missing; --nudge-exit is the exit code
+                              that wakes the agent (default 2)
+
+A piped hook event's cwd picks the git worktree that fix and gate act on. On a Stop event, fix and
+gate --nudge do nothing while a subagent is still working in that checkout: Claude Code sends
+another Stop after it finishes.
 
 Options:
   --rich        accepted for back-compat; rich output is the default
   --plain       disable rich output (opt out of the 2025-11-25 tool fields)
+  --root DIR    the project directory (default: $CAMAS_PROJECT_DIR, else $CLAUDE_PROJECT_DIR,
+                else the current directory)
   -h, --help    show this help
 ```
 

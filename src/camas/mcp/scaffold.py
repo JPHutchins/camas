@@ -4,30 +4,37 @@
 from __future__ import annotations
 
 import json
-import re
 import shlex
 import shutil
 import sys
 from importlib.metadata import version
 from pathlib import Path
-from typing import TYPE_CHECKING, Any, Final, Literal, cast
+from typing import TYPE_CHECKING, Any, Final, Literal, TypeAlias, cast
 
 if sys.version_info >= (3, 11):
 	from typing import assert_never
 else:  # pragma: no cover
 	from typing_extensions import assert_never
 
-from pydantic import BaseModel, ConfigDict, Field, ValidationError
+from pydantic import ValidationError
 
+from ..core.project import search_path
 from ..core.timings import ensure_camas_dir
 from ..v0.config import DEFAULT_CAMAS_DIR
 from .environment import local_camas, local_environment
 from .gitignore import warn_uncommittable
+from .hooks_file import (
+	HOOK_TOOL,
+	SettingsFile,
+	fix_command,
+	nudge_command,
+	with_camas_groups,
+)
+from .versions import installed_version_spec, outdated_project_error
 
 if TYPE_CHECKING:
-	from collections.abc import Mapping
-
 	from .environment import LocalEnvironment
+	from .hooks_file import Group
 
 SERVER_NAME: Final = "camas"
 MCP_JSON_PATH: Final = Path(".mcp.json")
@@ -35,35 +42,14 @@ SETTINGS_PATH: Final = Path(".claude/settings.json")
 AGENT_DIR: Final = Path(".claude/agents")
 SKILL_PATH: Final = Path(".claude/skills/gate/SKILL.md")
 
-Launcher = Literal["uv", "uvx", "camas"]
+Launcher: TypeAlias = Literal["uv", "uvx", "camas"]
 LAUNCHERS: Final[tuple[Launcher, ...]] = ("uv", "uvx", "camas")
-
-_RELEASE_VERSION_RE: Final = re.compile(r"\d+(?:\.\d+)*")
-
-
-class HookCommand(BaseModel):
-	model_config = ConfigDict(extra="allow")
-
-	type: Literal["command"]
-	command: str
-
-
-class HookGroup(BaseModel):
-	model_config = ConfigDict(extra="allow")
-
-	hooks: list[HookCommand]
-	matcher: str = ""
-
-
-class SettingsFile(BaseModel):
-	model_config = ConfigDict(extra="allow")
-
-	hooks: dict[str, list[HookGroup]] = Field(default_factory=dict)
 
 
 def tasks_py_path() -> Path | None:
-	cwd = Path.cwd()
-	return next((d / "tasks.py" for d in (cwd, *cwd.parents) if (d / "tasks.py").is_file()), None)
+	return next(
+		(d / "tasks.py" for d in search_path(Path.cwd()) if (d / "tasks.py").is_file()), None
+	)
 
 
 def pep723_tasks_py_in_cwd() -> Path | None:
@@ -176,17 +162,6 @@ def write_mcp_json(argv: list[str], *, launcher: Launcher | None = None) -> int:
 	return 0
 
 
-def installed_version_spec(installed: str) -> str:
-	"""
-	>>> installed_version_spec("0.1.18")
-	'camas[mcp]==0.1.18'
-
-	>>> installed_version_spec("0.1.22.dev3+g09f0fca")
-	'camas[mcp]'
-	"""
-	return f"camas[mcp]=={installed}" if _RELEASE_VERSION_RE.fullmatch(installed) else "camas[mcp]"
-
-
 def uvx_spec(pin: str | None) -> str:
 	return pin if pin is not None else installed_version_spec(version("camas"))
 
@@ -248,8 +223,7 @@ def no_launcher_error(target: str, launcher: Launcher | None) -> str:
 
 
 def uv_project_root() -> Path | None:
-	cwd = Path.cwd()
-	return next((d for d in (cwd, *cwd.parents) if (d / "uv.lock").is_file()), None)
+	return next((d for d in search_path(Path.cwd()) if (d / "uv.lock").is_file()), None)
 
 
 def camas_note(environment: LocalEnvironment | None) -> str:
@@ -302,55 +276,7 @@ def launch_command_str(*, pin: str | None = None, launcher: Launcher | None = No
 	return shlex.join((cmd, *args))
 
 
-def _object_list(value: object) -> list[dict[str, Any]]:
-	return cast("list[dict[str, Any]]", value) if isinstance(value, list) else []
-
-
-_CAMAS_HOOK_RE: Final = re.compile(r"\bmcp (?:fix|gate)\b")
-
-
-def _is_camas_hook(command: str) -> bool:
-	return _CAMAS_HOOK_RE.search(command) is not None
-
-
-def _kept_hooks(group: dict[str, Any]) -> list[dict[str, Any]]:
-	return [
-		h for h in _object_list(group.get("hooks")) if not _is_camas_hook(cast("str", h["command"]))
-	]
-
-
-def _swept_event(groups: object) -> list[dict[str, Any]]:
-	return [
-		{**g, "hooks": remaining} for g in _object_list(groups) if (remaining := _kept_hooks(g))
-	]
-
-
-def _with_camas_hooks(
-	raw: dict[str, Any], groups_by_event: Mapping[str, list[dict[str, Any]]]
-) -> dict[str, Any]:
-	hooks = raw.get("hooks")
-	hooks_dict: dict[str, Any] = cast("dict[str, Any]", hooks) if isinstance(hooks, dict) else {}
-	swept: dict[str, Any] = {
-		event: groups
-		for event in hooks_dict
-		if (groups := _swept_event(hooks_dict[event])) or event in groups_by_event
-	}
-	return {
-		**raw,
-		"hooks": {
-			**swept,
-			**{
-				event: [*swept.get(event, ()), *new_groups]
-				for event, new_groups in groups_by_event.items()
-			},
-		},
-	}
-
-
-STOP_NUDGE_UNDER: Final = "5s"
-
-
-def write_hooks(argv: list[str], *, quiet: bool = False, launcher: Launcher | None = None) -> int:
+def write_hooks(argv: list[str], *, launcher: Launcher | None = None) -> int:
 	settings_path = Path.cwd() / SETTINGS_PATH
 	try:
 		raw: object = json.loads(settings_path.read_text(encoding="utf-8"))
@@ -372,33 +298,29 @@ def write_hooks(argv: list[str], *, quiet: bool = False, launcher: Launcher | No
 	if launch_str is None:
 		print(no_launcher_error("portable hooks", launcher), file=sys.stderr)
 		return 2
-	fix_command = f"{launch_str} fix || exit 0"
-	fix_hook: dict[str, Any] = {"type": "command", "command": fix_command}
-	nudge_command = f"{launch_str} gate --under {STOP_NUDGE_UNDER} --nudge"
-	nudge_hook: dict[str, Any] = {
-		"type": "command",
-		"command": nudge_command,
-		"async": True,
-		"asyncRewake": True,
-	}
+	settings: Final = cast("dict[str, object]", raw)
 	settings_path.parent.mkdir(parents=True, exist_ok=True)
 	settings_path.write_text(
 		dumps_prettier(
-			_with_camas_hooks(
-				cast("dict[str, Any]", raw),
-				{"Stop": [{"hooks": [fix_hook, nudge_hook]}]},
-			)
+			{
+				**settings,
+				"hooks": with_camas_groups(
+					cast("dict[str, list[Group]]", settings.get("hooks", {})),
+					launch_str,
+					server=SERVER_NAME,
+				),
+			}
 		)
 		+ "\n",
 		encoding="utf-8",
 	)
-	if not quiet:
-		print(
-			f"Wrote the camas Stop hooks to {settings_path}\n"
-			f"  Stop (fix):         {fix_command}\n"
-			f"  Stop (async nudge): {nudge_command}\n"
-			f"\nReload Claude Code for the hooks to take effect."
-		)
+	print(
+		f"Wrote the camas hooks to {settings_path}\n"
+		f"  PreToolUse:         {HOOK_TOOL} notes which checkout calls a camas tool\n"
+		f"  SubagentStop:       {HOOK_TOOL} gates a subagent's work before it hands back\n"
+		f"  Stop (fix):         {fix_command(launch_str)}\n"
+		f"  Stop (async nudge): {nudge_command(launch_str)}"
+	)
 	return 0
 
 
@@ -433,10 +355,19 @@ def write_agent_skill_templates() -> None:
 
 
 def write_claude(argv: list[str], *, launcher: Launcher | None = None) -> int:
+	launch: Final = launch_command(pin=resolve_pin(), launcher=launcher)
+	outdated: Final = (
+		outdated_project_error(launch, uv_root=uv_project_root() or Path.cwd(), launcher=launcher)
+		if launch is not None
+		else None
+	)
+	if outdated is not None:
+		print(outdated, file=sys.stderr)
+		return 2
 	rc = write_mcp_json(argv, launcher=launcher)
 	if rc != 0:
 		return rc
-	rc = write_hooks(argv, quiet=True, launcher=launcher)
+	rc = write_hooks(argv, launcher=launcher)
 	if rc != 0:
 		return rc
 	write_agent_skill_templates()

@@ -6,6 +6,7 @@ from __future__ import annotations
 import ast
 import inspect
 import pkgutil
+import subprocess
 import sys
 import types
 from dataclasses import dataclass, field
@@ -15,10 +16,11 @@ from typing import TYPE_CHECKING
 import pytest
 
 from camas import Config
-from camas.core.timings import Observed
+from camas.core.timings import CacheKey, Observed, load
 from camas.effect.status import Status
 from camas.effect.summary import Summary
 from camas.effect.termtree import Termtree
+from camas.effect.timings import Timings
 from camas.main.effects import (
 	available_effects,
 	default_effect_names,
@@ -35,6 +37,8 @@ from camas.main.effects import (
 	signature_fields,
 )
 from camas.main.mypyc import MISSING
+
+from ..repositories import add_worktree
 
 if TYPE_CHECKING:
 	from collections.abc import Iterator
@@ -289,6 +293,36 @@ def test_default_omits_timings_under_github(tmp_path: Path) -> None:
 def test_default_omits_timings_without_camas(tmp_path: Path) -> None:
 	out = resolve_default_effects(Config(), github=False, base=tmp_path)
 	assert [type(e).__name__ for e in out] == ["Termtree"]
+
+
+def test_default_adds_timings_in_a_linked_worktree_when_the_main_one_has_camas(
+	repository: Path, tmp_path: Path
+) -> None:
+	linked = add_worktree(repository, tmp_path / "linked") / "project"
+	assert [
+		type(e).__name__ for e in resolve_default_effects(Config(), github=False, base=linked)
+	] == ["Termtree"]
+	(repository / "project" / ".camas").mkdir()
+	timings = resolve_default_effects(Config(), github=False, base=linked)[-1]
+	assert isinstance(timings, Timings)
+	assert timings.camas_dir == linked / ".camas"
+
+
+def test_a_cli_run_in_a_linked_worktree_records_into_the_main_worktree(
+	repository: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+	monkeypatch.delenv("GITHUB_ACTIONS", raising=False)
+	linked = add_worktree(repository, tmp_path / "linked") / "project"
+	(linked / "tasks.py").write_text(
+		"import sys\nfrom camas import Task\nleaf = Task((sys.executable, '-c', ''), name='leaf')\n",
+		encoding="utf-8",
+	)
+	(repository / "project" / ".camas").mkdir()
+	subprocess.run([sys.executable, "-m", "camas", "leaf"], cwd=linked, check=True)
+	recorded = load(repository / "project" / ".camas")
+	assert set(recorded) == {CacheKey("leaf", 0)}
+	assert recorded[CacheKey("leaf", 0)].samples == 1
+	assert not (linked / ".camas").exists()
 
 
 def test_default_omits_timings_without_base() -> None:

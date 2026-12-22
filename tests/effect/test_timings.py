@@ -12,9 +12,11 @@ import pytest
 from camas import Parallel, Sequential, Task
 from camas.core import timings
 from camas.effect.timings import Timings
-from camas.v0.completion import Finished, Skipped
+from camas.v0.completion import Finished, Skipped, Stopped
 from camas.v0.leaf_state import LeafState, Waiting
 from camas.v0.task_event import CompletedEvent, StartedEvent, TaskEvent
+
+from ..repositories import add_worktree
 
 if TYPE_CHECKING:
 	from pathlib import Path
@@ -195,3 +197,26 @@ def test_a_leaf_named_empty_records_nothing_rather_than_something_unreadable(
 	]
 	asyncio.run(drive(Timings(camas_dir=tmp_path), Parallel(blank, named, name="grp"), events))
 	assert timings.load(tmp_path) == {cache_key("real"): timings.TaskTiming(0.3, 1)}
+
+
+@pytest.mark.parametrize("ended", [Finished(1, 0.3, ()), Stopped(130, 0.3, ())])
+@pytest.mark.parametrize("known", [(), (timings.Observation(cache_key("pytest"), 60.0, True),)])
+@pytest.mark.parametrize("identities", [None, (cache_key("pytest"),)])
+async def test_a_fast_failure_in_a_linked_worktree_changes_no_shared_estimate(
+	repository: Path,
+	tmp_path: Path,
+	ended: Finished | Stopped,
+	known: tuple[timings.Observation, ...],
+	identities: tuple[timings.CacheKey, ...] | None,
+) -> None:
+	main = repository / ".camas"
+	main.mkdir()
+	timings.record(main, known)
+	before = timings.load(main)
+	linked = add_worktree(repository, tmp_path / "linked") / ".camas"
+	leaf = _task("pytest")
+	events: list[TaskEvent] = [StartedEvent(leaf, 0, TS), CompletedEvent(leaf, 0, ended, TS)]
+	await drive(Timings(linked, identities=identities), leaf, events)
+	assert timings.load(main) == before
+	await drive(Timings(main, identities=identities), leaf, events)
+	assert timings.load(main) != before

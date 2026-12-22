@@ -157,11 +157,8 @@ def test_to_changed_drops_blank_entries(tmp_path: Path) -> None:
 	assert to_changed(["", "a.py"], tmp_path) == ("a.py",)
 
 
-def test_to_changed_splits_comma_separated_entries(tmp_path: Path) -> None:
-	"""#132: one comma-joined entry scopes identically to the same paths passed separately, so
-	``--paths a,b`` matches across every entrypoint that routes through ``to_changed``."""
-	assert to_changed(["a.py,b.py"], tmp_path) == ("a.py", "b.py")
-	assert to_changed(["a.py,b.py"], tmp_path) == to_changed(["a.py", "b.py"], tmp_path)
+def test_to_changed_takes_each_path_as_it_is(tmp_path: Path) -> None:
+	assert to_changed(["a.py,b.py", " c.py"], tmp_path) == ("a.py,b.py", " c.py")
 
 
 def test_when_prefix_gates_tokenless_command() -> None:

@@ -42,6 +42,7 @@ from ..tasks import (
 	reject_reserved_names,
 )
 from .errors import ProjectLoadError
+from .modules import evict_project_modules
 from .rebase import rebase_command, rebase_tree
 
 if TYPE_CHECKING:
@@ -276,6 +277,8 @@ def _compose_scope(
 
 
 def load_scope(path: Path, *, seen: frozenset[Path] = frozenset()) -> LoadOk:
+	if not seen:
+		evict_project_modules(path.parent)
 	return _compose_scope(
 		runpy.run_path(str(path)),
 		path,

@@ -9,18 +9,27 @@ from __future__ import annotations
 import io
 import json
 import os
+import shlex
 import time
 from typing import TYPE_CHECKING
 
 import pytest
 
 from camas.core import timings
+from camas.core.exclusive import exclusive
 from camas.core.hook_event import HookEvent, event_from_stdin
-from camas.core.timings import CacheKey
+from camas.core.timings import CacheKey, Observation
 from camas.mcp import serve, wire
 
 if TYPE_CHECKING:
 	from pathlib import Path
+
+
+@pytest.fixture(autouse=True)
+def no_ambient_project_or_event(monkeypatch: pytest.MonkeyPatch) -> None:
+	for name in ("CAMAS_PROJECT_DIR", "CLAUDE_PROJECT_DIR"):
+		monkeypatch.delenv(name, raising=False)
+	monkeypatch.setattr("sys.stdin", io.StringIO(""))
 
 
 @pytest.fixture(autouse=True)
@@ -45,7 +54,6 @@ _TASKS = (
 
 
 def _chdir_project(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, marker: str) -> None:
-	monkeypatch.delenv("CLAUDE_PROJECT_DIR", raising=False)
 	monkeypatch.chdir(tmp_path)
 	(tmp_path / "tasks.py").write_text(_TASKS.format(marker=marker))
 
@@ -55,6 +63,12 @@ def test_parse_gate_args() -> None:
 		["check", "--paths", "a.py", "--paths", "b.py", "--under", "5", "--jobs", "2"]
 	)
 	assert args == serve.GateArgs(task="check", paths=("a.py", "b.py"), under=5.0, jobs=2)
+	assert serve.parse_gate_args(["--paths", "a.py, b.py", "--paths", "c.py"]).paths == (
+		"a.py",
+		"b.py",
+		"c.py",
+	)
+	assert serve.parse_gate_args(["--paths", ""]).paths == ("",)
 
 
 def test_parse_gate_args_defaults() -> None:
@@ -74,12 +88,39 @@ def test_parse_gate_args_nudge_flag() -> None:
 	assert serve.parse_gate_args([]).nudge is False
 
 
+def test_parse_gate_args_nudge_exit_and_root() -> None:
+	args = serve.parse_gate_args(["--nudge", "--nudge-exit", "3", "--root", "../other"])
+	assert (args.nudge_exit, args.root) == (3, "../other")
+	assert serve.parse_gate_args(["--nudge"]).nudge_exit == 2
+
+
 def test_rerun_command() -> None:
-	rerun = wire.GateRerun(task="check", paths=("a.py", "b.py"), under=5.0)
-	assert (
-		serve.rerun_command(rerun) == "camas mcp gate check --paths a.py --paths b.py --under 5.0"
+	rerun = wire.GateRerun(root="/a b", task="check", paths=("a.py", "b.py"), under=5.0)
+	assert serve.rerun_command(rerun) == (
+		"camas mcp gate check --root '/a b' --paths a.py --paths b.py --under 5.0"
 	)
-	assert serve.rerun_command(wire.GateRerun()) == "camas mcp gate"
+	assert serve.rerun_command(wire.GateRerun(root="/a")) == "camas mcp gate --root /a"
+
+
+def test_rerun_command_widens_to_the_project_for_a_name_the_flag_would_split() -> None:
+	rerun = wire.GateRerun(root="/a", paths=("a,b.py", "c.py"))
+	assert serve.rerun_command(rerun) == "camas mcp gate --root /a"
+
+
+def test_the_rerun_command_gates_the_same_checkout_from_another_one(
+	tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+	red, green = tmp_path / "red", tmp_path / "green"
+	for directory, content in ((red, "FIXME"), (green, "ok")):
+		directory.mkdir()
+		_chdir_project(directory, monkeypatch, "FIXME")
+		(directory / "sample.py").write_text(content)
+	assert serve.gate_cli(["--root", str(red), "--paths", "sample.py"]) == 2
+	rerun = wire.GateResponse.model_validate_json(capsys.readouterr().out).rerun
+	command = shlex.split(serve.rerun_command(rerun))
+	assert command[:3] == ["camas", "mcp", "gate"]
+	assert serve.gate_cli(command[3:]) == 2
+	assert wire.GateResponse.model_validate_json(capsys.readouterr().out).rerun == rerun
 
 
 def test_gate_cli_green(
@@ -100,7 +141,6 @@ def test_gate_cli_anchors_leaf_cwd_to_tasks_dir_from_subdir(
 	"""Invoked from a child cwd, the leaf spawns in the resolved tasks.py directory (the rebasing
 	frame), not the process cwd — matching the MCP server's ``base_for``.
 	"""
-	monkeypatch.delenv("CLAUDE_PROJECT_DIR", raising=False)
 	root = tmp_path.resolve()
 	script = (
 		"import pathlib, sys; "
@@ -134,7 +174,6 @@ def test_gate_cli_unfilled_required_axis_blocks(
 ) -> None:
 	"""A check node with an empty-value matrix axis would expand to zero leaves and false-green;
 	the gate errors to stderr and blocks (exit 2) rather than reporting a green continue."""
-	monkeypatch.delenv("CLAUDE_PROJECT_DIR", raising=False)
 	monkeypatch.chdir(tmp_path)
 	(tmp_path / "tasks.py").write_text(
 		"from camas import Config, Parallel, Task\n"
@@ -178,7 +217,7 @@ def test_nudge_text_quotes_diagnostics() -> None:
 				name="lint", exit_code=1, output_kind="raw", payload="x", truncated=True
 			),
 		),
-		rerun=wire.GateRerun(),
+		rerun=wire.GateRerun(root="."),
 	)
 	text = serve.nudge_text(resp)
 	assert "lint (exit 1, raw)" in text
@@ -205,7 +244,6 @@ def test_gate_cli_nudge_fix_only_project_exits_zero(
 	"""A fix-only project has nothing to gate — the async Stop hook must not rewake the agent
 	over a configuration state (the harness rewake-loop regression).
 	"""
-	monkeypatch.delenv("CLAUDE_PROJECT_DIR", raising=False)
 	monkeypatch.chdir(tmp_path)
 	(tmp_path / "tasks.py").write_text(_FIX_ONLY_TASKS)
 	assert serve.gate_cli(["--nudge"]) == 0
@@ -248,7 +286,6 @@ def test_gate_cli_nudge_waits_for_the_stop_fix_before_it_checks(
 def test_gate_cli_nudge_load_error_exits_zero(
 	tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
 ) -> None:
-	monkeypatch.delenv("CLAUDE_PROJECT_DIR", raising=False)
 	monkeypatch.chdir(tmp_path)
 	(tmp_path / "tasks.py").write_text("raise ValueError('boom')\n")
 	assert serve.gate_cli(["--nudge"]) == 0
@@ -287,6 +324,34 @@ def test_gate_cli_nudge_honors_stop_hook_active(
 	assert capsys.readouterr().err == ""
 
 
+def test_gate_cli_nudge_does_nothing_while_a_subagent_shares_the_checkout(
+	tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+	_chdir_project(tmp_path, monkeypatch, "FIXME")
+	(tmp_path / "sample.py").write_text("FIXME\n")
+	event = _stop_event(
+		"p-1", background_tasks=[{"id": "a1", "type": "subagent", "status": "running"}]
+	)
+	monkeypatch.setattr("sys.stdin", io.StringIO(event))
+	assert serve.gate_cli(["--nudge"]) == 0
+	assert capsys.readouterr().err == ""
+	monkeypatch.setattr("sys.stdin", io.StringIO(event))
+	assert serve.gate_cli([]) == 2
+
+
+def test_gate_cli_nudge_gives_up_when_its_turn_never_comes(
+	tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+	_chdir_project(tmp_path, monkeypatch, "FIXME")
+	monkeypatch.setattr(serve, "SETTLE_WAIT_S", 0.01)
+	(tmp_path / "sample.py").write_text("FIXME\n")
+	with exclusive(f"nudge {tmp_path.resolve()}") as held:
+		assert held
+		assert serve.gate_cli(["--paths", "sample.py", "--nudge"]) == 0
+		assert capsys.readouterr().err == ""
+	assert serve.gate_cli(["--paths", "sample.py", "--nudge"]) == 2
+
+
 def test_gate_cli_nudge_invalid_utf8_marker_allows_nudge(
 	tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
 ) -> None:
@@ -300,7 +365,7 @@ def test_gate_cli_nudge_invalid_utf8_marker_allows_nudge(
 	monkeypatch.setattr("sys.stdin", io.StringIO(_stop_event("p-1")))
 	assert serve.gate_cli(["--nudge"]) == 2
 	capsys.readouterr()
-	(marker,) = tuple(marker_dir.iterdir())
+	(marker,) = marker_dir.glob(f"{serve.NUDGE_MARKER_PREFIX}*")
 	marker.write_bytes(b"\xff\xfe")
 	monkeypatch.setattr("sys.stdin", io.StringIO(_stop_event("p-1")))
 	assert serve.gate_cli(["--nudge"]) == 2
@@ -323,7 +388,7 @@ def test_gate_cli_nudge_empty_session_id_writes_no_shared_marker(
 	)
 	assert serve.gate_cli(["--nudge"]) == 2
 	assert "camas-lint-fixer-haiku" in capsys.readouterr().err
-	assert list(marker_dir.iterdir()) == []
+	assert not list(marker_dir.glob(f"{serve.NUDGE_MARKER_PREFIX}*"))
 
 
 def test_prune_stale_nudge_markers_removes_only_stale(
@@ -360,7 +425,7 @@ def test_nudge_text_without_diagnostics() -> None:
 	resp = wire.GateResponse(
 		decision="block",
 		residual_class="needs_reasoning",
-		rerun=wire.GateRerun(),
+		rerun=wire.GateRerun(root="."),
 	)
 	text = serve.nudge_text(resp)
 	assert "not green" in text
@@ -383,16 +448,25 @@ def test_gate_cli_reads_stdin_event(
 def test_gate_cli_no_check_node_errors(
 	tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
 ) -> None:
-	monkeypatch.delenv("CLAUDE_PROJECT_DIR", raising=False)
 	monkeypatch.chdir(tmp_path)
 	assert serve.gate_cli([]) == 2
 	assert "no check node" in capsys.readouterr().err
 
 
+@pytest.mark.parametrize(("flags", "code"), [((), 2), (("--nudge", "--nudge-exit", "3"), 0)])
+def test_gate_cli_refuses_a_root_that_is_not_a_directory(
+	tmp_path: Path, capsys: pytest.CaptureFixture[str], flags: tuple[str, ...], code: int
+) -> None:
+	root = tmp_path / "missing"
+	assert serve.gate_cli(["--root", str(root), *flags]) == code
+	captured = capsys.readouterr()
+	assert captured.out == ""
+	assert captured.err == f"camas mcp gate: --root {root}: not a directory\n"
+
+
 def test_gate_cli_load_error(
 	tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
 ) -> None:
-	monkeypatch.delenv("CLAUDE_PROJECT_DIR", raising=False)
 	monkeypatch.chdir(tmp_path)
 	(tmp_path / "tasks.py").write_text("raise ValueError('boom')\n")
 	assert serve.gate_cli([]) == 2
@@ -402,7 +476,6 @@ def test_gate_cli_load_error(
 def test_gate_cli_load_error_skew_hints_cli_fallback(
 	tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
 ) -> None:
-	monkeypatch.delenv("CLAUDE_PROJECT_DIR", raising=False)
 	monkeypatch.chdir(tmp_path)
 	(tmp_path / "tasks.py").write_text(
 		"# /// script\n# dependencies = [\"camas==999.0.0\"]\n# ///\nraise ValueError('boom')\n"
@@ -431,7 +504,7 @@ def test_gate_text_marks_truncated_diagnostic() -> None:
 				name="lint", exit_code=1, output_kind="raw", payload="x", truncated=True
 			),
 		),
-		rerun=wire.GateRerun(),
+		rerun=wire.GateRerun(root="."),
 	)
 	text = serve.gate_text(resp)
 	assert "… earlier output truncated" in text
@@ -499,7 +572,6 @@ def test_gate_cli_dry_run_shows_plan(
 def test_gate_cli_dry_run_no_match(
 	tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
 ) -> None:
-	monkeypatch.delenv("CLAUDE_PROJECT_DIR", raising=False)
 	monkeypatch.chdir(tmp_path)
 	(tmp_path / "tasks.py").write_text(
 		"from camas import Config, Task\n"
@@ -522,12 +594,14 @@ _BUDGET_TASKS = (
 def test_gate_cli_dry_run_under_excludes_over_budget_leaf(
 	tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
 ) -> None:
-	monkeypatch.delenv("CLAUDE_PROJECT_DIR", raising=False)
 	monkeypatch.chdir(tmp_path)
 	(tmp_path / "tasks.py").write_text(_BUDGET_TASKS)
 	camas_dir = tmp_path / ".camas"
 	camas_dir.mkdir()
-	timings.record(camas_dir, [(CacheKey("fast", 0), 0.5), (CacheKey("slow", 0), 99.0)])
+	timings.record(
+		camas_dir,
+		[Observation(CacheKey("fast", 0), 0.5, True), Observation(CacheKey("slow", 0), 99.0, True)],
+	)
 	assert serve.gate_cli(["--paths", "sample.py", "--under", "5", "--dry-run"]) == 0
 	headline, _, preview = capsys.readouterr().out.partition("Dry run")
 	assert "fast" in preview
@@ -543,7 +617,6 @@ def test_gate_cli_under_ignores_a_whole_tree_estimate(
 	over the tree must not exclude it from a scoped run, where it is cheap — it is unmeasured *at
 	this scope*, so it runs and gets measured.
 	"""
-	monkeypatch.delenv("CLAUDE_PROJECT_DIR", raising=False)
 	monkeypatch.chdir(tmp_path)
 	(tmp_path / "tasks.py").write_text(
 		"from camas import Config, Task\n"
@@ -552,7 +625,7 @@ def test_gate_cli_under_ignores_a_whole_tree_estimate(
 	)
 	camas_dir = tmp_path / ".camas"
 	camas_dir.mkdir()
-	timings.record(camas_dir, [(CacheKey("slow", 0), 99.0)])
+	timings.record(camas_dir, [Observation(CacheKey("slow", 0), 99.0, True)])
 	assert serve.gate_cli(["--paths", "sample.py", "--under", "5", "--dry-run"]) == 0
 	headline, _, preview = capsys.readouterr().out.partition("Dry run")
 	assert "slow" in preview
@@ -562,7 +635,6 @@ def test_gate_cli_under_ignores_a_whole_tree_estimate(
 def test_gate_cli_dry_run_under_all_over_budget(
 	tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
 ) -> None:
-	monkeypatch.delenv("CLAUDE_PROJECT_DIR", raising=False)
 	monkeypatch.chdir(tmp_path)
 	(tmp_path / "tasks.py").write_text(
 		"from camas import Config, Task\n"
@@ -571,7 +643,7 @@ def test_gate_cli_dry_run_under_all_over_budget(
 	)
 	camas_dir = tmp_path / ".camas"
 	camas_dir.mkdir()
-	timings.record(camas_dir, [(CacheKey("only", 0), 99.0)])
+	timings.record(camas_dir, [Observation(CacheKey("only", 0), 99.0, True)])
 	assert serve.gate_cli(["--paths", "sample.py", "--under", "5", "--dry-run"]) == 0
 	out = capsys.readouterr().out
 	assert "All leaves exceed the budget — nothing to run." in out
@@ -584,7 +656,6 @@ def test_gate_cli_dry_run_under_coverage_emptied_blames_the_paths_not_the_budget
 ) -> None:
 	"""Scoping is what emptied the planned tree — the preview says no leaf covers the paths,
 	not that the budget dropped the last runnable leaf, and the census agrees."""
-	monkeypatch.delenv("CLAUDE_PROJECT_DIR", raising=False)
 	monkeypatch.chdir(tmp_path)
 	(tmp_path / "tasks.py").write_text(
 		"from camas import Config, Task\n"
@@ -601,7 +672,6 @@ def test_gate_cli_dry_run_under_coverage_emptied_blames_the_paths_not_the_budget
 def test_gate_cli_dry_run_under_previews_the_dropped_plan(
 	tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
 ) -> None:
-	monkeypatch.delenv("CLAUDE_PROJECT_DIR", raising=False)
 	monkeypatch.chdir(tmp_path)
 	(tmp_path / "tasks.py").write_text(
 		"from camas import Config, Pipe, Task\n"
@@ -611,7 +681,7 @@ def test_gate_cli_dry_run_under_previews_the_dropped_plan(
 	)
 	camas_dir = tmp_path / ".camas"
 	camas_dir.mkdir()
-	timings.record(camas_dir, [(CacheKey("gen", 0), 9.0)])
+	timings.record(camas_dir, [Observation(CacheKey("gen", 0), 9.0, True)])
 	assert serve.gate_cli(["--paths", "sample.py", "--under", "5", "--dry-run"]) == 0
 	out = capsys.readouterr().out
 	assert (
@@ -637,7 +707,6 @@ def test_gate_cli_records_so_a_persistent_failure_becomes_budgetable(
 	measures it and the second can budget it out — the gate goes from blocking to green with no
 	change to the tree.
 	"""
-	monkeypatch.delenv("CLAUDE_PROJECT_DIR", raising=False)
 	monkeypatch.chdir(tmp_path)
 	(tmp_path / "tasks.py").write_text(_ALWAYS_FAILS_TASKS)
 	timings.ensure_camas_dir(tmp_path / ".camas")
@@ -649,7 +718,6 @@ def test_gate_cli_records_so_a_persistent_failure_becomes_budgetable(
 def test_gate_cli_records_nothing_when_no_leaf_ran(
 	tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-	monkeypatch.delenv("CLAUDE_PROJECT_DIR", raising=False)
 	monkeypatch.chdir(tmp_path)
 	(tmp_path / "tasks.py").write_text(
 		"from camas import Config, Task\n"
@@ -668,7 +736,6 @@ def test_gate_cli_paths_all_outside_the_repo_run_nothing(
 	gate would run the whole tree over an edit outside the repo — the opposite of what it was scoped
 	for — and nothing it checks changed, so it is green.
 	"""
-	monkeypatch.delenv("CLAUDE_PROJECT_DIR", raising=False)
 	monkeypatch.chdir(tmp_path)
 	(tmp_path / "tasks.py").write_text(_BUDGET_TASKS)
 	timings.ensure_camas_dir(tmp_path / ".camas")

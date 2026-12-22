@@ -8,6 +8,8 @@ import time
 from pathlib import Path
 from typing import TYPE_CHECKING
 
+import pytest
+
 from camas import AgentFormat, Parallel, Pipe, Sequential, Task
 from camas.core import timings
 from camas.core.completion import RunResult
@@ -28,8 +30,6 @@ from camas.core.traversal import flatten_leaves
 from camas.v0.completion import Finished
 
 if TYPE_CHECKING:
-	import pytest
-
 	from camas.v0.task import TaskNode
 
 
@@ -286,3 +286,39 @@ async def test_settle_runs_the_fix_scoped_to_the_change_and_records_it(tmp_path:
 	assert isinstance(completion, Finished)
 	assert b"".join(completion.output).strip() == b"['src/a.py']"
 	assert timings.load(tmp_path)
+
+
+def _writes(name: str, *paths: str) -> Task:
+	code = f"import pathlib, sys; pathlib.Path({name!r}).write_text(' '.join(sys.argv[1:]))"
+	return Task(("python", "-c", code, *paths), name=name, mutates=True)
+
+
+def _written(directory: Path) -> set[str]:
+	return {path.name for path in directory.iterdir()}
+
+
+@pytest.mark.parametrize(
+	("only_scoped_fixes", "ran"),
+	[(False, {"anywhere", "listed", "piped"}), (True, {"listed", "piped"})],
+)
+async def test_settle_can_leave_out_the_fixes_that_no_path_narrows(
+	tmp_path: Path, only_scoped_fixes: bool, ran: set[str]
+) -> None:
+	"""A pipe's paths are read by any one of its stages, and the others work on what it prints."""
+	fix = Sequential(
+		_writes("anywhere"),
+		Parallel(_writes("listed", "{paths}"), Pipe(Task("echo {paths}"), _writes("piped"))),
+	)
+	await settle(fix, ("a.py",), camas_dir=None, base=tmp_path, only_scoped_fixes=only_scoped_fixes)
+	assert _written(tmp_path) == ran
+	assert (tmp_path / "listed").read_text() == "a.py"
+
+
+@pytest.mark.parametrize("fix", [_writes("anywhere"), Pipe(Task("echo x"), _writes("anywhere"))])
+async def test_settle_runs_nothing_when_no_path_narrows_any_fix(
+	tmp_path: Path, fix: TaskNode
+) -> None:
+	assert (
+		await settle(fix, ("a.py",), camas_dir=None, base=tmp_path, only_scoped_fixes=True) is None
+	)
+	assert _written(tmp_path) == set()

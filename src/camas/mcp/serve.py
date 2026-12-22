@@ -15,18 +15,17 @@ import tempfile
 import textwrap
 import time
 from contextlib import redirect_stdout, suppress
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from enum import Enum
-from importlib.metadata import PackageNotFoundError, version
+from functools import partial
+from importlib.metadata import version
 from pathlib import Path
-from typing import TYPE_CHECKING, Any, Final, NamedTuple, TypeAlias
+from typing import TYPE_CHECKING, Any, Final, NamedTuple
 
 from mcp import types
 from mcp.server.lowlevel import Server
 from mcp.server.lowlevel.server import NotificationOptions
 from pydantic import AnyUrl, BaseModel, ValidationError
-
-from camas.paths import camas_package_dir
 
 from ..core import timings
 from ..core.budget import (
@@ -40,10 +39,12 @@ from ..core.budget import (
 	summary_lines,
 )
 from ..core.completion import failed
+from ..core.exclusive import exclusive
 from ..core.execution import run
 from ..core.gate import GateOutcome, run_gate, settle, strip_agent_only_pipes
 from ..core.hook_event import (
 	NO_EVENT,
+	SETTLE_WAIT_S,
 	STALE_TEMP_MAX_AGE_S,
 	HookEvent,
 	await_settled,
@@ -56,10 +57,11 @@ from ..core.matrix import (
 	override_matrix,
 	unfilled_required_axes,
 )
+from ..core.project import event_base, occupied, project_base, search_path
 from ..core.render import render_tree_lines, strip_ansi
 from ..core.scope import coverage_message, requested_but_unusable, scope_to_changed, to_changed
 from ..core.task import did_you_mean, task_label
-from ..main.argv import apply_passthrough
+from ..main.argv import apply_passthrough, parse_paths
 from ..main.command import command_name
 from ..main.compose import load_py_tasks_state
 from ..main.format import (
@@ -78,8 +80,21 @@ from ..v0.config import Config
 from ..v0.task import Task
 from . import wire
 from .catalog import command_line, to_list_response
+from .cli import parse_serve_args
 from .command import COMMAND_ANNOTATIONS, COMMAND_DESCRIPTION, command_call, command_refusal
 from .docs import to_docs_response
+from .forward import (
+	Package,
+	answer_fresh,
+	fresh_tools,
+	missing_module,
+	own_launch,
+	package_snapshot,
+	take_child_root,
+)
+from .hook import answer_hook, residual_lines
+from .hooks_file import HOOK_TOOL
+from .launch import structured
 from .result import (
 	has_failing_leaf_without_agent_format,
 	to_check_response,
@@ -88,6 +103,18 @@ from .result import (
 	to_plan_response,
 	to_run_response,
 )
+from .route import (
+	Callers,
+	Elsewhere,
+	Here,
+	Refused,
+	answer_elsewhere,
+	at,
+	destination,
+	with_root,
+	without_root,
+)
+from .versions import running_version, version_satisfies
 
 if sys.version_info >= (3, 11):
 	from typing import assert_never
@@ -100,6 +127,8 @@ if TYPE_CHECKING:
 	from ..core.budget import BudgetSummary, OverBudget
 	from ..core.completion import RunResult, TaskResult
 	from ..v0.task import TaskNode
+	from .forward import Launch
+	from .route import Destination
 
 
 class ToolName(Enum):
@@ -152,7 +181,6 @@ class Session:
 	project: TasksState
 	base: Path
 	compat: Compat
-	runs: int = 0
 	version_warning: str | None = field(default=None, init=False)
 
 	def __post_init__(self) -> None:
@@ -166,10 +194,6 @@ class Session:
 	def refresh(self) -> None:
 		self.project = resolve_project_quiet(self.base)
 		self.version_warning = check_version_pin(self.project)
-
-	def reserve_run(self) -> int:
-		self.runs += 1
-		return self.runs
 
 
 def project_source(state: TasksState) -> Path | None:
@@ -221,81 +245,20 @@ def version_skew(state: TasksState) -> VersionSkew | None:
 	return VersionSkew(running=running, spec=spec)
 
 
-def running_version() -> str | None:
-	try:
-		return version("camas")
-	except PackageNotFoundError:
-		return None
-
-
-def version_satisfies(running: str, specifier: str) -> bool:
-	for op in ("==", ">=", "<=", ">", "<"):
-		if specifier.startswith(op):
-			pinned = specifier[len(op) :].strip()
-			try:
-				return _op(op, _parse(running), _parse(pinned))
-			except ValueError:
-				return True
-	return True
-
-
-def _parse(version: str) -> tuple[int, ...]:
-	for sep in ("+", "a", "b", "rc", "dev", "post"):
-		idx = version.find(sep)
-		if idx >= 0:
-			version = version[:idx]
-	return tuple(int(p) for p in version.strip().split(".") if p)
-
-
-def _op(operator: str, a: tuple[int, ...], b: tuple[int, ...]) -> bool:
-	n = max(len(a), len(b))
-	a = a + (0,) * (n - len(a))
-	b = b + (0,) * (n - len(b))
-	if operator == "==":
-		return a == b
-	if operator == ">=":
-		return a >= b
-	if operator == "<=":
-		return a <= b
-	if operator == ">":
-		return a > b
-	return a < b
-
-
-Snapshot: TypeAlias = dict[str, str]
-
-
-def package_snapshot() -> Snapshot:
-	root = camas_package_dir()
-	snapshot: Snapshot = {}
-	for dirpath, _, filenames in os.walk(root):
-		for name in filenames:
-			if not name.endswith((".py", ".so", ".pyd")):
-				continue
-			path = Path(dirpath) / name
-			with suppress(FileNotFoundError):
-				snapshot[path.relative_to(root).as_posix()] = hashlib.sha256(
-					path.read_bytes()
-				).hexdigest()
-	return snapshot
-
-
-RELOAD_EXIT_DELAY: Final = 1.0
-
-
-def exit_for_reload() -> None:  # pragma: no cover  # the suite cannot survive its own process exit
-	os._exit(0)
-
-
 def serve_stdio(argv: list[str]) -> None:  # pragma: no cover
 	os.environ["NO_COLOR"] = "1"
-	base = project_base()
-	session = Session(
-		resolve_project_quiet(base), base, Compat(emit_structured="--plain" not in argv)
-	)
+	args = parse_serve_args(argv).args
+	child_root = take_child_root()
+	try:
+		base = child_root if child_root is not None else project_base(args.root)
+	except ValueError as e:
+		print(f"camas mcp: {e}", file=sys.stderr)
+		sys.exit(2)
+	session = Session(resolve_project_quiet(base), base, Compat(emit_structured=not args.plain))
 	if session.version_warning is not None:
 		print(session.version_warning, file=sys.stderr)
-	asyncio.run(run_over_stdio(build_server(session)))
+	launch = own_launch(base) if child_root is None else None
+	asyncio.run(run_over_stdio(build_server(session, launch)))
 
 
 async def run_over_stdio(server: Server[object]) -> None:  # pragma: no cover
@@ -306,29 +269,11 @@ async def run_over_stdio(server: Server[object]) -> None:  # pragma: no cover
 		await server.run(read, write, options)
 
 
-def build_server(session: Session) -> Server[object]:
-	initial = package_snapshot()
-	probe_task: asyncio.Task[None] | None = None
-	active_calls = 0
-
-	def retrieve_probe_exception(task: asyncio.Task[None]) -> None:
-		if not task.cancelled():
-			exception = task.exception()
-			if (
-				exception is not None
-			):  # pragma: no cover  # the suppressed surfaces cover the tested paths
-				print(f"camas mcp: reload probe failed: {exception!r}", file=sys.stderr)
-
-	async def probe_and_exit() -> None:
-		await asyncio.sleep(RELOAD_EXIT_DELAY)
-		if active_calls:
-			return
-		changed = False
-		with suppress(OSError, RuntimeError):
-			changed = (await asyncio.to_thread(package_snapshot)) != initial
-		if changed and not active_calls:
-			exit_for_reload()
-
+def build_server(session: Session, launch: Launch | None = None) -> Server[object]:
+	"""Serves every call in process when there is no `launch`."""
+	package: Final = Package(package_snapshot())
+	base: Final = session.base.resolve()
+	callers: Final = Callers({})
 	server: Server[object] = Server(
 		"camas",
 		version=version("camas"),
@@ -345,30 +290,94 @@ def build_server(session: Session) -> Server[object]:
 		""").strip(),
 	)
 
+	async def notify_tools_changed() -> None:
+		await server.request_context.session.send_tool_list_changed()
+
 	async def list_handler() -> list[types.Tool]:
+		if launch is not None and await package.changed(notify_tools_changed):
+			fresh: Final = await fresh_tools(launch)
+			if fresh is not None:
+				return fresh
 		return list(
 			tools(task_names(session.project), session.compat, command_names(session.project))
 		)
 
 	async def call_handler(name: str, arguments: dict[str, Any]) -> types.CallToolResult:
-		nonlocal probe_task, active_calls
-		try:
-			active_calls += 1
-			before = (task_names(session.project), command_names(session.project))
+		caller: Final = callers.take(server.request_context.meta)
+		return await answer(
+			Here()
+			if name == ToolName.DOCS.value
+			else await destination(base, arguments, caller if launch is not None else None),
+			name,
+			without_root(arguments),
+			session.compat,
+		)
+
+	async def answer(
+		where: Destination, name: str, arguments: dict[str, Any], compat: Compat
+	) -> types.CallToolResult:
+		match where:
+			case Here():
+				return await answer_here(name, arguments, compat)
+			case Elsewhere(project=project):
+				if launch is None:
+					return error_result(f"this camas server serves only {base}, not {project}")
+				reply: Final = await answer_elsewhere(base, project, name, arguments)
+				return (
+					reply
+					if compat.emit_structured
+					else reply.model_copy(update={"structuredContent": None})
+				)
+			case Refused(message=message):
+				return error_result(message)
+			case _:
+				assert_never(where)
+
+	async def answer_here(
+		name: str, arguments: dict[str, Any], compat: Compat
+	) -> types.CallToolResult:
+		before: Final = (task_names(session.project), command_names(session.project))
+		changed: Final = launch is not None and await package.changed(notify_tools_changed)
+		session.refresh()
+		serving: Final = session if compat == session.compat else replace(session, compat=compat)
+		if launch is not None and (changed or missing_module(session.project)):
+			result = await answer_fresh(
+				structured(launch) if compat.emit_structured else launch,
+				name,
+				arguments,
+				partial(call, serving, name, arguments),
+				changed=changed,
+			)
 			session.refresh()
-			result = await call(session, name, arguments)
-			if (task_names(session.project), command_names(session.project)) != before:
-				await server.request_context.session.send_tool_list_changed()
-		finally:
-			active_calls -= 1
-			if probe_task is not None:
-				probe_task.cancel()
-			probe_task = asyncio.get_running_loop().create_task(probe_and_exit())
-			probe_task.add_done_callback(retrieve_probe_exception)
+		else:
+			result = await call(serving, name, arguments)
+		if (task_names(session.project), command_names(session.project)) != before:
+			await notify_tools_changed()
 		return result
+
+	async def gate_checkout(project: Path, request: wire.GateRequest) -> types.CallToolResult:
+		return await answer(
+			at(base, project),
+			ToolName.GATE.value,
+			request.model_dump(exclude_defaults=True),
+			Compat(),
+		)
 
 	server.list_tools()(list_handler)  # type: ignore[no-untyped-call]
 	server.call_tool(validate_input=False)(call_handler)
+	answer_tool_call: Final = server.request_handlers[types.CallToolRequest]
+
+	async def hook_or_tool_call(request: types.CallToolRequest) -> types.ServerResult:
+		"""The SDK lists the tools to look up a call it doesn't know, and camas_hook is unlisted."""
+		return (
+			types.ServerResult(
+				await answer_hook(base, request.params.arguments or {}, callers, gate_checkout)
+			)
+			if request.params.name == HOOK_TOOL
+			else await answer_tool_call(request)
+		)
+
+	server.request_handlers[types.CallToolRequest] = hook_or_tool_call
 	return server
 
 
@@ -435,7 +444,7 @@ def tool_def(
 	return types.Tool(
 		name=name,
 		description=description,
-		inputSchema=input_schema,
+		inputSchema=input_schema if name == ToolName.DOCS.value else with_root(input_schema),
 		outputSchema=output_model.model_json_schema() if rich else None,
 		title=title if rich else None,
 		annotations=annotations if rich else None,
@@ -750,7 +759,7 @@ async def run_for(
 		leaf_color=leaf_color_of(config),
 		identities=observed.identities,
 	)
-	logs = write_logs(create_run_log_dir(session.camas_dir, name, session.reserve_run()), result)
+	logs = write_logs(create_run_log_dir(session.camas_dir, name), result)
 	observed.record(result)
 	resp = attach_logs(to_run_response(node, result, verbosity=req.verbosity), logs)
 	nudge = run_loop_nudge(
@@ -897,7 +906,7 @@ async def execute_budgeted(
 		leaf_color=leaf_color_of(config),
 		identities=observed.identities,
 	)
-	logs = write_logs(create_run_log_dir(session.camas_dir, label, session.reserve_run()), result)
+	logs = write_logs(create_run_log_dir(session.camas_dir, label), result)
 	observed.record(result)
 	resp = attach_budget(
 		attach_logs(to_run_response(run_node, result, verbosity=req.verbosity), logs), report
@@ -981,13 +990,28 @@ def headline(summary: BudgetSummary) -> str:
 	return "\n".join(summary_lines(census_of(summary)))
 
 
-def create_run_log_dir(camas_dir: Path, task: str, seq: int) -> Path:
+def create_run_log_dir(camas_dir: Path, task: str) -> Path:
 	timings.ensure_camas_dir(camas_dir)
 	task_dir = camas_dir / "runs" / slug(task)
-	run_dir = task_dir / str(seq)
-	run_dir.mkdir(parents=True, exist_ok=True)
+	task_dir.mkdir(parents=True, exist_ok=True)
+	run_dir = claim_run_dir(
+		task_dir, 1 + max((int(d.name) for d in numbered_dirs(task_dir)), default=0)
+	)
 	prune_run_dirs(task_dir, run_dir)
 	return run_dir
+
+
+def claim_run_dir(task_dir: Path, number: int) -> Path:
+	run_dir: Final = task_dir / str(number)
+	try:
+		run_dir.mkdir()
+	except FileExistsError:
+		return claim_run_dir(task_dir, number + 1)
+	return run_dir
+
+
+def numbered_dirs(task_dir: Path) -> tuple[Path, ...]:
+	return tuple(d for d in task_dir.iterdir() if d.is_dir() and d.name.isdecimal())
 
 
 def _run_dir_recency(d: Path) -> tuple[int, int]:
@@ -1000,7 +1024,7 @@ def _run_dir_recency(d: Path) -> tuple[int, int]:
 
 def prune_run_dirs(task_dir: Path, keep: Path, *, keep_n: int = RUN_LOG_KEEP) -> tuple[Path, ...]:
 	others = sorted(
-		(d for d in task_dir.iterdir() if d.is_dir() and d.name.isdecimal() and d != keep),
+		(d for d in numbered_dirs(task_dir) if d != keep),
 		key=_run_dir_recency,
 		reverse=True,
 	)
@@ -1289,7 +1313,7 @@ def load_error_hint(session: Session, source: Path, exception: Exception) -> str
 
 
 def resolve_project(base: Path) -> TasksState:
-	for candidate in (base, *base.parents):
+	for candidate in search_path(base):
 		tasks_py = candidate / "tasks.py"
 		if tasks_py.is_file():
 			return load_py_tasks_state(tasks_py)
@@ -1307,10 +1331,6 @@ def resolve_project(base: Path) -> TasksState:
 def resolve_project_quiet(base: Path) -> TasksState:
 	with redirect_stdout(sys.stderr):
 		return resolve_project(base)
-
-
-def project_base() -> Path:
-	return (Path(env) if (env := os.environ.get("CLAUDE_PROJECT_DIR")) else Path.cwd()).resolve()
 
 
 def leaf_lines(leaf: wire.LeafReport, log: Path | None) -> list[str]:
@@ -1383,7 +1403,13 @@ async def gate_for(
 	except ValueError as e:
 		return error_result(str(e))
 	changed = to_changed(req.paths, base_for(session))
-	rerun = wire.GateRerun(task=req.task, paths=changed, under=req.under)
+	rerun = wire.GateRerun(
+		root=str(base_for(session).resolve()),
+		task=req.task,
+		paths=changed,
+		under=req.under,
+		only_scoped_fixes=req.only_scoped_fixes,
+	)
 	if requested_but_unusable(req.paths, changed):
 		nothing: Final = GateOutcome("green", None, None, None, coverage_message(req.paths))
 		resp = to_gate_response(nothing, None, rerun)
@@ -1395,6 +1421,7 @@ async def gate_for(
 		jobs=req.jobs,
 		base=base_for(session),
 		leaf_color=leaf_color_of(config),
+		only_scoped_fixes=req.only_scoped_fixes,
 	)
 	outcome = await run_gate(
 		node,
@@ -1595,12 +1622,7 @@ def gate_text(resp: wire.GateResponse) -> str:
 	if resp.nothing_ran is not None:
 		lines.extend(["", resp.nothing_ran])
 	if resp.diagnostics is not None:
-		lines.extend(["", "Residual (failing checks):"])
-		for env in resp.diagnostics:
-			lines.append(f"  {env.name} (exit {env.exit_code}, {env.output_kind})")
-			lines.extend(f"    {line}" for line in env.payload.splitlines())
-			if env.truncated:
-				lines.append("    … earlier output truncated")
+		lines.extend(["", *residual_lines(resp.diagnostics)])
 	if resp.decision == "block":
 		lines.extend(
 			[
@@ -1613,24 +1635,17 @@ def gate_text(resp: wire.GateResponse) -> str:
 
 
 def nudge_text(resp: wire.GateResponse) -> str:
-	lines: list[str] = ["camas: a residual needs reasoning — the workspace is not green."]
-	if resp.diagnostics:
-		lines.extend(["", "Residual (failing checks):"])
-		for env in resp.diagnostics:
-			lines.append(f"  {env.name} (exit {env.exit_code}, {env.output_kind})")
-			lines.extend(f"    {line}" for line in env.payload.splitlines())
-			if env.truncated:
-				lines.append("    … earlier output truncated")
-	lines.extend(
-		[
+	return "\n".join(
+		(
+			"camas: a residual needs reasoning — the workspace is not green.",
+			*(("", *residual_lines(resp.diagnostics)) if resp.diagnostics else ()),
 			"",
 			"Launch the camas fixer ladder in the background rather than reasoning about this "
 			"yourself — see the gate skill: camas-lint-fixer-haiku for a lint/format residual "
 			"(escalate to camas-lint-fixer-sonnet on a hand-back), camas-test-fixer for a "
 			"test/coverage residual.",
-		]
+		)
 	)
-	return "\n".join(lines)
 
 
 NUDGE_MARKER_PREFIX: Final = "camas-nudge-"
@@ -1676,10 +1691,15 @@ def record_nudge(event: HookEvent) -> None:
 
 
 def rerun_command(rerun: wire.GateRerun) -> str:
+	"""The whole project when `--paths` would split one of the names at its comma."""
 	task = (rerun.task,) if rerun.task is not None else ()
-	paths = tuple(arg for p in rerun.paths for arg in ("--paths", p))
+	paths = (
+		tuple(arg for p in rerun.paths for arg in ("--paths", p))
+		if all(parse_paths(p) == (p,) for p in rerun.paths)
+		else ()
+	)
 	under = ("--under", str(rerun.under)) if rerun.under is not None else ()
-	return shlex.join(("camas", "mcp", "gate", *task, *paths, *under))
+	return shlex.join(("camas", "mcp", "gate", *task, "--root", rerun.root, *paths, *under))
 
 
 class GateArgs(NamedTuple):
@@ -1689,6 +1709,8 @@ class GateArgs(NamedTuple):
 	jobs: int | None
 	dry_run: bool = False
 	nudge: bool = False
+	nudge_exit: int = 2
+	root: str | None = None
 
 
 def parse_gate_args(argv: list[str]) -> GateArgs:
@@ -1700,7 +1722,8 @@ def parse_gate_args(argv: list[str]) -> GateArgs:
 	)
 	parser.add_argument(
 		"--paths",
-		action="append",
+		action="extend",
+		type=parse_paths,
 		default=[],
 		metavar="PATH[,PATH...]",
 		help="changed paths to scope to (repeatable, comma-separated)",
@@ -1725,9 +1748,17 @@ def parse_gate_args(argv: list[str]) -> GateArgs:
 		"--nudge",
 		action="store_true",
 		default=False,
-		help="emit the Stop-hook async-nudge text on stderr and exit 2 when not green, else "
-		"silent exit 0 — for the async Stop hook, not interactive use",
+		help="emit the Stop-hook async-nudge text on stderr and exit with --nudge-exit when not "
+		"green, else silent exit 0 — for the async Stop hook, not interactive use",
 	)
+	parser.add_argument(
+		"--nudge-exit",
+		type=int,
+		default=2,
+		metavar="N",
+		help="exit code --nudge uses to wake the agent (default: %(default)s)",
+	)
+	parser.add_argument("--root", default=None, metavar="DIR", help="project directory to gate")
 	ns = parser.parse_args(argv)
 	return GateArgs(
 		task=ns.task,
@@ -1736,6 +1767,8 @@ def parse_gate_args(argv: list[str]) -> GateArgs:
 		jobs=ns.jobs,
 		dry_run=ns.dry_run,
 		nudge=ns.nudge,
+		nudge_exit=ns.nudge_exit,
+		root=ns.root,
 	)
 
 
@@ -1753,14 +1786,28 @@ def gate_cli_load_error(state: TasksState, source: Path, exception: Exception) -
 
 def gate_cli(argv: list[str]) -> int:
 	args = parse_gate_args(argv)
-	base = project_base()
+	event = event_from_stdin() if not args.paths else NO_EVENT
+	try:
+		base = event_base(project_base(args.root), event)
+	except ValueError as e:
+		print(f"camas mcp gate: {e}", file=sys.stderr)
+		return 0 if args.nudge else 2
+	if not args.nudge:
+		return gate_project(args, event, base)
+	if occupied(base, event):
+		return 0
+	with exclusive(f"nudge {base}", wait_s=SETTLE_WAIT_S) as held:
+		return gate_project(args, event, base) if held else 0
+
+
+def gate_project(args: GateArgs, event: HookEvent, base: Path) -> int:
 	state = resolve_project_quiet(base)
 	match state:
 		case LoadErr(source=source, exception=exception):
 			print(gate_cli_load_error(state, source, exception), file=sys.stderr)
 			return 0 if args.nudge else 2
 		case LoadOk(tasks=tasks, config=config, source=source):
-			return run_gate_cli(args, base_from(source, base), tasks, config)
+			return run_gate_cli(args, event, base_from(source, base), tasks, config)
 		case _:
 			assert_never(state)
 
@@ -1794,7 +1841,11 @@ def path_scoped_plan_text(node: TaskNode) -> str:
 
 
 def run_gate_cli(
-	args: GateArgs, base: Path, tasks: Mapping[str, TaskNode], config: Config | None
+	args: GateArgs,
+	event: HookEvent,
+	base: Path,
+	tasks: Mapping[str, TaskNode],
+	config: Config | None,
 ) -> int:
 	try:
 		node = gate_source(tasks, config, args.task)
@@ -1802,7 +1853,6 @@ def run_gate_cli(
 	except ValueError as e:
 		print(f"camas mcp gate: {e}", file=sys.stderr)
 		return 0 if args.nudge else 2
-	event = event_from_stdin() if not args.paths else NO_EVENT
 	requested = args.paths or (event.changed or ())
 	changed = to_changed(requested, base)
 	if requested_but_unusable(requested, changed):
@@ -1827,14 +1877,16 @@ def run_gate_cli(
 	)
 	record_gate(camas_dir, outcome)
 	budget = to_budget_report(outcome.budget) if outcome.budget is not None else None
-	rerun = wire.GateRerun(task=args.task, paths=changed, under=args.under)
+	rerun = wire.GateRerun(
+		root=str(base.resolve()), task=args.task, paths=changed, under=args.under
+	)
 	resp = to_gate_response(outcome, budget, rerun)
 	if args.nudge:
 		if resp.decision != "block" or not should_nudge(event):
 			return 0
 		record_nudge(event)
 		print(nudge_text(resp), file=sys.stderr)
-		return 2
+		return args.nudge_exit
 	print(resp.model_dump_json(indent=2))
 	if resp.decision == "block":
 		print(gate_text(resp), file=sys.stderr)

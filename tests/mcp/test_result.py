@@ -530,7 +530,7 @@ async def test_the_gate_hands_a_failed_agent_only_pipe_its_structured_output() -
 		agent_format=AgentFormat("", "sarif"),
 	)
 	outcome = await run_gate(Pipe(producer, converter, agent_only=True, name="lint"), ())
-	diagnostics = to_gate_response(outcome, None, wire.GateRerun()).diagnostics
+	diagnostics = to_gate_response(outcome, None, wire.GateRerun(root=".")).diagnostics
 	assert diagnostics is not None
 	assert [(e.name, e.exit_code, e.output_kind, e.payload.splitlines()) for e in diagnostics] == [
 		("lint", 1, "sarif", ['SARIF<{"msg": "unused var"}>']),
