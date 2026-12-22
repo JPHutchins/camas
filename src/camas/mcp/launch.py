@@ -1,8 +1,6 @@
 # SPDX-License-Identifier: MIT
 # SPDX-FileCopyrightText: 2026 JP Hutchins
 
-"""Starting a project's own server in another checkout of its repository."""
-
 from __future__ import annotations
 
 import os
@@ -30,16 +28,11 @@ class Unstartable(NamedTuple):
 
 
 class Move(NamedTuple):
-	"""From a directory in this server's checkout to the same one in the other checkout."""
-
 	ours: Path
 	theirs: Path
 
 
 def project_launch(base: Path, project: Path) -> Launch | Unstartable:
-	"""How the `.mcp.json` entry behind a server of `base` starts one for `project`, its counterpart
-	in another checkout.
-	"""
 	if not project.is_dir():
 		return Unstartable("that checkout has no such directory.")
 	moves: Final = moves_to_top(base, project)
@@ -58,7 +51,6 @@ def project_launch(base: Path, project: Path) -> Launch | Unstartable:
 
 
 def moves_to_top(base: Path, project: Path) -> tuple[Move, ...]:
-	"""`base` and the directories above it in its checkout, each with its counterpart."""
 	checkout: Final = checkout_of(base)
 	return tuple(
 		Move(ours, theirs)
@@ -218,7 +210,7 @@ _VARIABLE_RE: Final = re.compile(r"\$\{(\w+)(?::-([^}]*))?\}")
 
 
 def expanded(value: str, variables: Mapping[str, str]) -> str:
-	"""`value` with the variables Claude Code expands in `.mcp.json`; an unset one stays.
+	"""As Claude Code expands `.mcp.json`.
 
 	>>> expanded("${HOME}/bin/${TOOL:-camas} ${UNSET}", {"HOME": "/home/me"})
 	'/home/me/bin/camas ${UNSET}'
@@ -226,6 +218,15 @@ def expanded(value: str, variables: Mapping[str, str]) -> str:
 	return _VARIABLE_RE.sub(
 		lambda found: variables.get(found[1], found[0] if found[2] is None else found[2]), value
 	)
+
+
+def server_entry(directory: Path) -> ServerEntry | None:
+	try:
+		return McpJson.model_validate_json(
+			(directory / MCP_JSON_PATH).read_text(encoding="utf-8")
+		).servers.camas
+	except (OSError, ValueError):
+		return None
 
 
 class ServerEntry(BaseModel):
@@ -240,12 +241,3 @@ class McpServers(BaseModel):
 
 class McpJson(BaseModel):
 	servers: McpServers = Field(alias="mcpServers")
-
-
-def server_entry(directory: Path) -> ServerEntry | None:
-	try:
-		return McpJson.model_validate_json(
-			(directory / MCP_JSON_PATH).read_text(encoding="utf-8")
-		).servers.camas
-	except (OSError, ValueError):
-		return None

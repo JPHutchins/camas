@@ -514,8 +514,7 @@ class GateRerun(BaseModel):
 	"""
 
 	root: str = "."
-	"""The project directory gated, which `paths` start at. An older camas in another worktree
-	doesn't report it."""
+	"""The project directory gated, which `paths` start at."""
 	task: str | None = None
 	"""The named task gated, or null for the project's check node."""
 	paths: tuple[str, ...] = ()
@@ -523,7 +522,6 @@ class GateRerun(BaseModel):
 	under: float | None = None
 	"""The wall-clock budget applied, if any."""
 	only_scoped_fixes: bool = False
-	"""Whether the fix commands without {paths} were skipped."""
 
 
 class GateResponse(BaseModel):

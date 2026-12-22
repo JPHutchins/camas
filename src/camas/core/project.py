@@ -26,23 +26,18 @@ def project_base(root: str | None = None) -> Path:
 
 
 def event_base(base: Path, event: HookEvent) -> Path:
-	"""The project directory in the checkout `event` came from."""
 	if not event.cwd or Path(event.cwd).resolve() == base:
 		return base
 	return counterpart(base, Path(event.cwd)) or base
 
 
 def occupied(base: Path, event: HookEvent) -> bool:
-	"""Whether a running subagent shares `base`'s checkout, which may then be mid-edit."""
 	return bool(event.running_subagents) and not worktree_names(base).issuperset(
 		f"agent-{agent_id}" for agent_id in event.running_subagents
 	)
 
 
 def search_path(start: Path) -> tuple[Path, ...]:
-	"""`start` and the directories above it, as far as the top of a worktree nested in another
-	checkout of its repository.
-	"""
 	directories: Final = (start, *start.parents)
 	return directories[
 		: next(
@@ -66,7 +61,6 @@ def is_nested_worktree(directory: Path) -> bool:
 
 
 def git_dir_of(directory: Path) -> Path:
-	"""Where git keeps the checkout whose top is `directory`; nothing is there for any other one."""
 	dot_git: Final = directory / ".git"
 	link: Final = read_text(dot_git)
 	return (

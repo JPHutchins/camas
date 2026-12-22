@@ -24,7 +24,7 @@ from pydantic import BaseModel
 from camas.paths import camas_package_dir
 
 from ..core.render import strip_ansi
-from ..main.state import LoadErr
+from ..main.state import LoadErr, LoadOk
 
 if sys.version_info >= (3, 11):
 	from typing import assert_never
@@ -50,7 +50,6 @@ class Launch(NamedTuple):
 	project: Path
 	env: Mapping[str, str] = MappingProxyType({})
 	unset: frozenset[str] = frozenset()
-	"""Inherited variables to drop, unless `env` gives them."""
 	startup_timeout_s: float = STARTUP_TIMEOUT_S
 
 
@@ -60,13 +59,13 @@ class Replied(Generic[ReplyT]):
 
 
 class NeverStarted(NamedTuple):
-	"""The request was not sent, so serving it another way cannot run it twice."""
+	"""The request was not sent."""
 
 	reason: str
 
 
 class Broke(NamedTuple):
-	"""The request was sent and may have taken effect, so it must not be repeated."""
+	"""The request was sent and may have taken effect."""
 
 	reason: str
 
@@ -88,7 +87,6 @@ class Package:
 		self.seen = self.installed
 
 	async def changed(self, on_new_content: Callable[[], Awaitable[None]]) -> bool:
-		"""An unreadable package counts as unchanged."""
 		try:
 			now = await asyncio.to_thread(package_snapshot)
 		except OSError:
@@ -124,7 +122,13 @@ async def fresh_tools(launch: Launch) -> list[types.Tool] | None:
 	reply: Final = await exchange(
 		launch, types.ClientRequest(types.ListToolsRequest()), types.ListToolsResult
 	)
-	return reply.result.tools if isinstance(reply, Replied) else None
+	match reply:
+		case Replied(result=result):
+			return result.tools
+		case NeverStarted() | Broke():
+			return None
+		case _:
+			assert_never(reply)
 
 
 async def forward(
@@ -144,9 +148,7 @@ async def forward(
 async def exchange(
 	launch: Launch, request: types.ClientRequest, result_type: type[ReplyT]
 ) -> Forwarded[ReplyT]:
-	"""Make one request of a new server process, and stop the process.
-
-	The conversation is a task of its own because a cancelled anyio scope refuses every later await
+	"""The conversation is a task of its own because a cancelled anyio scope refuses every later await
 	inside it, which would kill the process without letting it stop its leaves.
 
 	Raises:
@@ -224,11 +226,13 @@ def with_last_words(reply: Forwarded[ReplyT], output: str) -> Forwarded[ReplyT]:
 	>>> with_last_words(Broke(EXITED), "KeyError: 'x'")
 	Broke(reason='it exited before answering')
 	"""
-	return (
-		NeverStarted(last_line(output) or EXITED)
-		if isinstance(reply, NeverStarted) and reply.reason == EXITED
-		else reply
-	)
+	match reply:
+		case NeverStarted(reason=reason):
+			return NeverStarted(last_line(output) or EXITED) if reason == EXITED else reply
+		case Replied() | Broke():
+			return reply
+		case _:
+			assert_never(reply)
 
 
 @contextmanager
@@ -287,9 +291,7 @@ def own_launch(project: Path) -> Launch:
 
 
 def take_child_root() -> Path | None:
-	"""The project this process was started to serve, removed from the environment so that no leaf
-	inherits it.
-
+	"""
 	>>> os.environ[CHILD_ROOT_ENV] = os.environ["CAMAS_PROJECT_DIR"] = str(Path.cwd())
 	>>> take_child_root() == Path.cwd().resolve(), "CAMAS_PROJECT_DIR" in os.environ
 	(True, False)
@@ -361,7 +363,13 @@ def missing_module(project: TasksState) -> bool:
 	>>> missing_module(LoadErr(Path("tasks.py"), ImportError("cannot import name 'x'")))
 	False
 	"""
-	return isinstance(project, LoadErr) and isinstance(project.exception, ModuleNotFoundError)
+	match project:
+		case LoadErr(exception=exception):
+			return isinstance(exception, ModuleNotFoundError)
+		case LoadOk():
+			return False
+		case _:
+			assert_never(project)
 
 
 def package_snapshot() -> frozenset[PackageFile]:

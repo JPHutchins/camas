@@ -271,7 +271,6 @@ async def run_over_stdio(server: Server[object]) -> None:  # pragma: no cover
 
 
 def build_server(session: Session, launch: Launch | None = None) -> Server[object]:
-	"""Serves every call in process when there is no `launch`."""
 	package: Final = Package(package_snapshot())
 	base: Final = session.base.resolve()
 	callers: Final = Callers({})
@@ -341,17 +340,20 @@ def build_server(session: Session, launch: Launch | None = None) -> Server[objec
 		changed: Final = launch is not None and await package.changed(notify_tools_changed)
 		session.refresh()
 		serving: Final = session if compat == session.compat else replace(session, compat=compat)
-		if launch is not None and (changed or missing_module(session.project)):
-			result = await answer_fresh(
-				structured(launch) if compat.emit_structured else launch,
+		fresh: Final = launch if changed or missing_module(session.project) else None
+		result: Final = await (
+			call(serving, name, arguments)
+			if fresh is None
+			else answer_fresh(
+				structured(fresh) if compat.emit_structured else fresh,
 				name,
 				arguments,
 				partial(call, serving, name, arguments),
 				changed=changed,
 			)
+		)
+		if fresh is not None:
 			session.refresh()
-		else:
-			result = await call(serving, name, arguments)
 		if (task_names(session.project), command_names(session.project)) != before:
 			await notify_tools_changed()
 		return result

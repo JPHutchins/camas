@@ -207,7 +207,6 @@ def record_observed(
 
 
 def shared_camas_dir(camas_dir: Path) -> Path:
-	"""The directory whose timings every worktree of the repository shares."""
 	shared: Final = main_worktree_camas_dir(camas_dir.parent.resolve() / camas_dir.name)
 	return shared if shared is not None and shared.is_dir() else camas_dir
 

@@ -18,7 +18,6 @@ class Checkout(NamedTuple):
 
 
 def counterpart(base: Path, root: Path) -> Path | None:
-	"""The directory in `root`'s checkout matching `base`, when both check out one repository."""
 	ours: Final = checkout_of(base)
 	theirs: Final = checkout_of(root)
 	if ours is None or theirs is None or ours.common_dir != theirs.common_dir:
@@ -27,7 +26,6 @@ def counterpart(base: Path, root: Path) -> Path | None:
 
 
 def main_worktree(base: Path) -> Path | None:
-	"""The directory in the repository's main worktree matching `base`, itself in a linked one."""
 	checkout: Final = checkout_of(base)
 	if checkout is None or not checkout.linked:
 		return None
@@ -79,7 +77,7 @@ def starting_commit(base: Path) -> str | None:
 
 
 def checkout_of(path: Path) -> Checkout | None:
-	"""The git checkout holding `path`, which need not exist."""
+	"""`path` need not exist."""
 	resolved: Final = path.resolve()
 	directory: Final = next((p for p in (resolved, *resolved.parents) if p.is_dir()), resolved)
 	printed: Final = (
@@ -130,7 +128,6 @@ def git_output(directory: Path, *args: str) -> str | None:
 
 
 def git_env() -> dict[str, str]:
-	"""The environment without the variables that point git at another repository."""
 	return {key: value for key, value in os.environ.items() if not is_git_env_var(key)}
 
 

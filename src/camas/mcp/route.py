@@ -10,7 +10,7 @@ from typing import TYPE_CHECKING, Any, Final, NamedTuple, TypeAlias
 from mcp import types
 
 from ..core.checkout import counterpart
-from .forward import Broke, NeverStarted, Replied, broke_message, forward, tool_error
+from .forward import Broke, Launch, NeverStarted, Replied, broke_message, forward, tool_error
 from .launch import Unstartable, project_launch
 
 if sys.version_info >= (3, 11):
@@ -21,6 +21,8 @@ else:  # pragma: no cover
 if TYPE_CHECKING:
 	from collections.abc import Mapping
 	from pathlib import Path
+
+	from .forward import Forwarded
 
 ROOT: Final = "root"
 ROOT_SCHEMA: Final[Mapping[str, str]] = {
@@ -48,8 +50,6 @@ Destination: TypeAlias = Here | Elsewhere | Refused
 
 
 class Callers(NamedTuple):
-	"""The directory each announced tool call comes from, until that call arrives."""
-
 	directories: dict[str, Path]
 
 	def note(self, call: str, directory: Path) -> None:
@@ -68,7 +68,7 @@ class Callers(NamedTuple):
 async def destination(
 	base: Path, arguments: Mapping[str, object], caller: Path | None
 ) -> Destination:
-	"""Where a call goes. `base` is resolved, and a relative root starts at the caller's directory."""
+	"""`base` must be resolved."""
 	if ROOT not in arguments:
 		return (
 			Here()
@@ -110,13 +110,19 @@ def at(base: Path, project: Path) -> Here | Elsewhere:
 async def answer_elsewhere(
 	base: Path, project: Path, name: str, arguments: dict[str, Any]
 ) -> types.CallToolResult:
-	"""The project's own server, started in that checkout, makes the call. This server never does:
-	its answer would be about its own checkout.
-	"""
 	launch: Final = await asyncio.to_thread(project_launch, base, project)
-	if isinstance(launch, Unstartable):
-		return tool_error(f"{name} did not run in {project}: {launch.reason}")
-	reply: Final = await forward(launch, name, arguments)
+	match launch:
+		case Unstartable(reason=reason):
+			return tool_error(f"{name} did not run in {project}: {reason}")
+		case Launch():
+			return answer_from(project, name, await forward(launch, name, arguments))
+		case _:
+			assert_never(launch)
+
+
+def answer_from(
+	project: Path, name: str, reply: Forwarded[types.CallToolResult]
+) -> types.CallToolResult:
 	match reply:
 		case Replied(result=result):
 			return result.model_copy(

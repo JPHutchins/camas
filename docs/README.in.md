@@ -734,7 +734,7 @@ Its MCP calls run in that worktree. camas starts there the way your `.mcp.json` 
 
 A subagent that shares your checkout, or works in a project without git, is gated on the files that it edited. Before that gate, only fix commands that take `{paths}` run, and no pipe that has another stage marked `mutates=True`. A check that takes no paths still covers the whole tree.
 
-Every MCP tool also takes a `root`, the path of any worktree of the repository.
+Every MCP tool except `camas_docs` also takes a `root`, the path of any worktree of the repository.
 
 <details><summary>Reference</summary>
 

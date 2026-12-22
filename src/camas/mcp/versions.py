@@ -20,9 +20,6 @@ if TYPE_CHECKING:
 def outdated_project_error(
 	launch: tuple[Launcher, Sequence[str]], *, uv_root: Path, launcher: Launcher | None
 ) -> str | None:
-	"""Why hooks written by the running camas would not run under `launch`, when that camas is
-	older.
-	"""
 	command, args = launch
 	running: Final = running_version()
 	project: Final = (
