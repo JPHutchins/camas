@@ -2,7 +2,7 @@
 
 # Camas
 
-A task runner with parallel execution, matrix expansion, MCP, and pluggable output effects.
+<!-- GENERATED: description -->
 
 - **For developers:** live tree view that updates in place as tasks stream
 - **For CI/CD:** one definition drives both local runs and CI
