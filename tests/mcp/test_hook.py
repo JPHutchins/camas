@@ -8,7 +8,7 @@ from __future__ import annotations
 import json
 import shutil
 import sys
-from typing import TYPE_CHECKING
+from pathlib import Path
 
 import pytest
 
@@ -16,9 +16,6 @@ from camas.mcp import hook, serve
 
 from ..repositories import add_worktree, git
 from .checkouts import RICH, create_project, serving, write_entry, write_transcript
-
-if TYPE_CHECKING:
-	from pathlib import Path
 
 
 @pytest.fixture
@@ -28,17 +25,32 @@ def project(tmp_path: Path) -> Path:
 	return create_project(tmp_path / "main")
 
 
+def _text_in(file: str) -> str:
+	return Path(file).read_text()
+
+
 async def test_a_red_worktree_blocks_its_subagent_once(project: Path, tmp_path: Path) -> None:
 	linked = add_worktree(project, tmp_path / "agent-a1")
 	(linked / "a.txt").write_text("BAD ugly")
 	async with serving(project) as agent:
-		assert await agent.stop(linked) == {
-			"decision": "block",
-			"reason": f"camas: the gate is red in {linked}\n\n"
-			"Residual (failing checks):\n  check (exit 1, raw)\n    a.txt: BAD",
-		}
+		stopped = await agent.stop(linked)
+		assert stopped["decision"] == "block"
+		text, log = stopped["reason"].split("\n    full log: ")
+		assert text == (
+			f"camas: the gate is red in {linked}\n\n"
+			"Residual (failing checks):\n  check (exit 1, raw)\n    a.txt: BAD"
+		)
+		assert _text_in(log) == "a.txt: BAD\n"
 		assert await agent.stop(linked, blocked="true") == {}
 	assert (linked / "a.txt").read_text() == "BAD pretty"
+
+
+async def test_a_blocked_subagent_learns_that_the_fix_failed(project: Path, tmp_path: Path) -> None:
+	linked = add_worktree(project, tmp_path / "agent-a1")
+	(linked / "a.txt").write_text("BAD")
+	(linked / "fix.py").write_text("raise SystemExit(3)")
+	async with serving(project) as agent:
+		assert "The fix (Config.agent.fix) failed" in (await agent.stop(linked))["reason"]
 
 
 async def test_a_green_worktree_passes_while_the_main_checkout_is_red(

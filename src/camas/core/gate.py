@@ -17,8 +17,10 @@ from ..v0.task import Group, Pipe, Task, rebuilt
 from .budget import BudgetRun, NothingToRun, plan_under, resolve_budget
 from .execution import run
 from .hook_event import STALE_TEMP_MAX_AGE_S
+from .leaf_log import write_failure_logs
 from .matrix import expand_matrix
 from .scope import coverage_message, only_scoped
+from .task import task_label
 from .timings import observed, scope_of
 
 if sys.version_info >= (3, 11):
@@ -27,7 +29,7 @@ else:  # pragma: no cover
 	from typing_extensions import assert_never
 
 if TYPE_CHECKING:
-	from collections.abc import Mapping
+	from collections.abc import Callable, Mapping
 
 	from ..v0.task import TaskNode
 	from .budget import BudgetSummary
@@ -50,6 +52,7 @@ class GateOutcome(NamedTuple):
 	budget: BudgetSummary | None
 	nothing_ran: str | None = None
 	report_paths: tuple[Path | None, ...] = ()
+	logs: tuple[Path | None, ...] = ()
 
 
 def decision_of(residual_class: ResidualClass) -> Decision:
@@ -102,8 +105,9 @@ def _append_args(
 			assert_never(cmd)
 
 
-def with_agent_format(node: TaskNode, report_dir: Path) -> FormattedNode:
-	"""
+def with_agent_format(node: TaskNode, report_dir: Path | None) -> FormattedNode:
+	"""With no `report_dir`, `{report}` stays literal.
+
 	>>> from camas.v0.task import AgentFormat
 	>>> import tempfile
 	>>> tmp = Path(tempfile.mkdtemp())
@@ -116,13 +120,19 @@ def with_agent_format(node: TaskNode, report_dir: Path) -> FormattedNode:
 	False
 	>>> fmt.report_paths[0].parent == tmp
 	True
+	>>> with_agent_format(Task("pytest", agent_format=AgentFormat("--junitxml {report}", "junit")), None)[0].cmd
+	'pytest --junitxml {report}'
 	"""
 	match node:
 		case Task():
 			if node.agent_format is None or not node.agent_format.args:
 				return FormattedNode(node, (None,))
 			args = node.agent_format.args
-			report_path = _allocate_report_path(report_dir) if REPORT_TOKEN in args else None
+			report_path = (
+				_allocate_report_path(report_dir)
+				if report_dir is not None and REPORT_TOKEN in args
+				else None
+			)
 			return FormattedNode(
 				dataclasses.replace(node, cmd=_append_args(node.cmd, args, report_path)),
 				(report_path,),
@@ -133,6 +143,39 @@ def with_agent_format(node: TaskNode, report_dir: Path) -> FormattedNode:
 				rebuilt(group, *(f.node for f in formatted)),
 				tuple(p for f in formatted for p in f.report_paths),
 			)
+		case _:
+			assert_never(node)
+
+
+def named_as_written(keying: Observed) -> TaskNode | None:
+	"""
+	>>> keying = observed(None, Task("ruff check {paths}", paths="."), ("a.py",))
+	>>> scoped = named_as_written(keying)
+	>>> scoped.name, scoped.cmd
+	('ruff check {paths}', 'ruff check a.py')
+	"""
+	original_for: Final = keying.original_for()
+	return (
+		None
+		if keying.node is None
+		else with_leaf_names(keying.node, lambda leaf: task_label(original_for.get(id(leaf), leaf)))
+	)
+
+
+def with_leaf_names(node: TaskNode, name_of: Callable[[Task], str]) -> TaskNode:
+	return map_leaves(node, lambda leaf: dataclasses.replace(leaf, name=name_of(leaf)))
+
+
+def without_agent_format(node: TaskNode) -> TaskNode:
+	return map_leaves(node, lambda leaf: dataclasses.replace(leaf, agent_format=None))
+
+
+def map_leaves(node: TaskNode, changed: Callable[[Task], Task]) -> TaskNode:
+	match node:
+		case Task():
+			return changed(node)
+		case Group() as group:
+			return rebuilt(group, *(map_leaves(child, changed) for child in group.tasks))
 		case _:
 			assert_never(node)
 
@@ -175,6 +218,20 @@ def uses_path_mode(node: TaskNode) -> bool:
 			assert_never(node)
 
 
+def failure_logs(
+	report_dir: Path | None, node: TaskNode, checks: RunResult
+) -> tuple[Path | None, ...]:
+	try:
+		return write_failure_logs(report_dir or new_report_dir(), node, checks)
+	except OSError:
+		return ()
+
+
+def new_report_dir() -> Path:
+	prune_stale_report_dirs()
+	return Path(tempfile.mkdtemp(prefix=REPORT_DIR_PREFIX))
+
+
 def _rmtree_if_stale(path: Path, cutoff: float) -> None:
 	try:
 		if path.is_dir() and path.stat().st_mtime < cutoff:
@@ -207,10 +264,11 @@ async def settle(
 	if eligible is None:
 		return None
 	keying: Final = observed(camas_dir, eligible, changed)
-	if keying.node is None:
+	node: Final = named_as_written(keying)
+	if node is None:
 		return None
 	result: Final = await run(
-		keying.node,
+		node,
 		jobs=jobs,
 		base=base,
 		interactive=False,
@@ -249,13 +307,9 @@ async def run_gate(
 				final_keying, summary = keying, census
 			case _:
 				assert_never(outcome)
-	scoped = final_keying.node
+	scoped = named_as_written(final_keying)
 	assert scoped is not None
-	if uses_path_mode(scoped):
-		prune_stale_report_dirs()
-		report_dir = Path(tempfile.mkdtemp(prefix=REPORT_DIR_PREFIX))
-	else:
-		report_dir = Path(tempfile.gettempdir())
+	report_dir: Final = new_report_dir() if uses_path_mode(scoped) else None
 	formatted = with_agent_format(scoped, report_dir)
 	checks = await run(
 		formatted.node,
@@ -273,4 +327,5 @@ async def run_gate(
 		checks,
 		summary,
 		report_paths=formatted.report_paths,
+		logs=(failure_logs(report_dir, formatted.node, checks) if checks.returncode != 0 else ()),
 	)

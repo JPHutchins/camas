@@ -5,8 +5,11 @@
 
 from __future__ import annotations
 
+from dataclasses import replace
+from pathlib import Path
 from typing import TYPE_CHECKING
 
+import pytest
 from mcp import types
 
 from camas import Command, Config, Param, Pipe, Task
@@ -17,8 +20,6 @@ from camas.mcp.result import to_check_response
 from camas.mcp.serve import Compat, Session, ToolName
 
 if TYPE_CHECKING:
-	from pathlib import Path
-
 	from camas.v0.task import TaskNode
 
 ECHO_STDIN = Task(("python", "-c", "import sys; print(sys.stdin.read().upper(), end='')"))
@@ -86,9 +87,42 @@ async def test_camas_command_collapses_an_agent_only_pipe_to_its_producer(tmp_pa
 
 
 async def test_camas_command_reports_the_paths_it_ran_with(tmp_path: Path) -> None:
-	session = _session({"scope": Command(Task(("python", "-c", "pass", "{paths}")))}, tmp_path)
+	scope = Command(Task(("python", "-c", "pass", "{paths}")))
+	session = replace(_session({"scope": scope}, tmp_path), compat=Compat())
 	result = await serve.call(session, "camas_command", {"name": "scope"})
-	assert "ok     python -c pass . (" in _text(result)
+	assert "ok     python -c pass {paths} (" in _text(result)
+	assert result.structuredContent is not None
+	assert result.structuredContent["leaves"][0]["command"] == "python -c pass ."
+
+
+async def test_camas_command_reports_a_failure_raw(tmp_path: Path) -> None:
+	fails = Task(
+		("python", "-c", "import sys; [print(i) for i in range(80)]; sys.exit(len(sys.argv))"),
+		agent_format=("--rdjson", "rdjson"),
+	)
+	session = replace(_session({"flash": Command(fails)}, tmp_path), compat=Compat())
+	result = await serve.call(session, "camas_command", {"name": "flash"})
+	assert result.structuredContent is not None
+	(envelope,) = result.structuredContent["diagnostics"]
+	assert (envelope["exit_code"], envelope["output_kind"]) == (1, "raw")
+	assert (envelope["payload"].splitlines(), envelope["truncated"]) == (
+		[str(i) for i in range(30, 80)],
+		True,
+	)
+	assert Path(envelope["log"]).name.startswith("000_")
+
+
+@pytest.mark.parametrize("lines", [50, 51])
+async def test_camas_command_keeps_the_last_lines_of_a_pass(tmp_path: Path, lines: int) -> None:
+	prints = Task(("python", "-c", f"[print(i) for i in range({lines})]"), name="prints")
+	session = replace(_session({"flash": Command(prints)}, tmp_path), compat=Compat())
+	result = await serve.call(session, "camas_command", {"name": "flash"})
+	assert result.structuredContent is not None
+	(leaf,) = result.structuredContent["leaves"]
+	last = [str(i) for i in range(lines - 50, lines)]
+	note = f"… earlier output truncated; full output: {leaf['log']}"
+	assert leaf["completion"]["output"] == (last if lines == 50 else [note, *last])
+	assert (note in _text(result)) is (lines == 51)
 
 
 async def test_camas_command_refusals_are_tool_errors(tmp_path: Path) -> None:

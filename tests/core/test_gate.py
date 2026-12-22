@@ -27,7 +27,7 @@ from camas.core.matrix import resolve_cmd
 from camas.core.task import task_label
 from camas.core.timings import CacheKey, TaskTiming
 from camas.core.traversal import flatten_leaves
-from camas.v0.completion import Finished
+from camas.v0.completion import Finished, Skipped
 
 if TYPE_CHECKING:
 	from camas.v0.task import TaskNode
@@ -251,7 +251,7 @@ async def test_gate_tags_residual_with_agent_format_kind() -> None:
 
 async def test_gate_canonical_survives_agent_format_rewriting_the_command() -> None:
 	"""``agent_format`` appends to the command *after* scoping already rewrote it, so a nameless leaf
-	reports a third label again. The carried identity has to be computed before either rewrite, or
+	would report a third label again. The carried identity has to be computed before either rewrite, or
 	the observation lands under something the budget cannot read — the #218 failure, one rewrite
 	further along.
 	"""
@@ -263,8 +263,19 @@ async def test_gate_canonical_survives_agent_format_rewriting_the_command() -> N
 	outcome = await run_gate(Parallel(leaf), ("a.py",))
 	assert outcome.result is not None
 	reported = outcome.result.results[0].name
-	assert "--output-format sarif" in reported
+	assert reported == "python -c pass {paths}"
 	assert outcome.result.results[0].identity == CacheKey("python -c pass .", 1)
+
+
+@pytest.mark.parametrize("changed", [(), ("a.py",), ("a.py", "b.py")])
+async def test_gate_names_are_the_ones_the_author_wrote(changed: tuple[str, ...]) -> None:
+	fails = ("python", "-c", "raise SystemExit(1)", "{paths}")
+	leaf = Task(fails, paths=".", agent_format=AgentFormat("--out {report}", "sarif"))
+	outcome = await run_gate(Sequential(leaf, Task("after")), changed)
+	assert outcome.result is not None
+	first, after = outcome.result.results
+	assert first.name == "python -c raise SystemExit(1) {paths}"
+	assert after.completion == Skipped(1, first.name)
 
 
 async def test_settle_without_a_fix_node_runs_nothing(tmp_path: Path) -> None:

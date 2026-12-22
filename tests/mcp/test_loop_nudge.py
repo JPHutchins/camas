@@ -5,15 +5,18 @@ from __future__ import annotations
 
 from typing import TYPE_CHECKING
 
+import pytest
 from mcp import types
 
-from camas import Task
+from camas import AgentFormat, Config, Task
 from camas.main.state import LoadOk
 from camas.mcp import serve
 from camas.mcp.serve import Compat, Session
 
 if TYPE_CHECKING:
 	from pathlib import Path
+
+	from camas.v0.task import OutputKind
 
 FORMATLESS_TRUNCATED_FAILURE = Task(
 	("python", "-c", "[print(i) for i in range(60)]; raise SystemExit(1)"), name="bad"
@@ -35,25 +38,35 @@ def _text(result: types.CallToolResult) -> str:
 	return "\n".join(block.text for block in result.content if isinstance(block, types.TextContent))
 
 
-def test_run_loop_nudge_is_silent_without_a_formatless_failure() -> None:
-	assert serve.run_loop_nudge(any_failing_without_agent_format=False) == ""
-
-
-async def test_camas_run_points_a_formatless_failure_at_the_gate(tmp_path: Path) -> None:
-	text = _text(await serve.run_call(_session(tmp_path), {"task": "bad"}))
-	assert "so camas_gate reports its output as unstructured raw text" in text
-	assert "Tip: output was truncated" not in text
-
-
-async def test_camas_run_under_a_budget_points_a_formatless_failure_at_the_gate(
-	tmp_path: Path,
+@pytest.mark.parametrize("budget", [{}, {"under": 60.0}])
+async def test_camas_run_tells_of_a_formatless_truncated_failure(
+	tmp_path: Path, budget: dict[str, float]
 ) -> None:
-	text = _text(await serve.run_call(_session(tmp_path), {"task": "bad", "under": 60.0}))
-	assert "so camas_gate reports its output as unstructured raw text" in text
-	assert "Tip: output was truncated" not in text
+	text = _text(await serve.run_call(_session(tmp_path), {"task": "bad", **budget}))
+	assert "Tip: output was truncated" in text
+	assert "a failing leaf has no agent_format, so its output is unstructured raw text" in text
 
 
-async def test_camas_run_marks_a_truncated_passing_leaf_and_names_its_log(tmp_path: Path) -> None:
-	text = _text(await serve.run_call(_session(tmp_path), {"task": "many", "verbosity": "full"}))
-	assert "… earlier output truncated; see full log" in text
-	assert "full log: " in text
+async def test_camas_run_gives_no_tip_for_a_pass(tmp_path: Path) -> None:
+	arguments = {"task": "many", "verbosity": "full"}
+	assert "Tip:" not in _text(await serve.run_call(_session(tmp_path), arguments))
+
+
+@pytest.mark.parametrize("kind", ["junit", "rdjson"])
+async def test_a_tool_that_crashed_before_its_report_gets_no_tip(
+	tmp_path: Path, kind: OutputKind
+) -> None:
+	crash = Task(
+		("python", "-c", "[print(i) for i in range(80)]; raise SystemExit(1)"),
+		name="crash",
+		agent_format=AgentFormat("{report}", kind),
+	)
+	session = Session(
+		LoadOk({"crash": crash}, tmp_path / "tasks.py", {}, Config(default_task=crash)),
+		tmp_path,
+		Compat(),
+	)
+	for tool in ("camas_run", "camas_gate"):
+		text = _text(await serve.call(session, tool, {}))
+		assert "earlier output truncated" in text or "… truncated" in text
+		assert "Tip:" not in text

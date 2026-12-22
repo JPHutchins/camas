@@ -819,9 +819,9 @@ async def run(
 	if jobs is not None and jobs < 1:
 		raise ValueError(f"jobs must be >= 1, got {jobs}")
 	limiter: Final[Limiter] = asyncio.Semaphore(jobs) if jobs is not None else nullcontext()
-	expanded: Final = with_default_paths(expand_matrix(task))
 	if not whole_agent_only_pipes:
-		reject_agent_only_pipes(expanded)
+		reject_agent_only_pipes(task)
+	expanded: Final = with_default_paths(expand_matrix(task))
 	leaf_infos: Final = flatten_leaves(expanded)
 	leaves: Final = tuple(info.task for info in leaf_infos)
 	reject_non_tuple_identities(identities)

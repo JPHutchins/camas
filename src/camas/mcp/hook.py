@@ -267,7 +267,13 @@ async def residual_in(work: Work, under: float, gate: GateCall) -> str | None:
 			if only_missing_tools(verdict.diagnostics or ()):
 				print(f"camas mcp: no gate in {work.project}: {residual}", file=sys.stderr)
 				return None
-			return f"camas: the gate is red in {work.project}\n\n{residual}"
+			return "\n\n".join(
+				(
+					f"camas: the gate is red in {work.project}",
+					residual,
+					*((verdict.fix_note,) if verdict.fix_note is not None else ()),
+				)
+			)
 		case _:
 			assert_never(verdict.decision)
 
@@ -283,15 +289,22 @@ def text_of(result: types.CallToolResult) -> str:
 
 
 def residual_lines(diagnostics: Iterable[AgentEnvelope]) -> tuple[str, ...]:
-	return (
-		"Residual (failing checks):",
-		*(
-			line
-			for envelope in diagnostics
-			for line in (
-				f"  {envelope.name} (exit {envelope.exit_code}, {envelope.output_kind})",
-				*(f"    {payload_line}" for payload_line in envelope.payload.splitlines()),
-				*(("    … earlier output truncated",) if envelope.truncated else ()),
-			)
-		),
+	return ("Residual (failing checks):", *envelope_lines(diagnostics))
+
+
+def envelope_lines(diagnostics: Iterable[AgentEnvelope]) -> tuple[str, ...]:
+	return tuple(
+		line
+		for envelope in diagnostics
+		for line in (
+			f"  {envelope.name} (exit {envelope.exit_code}, {envelope.output_kind})",
+			*(f"    {payload_line}" for payload_line in envelope.payload.splitlines()),
+			*(("    … truncated",) if envelope.truncated else ()),
+			*(
+				("    output:", *(f"      {line}" for line in envelope.output.splitlines()))
+				if envelope.output is not None
+				else ()
+			),
+			*((f"    full log: {envelope.log}",) if envelope.log is not None else ()),
+		)
 	)

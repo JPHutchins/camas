@@ -4,6 +4,7 @@
 from __future__ import annotations
 
 import sys
+from itertools import accumulate, pairwise
 from typing import TYPE_CHECKING, Final
 
 if sys.version_info >= (3, 11):
@@ -48,6 +49,24 @@ def reporting_units(node: TaskNode) -> tuple[Task | Pipe, ...]:
 			return tuple(unit for child in children for unit in reporting_units(child))
 		case _:
 			assert_never(node)
+
+
+def unit_bounds(units: tuple[Task | Pipe, ...]) -> tuple[tuple[int, int], ...]:
+	"""
+	>>> unit_bounds((Task("a"), Pipe("b", "c"), Task("d")))
+	((0, 1), (1, 3), (3, 4))
+	"""
+	return tuple(pairwise(accumulate(map(leaf_count, units), initial=0)))
+
+
+def leaf_count(unit: Task | Pipe) -> int:
+	match unit:
+		case Task():
+			return 1
+		case Pipe(tasks=tasks):
+			return len(tasks)
+		case _:
+			assert_never(unit)
 
 
 def subtree_leaf_indices(task: TaskNode, index_map: dict[int, int]) -> tuple[int, ...]:
