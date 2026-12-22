@@ -440,6 +440,11 @@ class GateRequest(BaseModel):
 		"siblings — and untimed leaves run (and get measured). The fix camas_gate settles "
 		"first is not budgeted.",
 	)
+	only_scoped_fixes: bool = Field(
+		default=False,
+		description="Skip the fix commands without {paths}, which may rewrite files outside "
+		"`paths` that another agent is editing.",
+	)
 	jobs: int | None = Field(
 		default=None,
 		ge=1,
@@ -507,12 +512,17 @@ class GateRerun(BaseModel):
 	fixer tier (or the main agent) re-issues to re-gate the same scope.
 	"""
 
+	root: str = "."
+	"""The project directory gated, which `paths` start at. An older camas in another worktree
+	doesn't report it."""
 	task: str | None = None
 	"""The named task gated, or null for the project's check node."""
 	paths: tuple[str, ...] = ()
 	"""The (repo-relative) changed paths the run was scoped to; empty means the whole check node."""
 	under: float | None = None
 	"""The wall-clock budget applied, if any."""
+	only_scoped_fixes: bool = False
+	"""Whether the fix commands without {paths} were skipped."""
 
 
 class GateResponse(BaseModel):

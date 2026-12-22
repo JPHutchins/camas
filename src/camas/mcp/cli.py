@@ -33,9 +33,9 @@ Usage:
     [--nudge-exit N]          benchmark); --under takes a duration (5, 1.5s, 500ms, 2m, 1h);
     [--root DIR]              --nudge waits for the Stop fix, then emits the async Stop-hook
                               nudge text instead of the JSON verdict — at most once per prompt,
-                              and exit 0 (no rewake) when no check node or camas[mcp] is missing,
-                              or when another nudge of this checkout is running; --nudge-exit is
-                              the exit code that wakes the agent (default 2)
+                              after any other nudge of this checkout, and exit 0 (no rewake) when
+                              no check node or camas[mcp] is missing; --nudge-exit is the exit code
+                              that wakes the agent (default 2)
 
 A piped hook event's cwd picks the git worktree that fix and gate act on. On a Stop event, fix and
 gate --nudge do nothing while a subagent is still working in that checkout: Claude Code sends

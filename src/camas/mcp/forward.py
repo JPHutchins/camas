@@ -49,6 +49,8 @@ class Launch(NamedTuple):
 	cwd: Path
 	project: Path
 	env: Mapping[str, str] = MappingProxyType({})
+	unset: frozenset[str] = frozenset()
+	"""Inherited variables to drop, unless `env` gives them."""
 	startup_timeout_s: float = STARTUP_TIMEOUT_S
 
 
@@ -247,9 +249,9 @@ def server_parameters(launch: Launch) -> StdioServerParameters:
 		args=list(launch.args),
 		cwd=launch.cwd,
 		env={
-			**os.environ,
-			**launch.env,
+			**{key: value for key, value in os.environ.items() if key not in launch.unset},
 			"CLAUDE_PROJECT_DIR": str(launch.project),
+			**launch.env,
 			CHILD_ROOT_ENV: str(launch.project),
 		},
 	)
@@ -263,14 +265,17 @@ def take_child_root() -> Path | None:
 	"""The project this process was started to serve, removed from the environment so that no leaf
 	inherits it.
 
-	>>> os.environ[CHILD_ROOT_ENV] = str(Path.cwd())
-	>>> take_child_root() == Path.cwd().resolve()
-	True
+	>>> os.environ[CHILD_ROOT_ENV] = os.environ["CAMAS_PROJECT_DIR"] = str(Path.cwd())
+	>>> take_child_root() == Path.cwd().resolve(), "CAMAS_PROJECT_DIR" in os.environ
+	(True, False)
 	>>> take_child_root() is None
 	True
 	"""
 	root: Final = os.environ.pop(CHILD_ROOT_ENV, None)
-	return Path(root).resolve() if root else None
+	if not root:
+		return None
+	os.environ.pop("CAMAS_PROJECT_DIR", None)
+	return Path(root).resolve()
 
 
 def read_all(file: TextIO) -> str:

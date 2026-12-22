@@ -12,7 +12,7 @@ from typing import TYPE_CHECKING, Annotated, Final, Literal, NamedTuple, TypeAli
 from mcp import types
 from pydantic import AliasChoices, BaseModel, Field, TypeAdapter, ValidationError
 
-from ..core.checkout import counterpart, has_own_work
+from ..core.checkout import checkout_of, counterpart, has_own_work
 from ..main.parser import parse_duration
 from .scaffold import AGENT_TEMPLATES
 from .wire import GateRequest, GateResponse
@@ -23,7 +23,7 @@ else:  # pragma: no cover
 	from typing_extensions import assert_never
 
 if TYPE_CHECKING:
-	from collections.abc import Iterable, Mapping
+	from collections.abc import Iterable, Mapping, Sequence
 
 	from .route import Callers
 	from .wire import AgentEnvelope
@@ -35,6 +35,10 @@ FIXERS: Final = frozenset(Path(agent).stem for _, agent in AGENT_TEMPLATES)
 """These gate their own work."""
 
 
+COULD_NOT_RUN: Final = frozenset({126, 127})
+"""The exit codes a shell gives a command it can't execute or can't find."""
+
+
 class PreToolUse(BaseModel):
 	event: Literal["PreToolUse"]
 	cwd: Path
@@ -44,6 +48,7 @@ class PreToolUse(BaseModel):
 class SubagentStop(BaseModel):
 	event: Literal["SubagentStop"]
 	cwd: Path
+	agent: str
 	agent_type: str
 	transcript: Path
 	blocked: str
@@ -109,10 +114,7 @@ def gates(stop: SubagentStop) -> bool:
 async def stop_output(base: Path, stop: SubagentStop, gate: GateCall) -> Block | None:
 	under: Final = parse_duration(stop.under)
 	residuals: Final = await asyncio.gather(
-		*(
-			residual_in(work, under, gate)
-			for work in await asyncio.to_thread(work_of, base, stop.cwd, stop.transcript)
-		)
+		*(residual_in(work, under, gate) for work in await asyncio.to_thread(work_of, base, stop))
 	)
 	red: Final = "\n\n".join(residual for residual in residuals if residual is not None)
 	return Block(reason=red) if red else None
@@ -125,11 +127,11 @@ class Work(NamedTuple):
 	files: tuple[str, ...] = ()
 
 
-def work_of(base: Path, cwd: Path, transcript: Path) -> tuple[Work, ...]:
-	own: Final = counterpart(base, cwd)
-	whole: Final = (Work(own),) if own is not None and own != base and has_own_work(own) else ()
+def work_of(base: Path, stop: SubagentStop) -> tuple[Work, ...]:
+	own: Final = counterpart(base, stop.cwd) if in_own_worktree(stop) else None
+	whole: Final = (Work(own),) if own is not None and has_own_work(own) else ()
 	edited: Final = tuple(
-		path for file in edited_files(transcript) if (path := cwd / file).is_file()
+		path for file in edited_files(stop.transcript) if (path := stop.cwd / file).is_file()
 	)
 	projects: Final = {
 		directory: counterpart(base, directory)
@@ -145,25 +147,46 @@ def work_of(base: Path, cwd: Path, transcript: Path) -> tuple[Work, ...]:
 	)
 
 
+def in_own_worktree(stop: SubagentStop) -> bool:
+	"""Claude Code names an isolated subagent's worktree after it."""
+	checkout: Final = checkout_of(stop.cwd)
+	return checkout is not None and checkout.toplevel.name == f"agent-{stop.agent}"
+
+
 def edited_files(transcript: Path) -> tuple[str, ...]:
 	try:
 		with transcript.open(encoding="utf-8", errors="replace") as lines:
-			return tuple(dict.fromkeys(file for line in lines for file in edits_in(line)))
+			calls: Final = tuple(call for line in lines for call in calls_in(line))
 	except OSError:
 		return ()
+	failed: Final = frozenset(call.tool_use_id for call in calls if isinstance(call, FailedCall))
+	return tuple(
+		dict.fromkeys(
+			call.input.file
+			for call in calls
+			if isinstance(call, FileEdit) and call.id not in failed
+		)
+	)
 
 
-def edits_in(line: str) -> tuple[str, ...]:
+def calls_in(line: str) -> tuple[FileEdit | FailedCall, ...]:
 	try:
-		blocks: Final = AssistantLine.model_validate_json(line).message.content
+		parsed: Final = TRANSCRIPT_LINE.validate_json(line)
 	except ValidationError:
 		return ()
-	return tuple(file for block in blocks if (file := edited_file(block)) is not None)
+	call_type: Final = FileEdit if isinstance(parsed, AssistantLine) else FailedCall
+	return tuple(
+		call
+		for block in parsed.message.content
+		if (call := parsed_call(call_type, block)) is not None
+	)
 
 
-def edited_file(block: object) -> str | None:
+def parsed_call(
+	call_type: type[FileEdit | FailedCall], block: object
+) -> FileEdit | FailedCall | None:
 	try:
-		return FileEdit.model_validate(block).input.file
+		return call_type.model_validate(block)
 	except ValidationError:
 		return None
 
@@ -174,23 +197,43 @@ class EditInput(BaseModel):
 
 class FileEdit(BaseModel):
 	type: Literal["tool_use"]
+	id: str
 	name: Literal["Edit", "Write", "MultiEdit", "NotebookEdit"]
 	input: EditInput
 
 
-class AssistantMessage(BaseModel):
+class FailedCall(BaseModel):
+	type: Literal["tool_result"]
+	tool_use_id: str
+	is_error: Literal[True]
+
+
+class Message(BaseModel):
 	content: tuple[object, ...]
 
 
 class AssistantLine(BaseModel):
 	type: Literal["assistant"]
-	message: AssistantMessage
+	message: Message
+
+
+class UserLine(BaseModel):
+	type: Literal["user"]
+	message: Message
+
+
+TRANSCRIPT_LINE: Final[TypeAdapter[AssistantLine | UserLine]] = TypeAdapter(
+	Annotated[AssistantLine | UserLine, Field(discriminator="type")]
+)
 
 
 async def residual_in(work: Work, under: float, gate: GateCall) -> str | None:
 	"""The residual as the agent reads it, or None when the gate is green or could not run."""
 	try:
-		result: Final = await gate(work.project, GateRequest(paths=list(work.files), under=under))
+		result: Final = await gate(
+			work.project,
+			GateRequest(paths=list(work.files), under=under, only_scoped_fixes=bool(work.files)),
+		)
 		if result.isError:
 			print(f"camas mcp: no gate in {work.project}: {text_of(result)}", file=sys.stderr)
 			return None
@@ -202,15 +245,19 @@ async def residual_in(work: Work, under: float, gate: GateCall) -> str | None:
 		case "continue":
 			return None
 		case "block":
-			return "\n".join(
-				(
-					f"camas: the gate is red in {work.project}",
-					"",
-					*residual_lines(verdict.diagnostics or ()),
-				)
-			)
+			residual: Final = "\n".join(residual_lines(verdict.diagnostics or ()))
+			if only_missing_tools(verdict.diagnostics or ()):
+				print(f"camas mcp: no gate in {work.project}: {residual}", file=sys.stderr)
+				return None
+			return f"camas: the gate is red in {work.project}\n\n{residual}"
 		case _:
 			assert_never(verdict.decision)
+
+
+def only_missing_tools(diagnostics: Sequence[AgentEnvelope]) -> bool:
+	return bool(diagnostics) and all(
+		envelope.exit_code in COULD_NOT_RUN for envelope in diagnostics
+	)
 
 
 def text_of(result: types.CallToolResult) -> str:

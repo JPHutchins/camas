@@ -6,6 +6,7 @@
 from __future__ import annotations
 
 import asyncio
+import os
 import shutil
 import subprocess
 import sys
@@ -18,8 +19,8 @@ from mcp import types
 from camas.mcp import route, serve
 from camas.mcp.route import Callers
 
-from ..repositories import add_worktree
-from .checkouts import create_project, serving, text, write_entry
+from ..repositories import add_worktree, git
+from .checkouts import create_project, serving, text, write_entry, write_program
 
 if TYPE_CHECKING:
 	from typing import Any
@@ -152,6 +153,58 @@ async def test_without_an_mcp_json_the_call_is_an_error(project: Path, tmp_path:
 		assert (await agent.call("camas_gate", {}, linked)).isError
 
 
+async def test_a_project_below_the_servers_entry_is_served_in_the_worktree(
+	project: Path, tmp_path: Path
+) -> None:
+	api = project / "packages" / "api"
+	api.mkdir(parents=True)
+	for name in ("tasks.py", "fix.py", "check.py"):
+		(project / name).rename(api / name)
+	write_entry(
+		project,
+		{"command": sys.executable, "args": ["-m", "camas", "mcp", "--root", "packages/api"]},
+	)
+	git(project, "add", ".")
+	git(project, "commit", "-m", "packages")
+	linked = add_worktree(project, tmp_path / "linked") / "packages" / "api"
+	(linked / "a.txt").write_text("BAD")
+	async with serving(api) as agent:
+		result = await agent.call("camas_gate", {}, linked)
+	assert _decision(result) == "block"
+	assert text(result).endswith(f"Checkout: {linked}")
+
+
+async def test_a_task_does_not_inherit_the_project_its_server_was_told_to_serve(
+	project: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+	"""A `camas mcp` that a task starts elsewhere would serve that project instead of its own."""
+	monkeypatch.delenv("CAMAS_PROJECT_DIR", raising=False)
+	linked = add_worktree(project, tmp_path / "linked")
+	(linked / "tasks.py").write_text(
+		"from camas import Config, Task\n"
+		"code = 'import os, sys; sys.exit(os.environ.get(\"CAMAS_PROJECT_DIR\"))'\n"
+		"_ = Config(default_task=Task(('python', '-c', code)))\n"
+	)
+	async with serving(project) as agent:
+		assert _decision(await agent.call("camas_gate", {}, linked)) == "continue"
+
+
+async def test_a_worktree_without_an_environment_is_an_error(
+	project: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+	linked = add_worktree(project, tmp_path / "linked")
+	write_program(project / ".venv" / "bin", "only-in-main")
+	monkeypatch.setenv(
+		"PATH", os.pathsep.join((str(project / ".venv" / "bin"), os.environ["PATH"]))
+	)
+	write_entry(project, {"command": "only-in-main", "args": []})
+	async with serving(project) as agent:
+		result = await agent.call("camas_gate", {}, linked)
+	assert result.isError
+	assert f"{linked} lacks 'only-in-main'" in text(result)
+	assert "environment" in text(result)
+
+
 @pytest.mark.parametrize(
 	("code", "why"),
 	[
@@ -191,26 +244,6 @@ async def test_a_server_without_a_launch_serves_only_its_own_checkout(
 		refused = await client.call_tool("camas_gate", {"root": str(project)})
 		assert refused.isError
 		assert str(project) in text(refused)
-
-
-def test_the_launch_expands_the_entry_for_the_worktree(
-	project: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
-) -> None:
-	monkeypatch.setenv("CAMAS_TEST_TOOL", "tool")
-	write_entry(
-		project,
-		{
-			"command": "${CAMAS_TEST_TOOL}",
-			"args": ["--directory", "${CLAUDE_PROJECT_DIR:-.}", "mcp", "--plain"],
-			"env": {"LEVEL": "${CAMAS_TEST_UNSET:-high}"},
-		},
-	)
-	launch = route.project_launch(project, tmp_path)
-	assert launch is not None
-	assert launch.command == "tool"
-	assert launch.args == ("--directory", str(tmp_path), "mcp")
-	assert launch.env == {"LEVEL": "high"}
-	assert (launch.cwd, launch.project) == (tmp_path, tmp_path)
 
 
 def test_calls_that_never_arrive_are_forgotten() -> None:

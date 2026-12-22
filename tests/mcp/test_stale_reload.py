@@ -178,6 +178,7 @@ async def test_the_hook_answers_after_the_package_is_gone(
 			{
 				"event": "SubagentStop",
 				"cwd": str(project),
+				"agent": "a1",
 				"agent_type": "worker",
 				"transcript": str(write_transcript(tmp_path / "t.jsonl", project / "tasks.py")),
 				"blocked": "false",

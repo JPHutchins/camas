@@ -38,6 +38,7 @@ from .argv import (
 	apply_passthrough,
 	parse_axis_values,
 	parse_matrix_kv,
+	parse_paths,
 	split_passthrough,
 )
 from .command import (
@@ -167,7 +168,8 @@ def fix_cli(argv: list[str]) -> int:
 	parser.add_argument("--root", default=None, metavar="DIR", help="project directory to fix")
 	parser.add_argument(
 		"--paths",
-		action="append",
+		action="extend",
+		type=parse_paths,
 		default=[],
 		metavar="PATH[,PATH...]",
 		help="changed paths to scope to (repeatable, comma-separated)",

@@ -21,7 +21,7 @@ from camas.mcp.forward import own_launch
 from ..repositories import git
 
 if TYPE_CHECKING:
-	from collections.abc import AsyncGenerator, Iterator
+	from collections.abc import AsyncGenerator, Collection, Iterator
 	from pathlib import Path
 
 	from mcp.client.session import ClientSession
@@ -71,6 +71,14 @@ def write_entry(directory: Path, entry: object) -> None:
 	(directory / ".mcp.json").write_text(json.dumps({"mcpServers": {"camas": entry}}))
 
 
+def write_program(directory: Path, name: str) -> Path:
+	"""A file that a search of PATH takes for the program ``name``."""
+	directory.mkdir(parents=True, exist_ok=True)
+	program = directory / (f"{name}.exe" if sys.platform == "win32" else name)
+	program.touch(mode=0o755)
+	return program
+
+
 class Agent(NamedTuple):
 	"""The client of one server, making calls for agents in any directory."""
 
@@ -96,10 +104,12 @@ class Agent(NamedTuple):
 	async def stop(
 		self, cwd: Path, *, transcript: Path | None = None, **changed: str
 	) -> dict[str, str]:
+		"""The stop of subagent ``a1``, whose own worktree is named ``agent-a1``."""
 		return await self.hook(
 			**{
 				"event": "SubagentStop",
 				"cwd": str(cwd),
+				"agent": "a1",
 				"agent_type": "worker",
 				"transcript": str(transcript or ""),
 				"blocked": "false",
@@ -122,31 +132,33 @@ def text(result: types.CallToolResult) -> str:
 	return "\n".join(c.text for c in result.content if isinstance(c, types.TextContent))
 
 
-def write_transcript(path: Path, *edited: Path) -> Path:
+def write_transcript(path: Path, *edited: Path, refused: Collection[Path] = ()) -> Path:
+	"""The transcript of a subagent that tried to write every ``edited`` file, the ``refused`` ones
+	in vain."""
+
+	def line(kind: str, *blocks: object) -> str:
+		return json.dumps({"type": kind, "message": {"content": blocks}}) + "\n"
+
+	def use(call: str, name: str, file: str) -> object:
+		return {"type": "tool_use", "id": call, "name": name, "input": {"file_path": file}}
+
+	def result(call: str, *, is_error: bool) -> object:
+		return {"type": "tool_result", "tool_use_id": call, "is_error": is_error, "content": "x"}
+
 	path.write_text(
 		"".join(
-			json.dumps(
-				{
-					"type": "assistant",
-					"message": {
-						"content": [
-							{"type": "text", "text": "editing"},
-							{
-								"type": "tool_use",
-								"name": "Read",
-								"input": {"file_path": "/etc/hosts"},
-							},
-							{
-								"type": "tool_use",
-								"name": "Write",
-								"input": {"file_path": str(file)},
-							},
-						]
-					},
-				}
+			line(
+				"assistant",
+				{"type": "text", "text": "editing"},
+				use(f"read-{number}", "Read", "/etc/hosts"),
+				use(f"write-{number}", "Write", str(file)),
 			)
-			+ "\n"
-			for file in edited
+			+ line(
+				"user",
+				result(f"read-{number}", is_error=False),
+				result(f"write-{number}", is_error=file in refused),
+			)
+			for number, file in enumerate(edited)
 		)
 	)
 	return path

@@ -728,7 +728,11 @@ In this way, the agent is supercharged by a tight static analysis loop as it wor
 
 ### Subagents and worktrees
 
-A subagent that works in its own git worktree gets its own gate. Its MCP calls run in that worktree, with that worktree's environment, and it can't report back on a red gate without first seeing the diagnostics. A subagent that shares your checkout is gated on the files that it edited, though a check that takes no paths still covers the whole tree.
+A subagent that works in its own git worktree gets its own gate, and it can't report back on a red one without first seeing the diagnostics. A check whose tool isn't installed doesn't hold it back.
+
+Its MCP calls run in that worktree. camas starts there the way your `.mcp.json` starts it, with each `PATH` entry inside your checkout replaced by the same directory in the worktree. If that worktree has no camas to start, the call is an error that asks for its environment to be created.
+
+A subagent that shares your checkout is gated on the files that it edited. Before that gate, only the fix commands that take `{paths}` run. A check that takes no paths still covers the whole tree.
 
 Every MCP tool also takes a `root`, the path of any worktree of the repository.
 

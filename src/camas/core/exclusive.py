@@ -6,6 +6,7 @@ from __future__ import annotations
 import hashlib
 import sys
 import tempfile
+import time
 from contextlib import contextmanager
 from pathlib import Path
 from typing import IO, TYPE_CHECKING, Final
@@ -15,14 +16,20 @@ if TYPE_CHECKING:
 
 
 @contextmanager
-def exclusive(name: str) -> Generator[bool]:
-	"""Yield whether this context holds the machine-wide lock `name`."""
+def exclusive(name: str, *, wait_s: float = 0.0, poll_s: float = 0.1) -> Generator[bool]:
+	"""Yield whether this context got the machine-wide lock `name` within `wait_s`."""
 	handle: Final = open_lock(lock_path(name))
 	if handle is None:
 		yield True
 		return
 	with handle:
-		yield try_lock(handle)
+		yield lock_before(time.monotonic() + wait_s, handle, poll_s)
+
+
+def lock_before(deadline: float, handle: IO[bytes], poll_s: float) -> bool:
+	while not (held := try_lock(handle)) and time.monotonic() < deadline:
+		time.sleep(poll_s)
+	return held
 
 
 def lock_path(name: str) -> Path:

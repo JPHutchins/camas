@@ -550,6 +550,16 @@ def test_dispatch_paths_scopes_to_changed(capsys: pytest.CaptureFixture[str]) ->
 	assert "ruff check src/app.py" in capsys.readouterr().out
 
 
+def test_dispatch_paths_splits_commas(capsys: pytest.CaptureFixture[str]) -> None:
+	task = Task("ruff check {paths}", name="lint", paths=".")
+	with pytest.raises(SystemExit):
+		dispatch(
+			_state({"lint": task}),
+			["--dry-run", "lint", "--paths", "a.py, b.py", "--paths", "c.py"],
+		)
+	assert "ruff check a.py b.py c.py" in capsys.readouterr().out
+
+
 def test_dispatch_paths_no_match_skips(capsys: pytest.CaptureFixture[str]) -> None:
 	task = Task("cargo check {paths}", name="rust", paths="rust")
 	with pytest.raises(SystemExit, match="0"):

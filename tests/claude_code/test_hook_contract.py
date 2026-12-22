@@ -184,7 +184,6 @@ def test_the_shipped_mcp_tool_hooks_arrive_with_every_placeholder_filled_in(
 	}
 	worktree = Path(callers[0]["cwd"]).resolve()
 	assert worktree.parent == worktrees_dir(tmp_path)
-	assert worktree.name.startswith("agent-")
 
 	stops = [
 		hook
@@ -194,4 +193,5 @@ def test_the_shipped_mcp_tool_hooks_arrive_with_every_placeholder_filled_in(
 	assert [stop["blocked"] for stop in stops][:2] == ["false", "true"], received
 	assert all(Path(stop["cwd"]).resolve() == worktree for stop in stops), stops
 	assert all(stop["under"] == "5s" for stop in stops), stops
+	assert all(worktree.name == f"agent-{stop['agent']}" for stop in stops), stops
 	assert "whereami" in Path(stops[0]["transcript"]).read_text(encoding="utf-8")

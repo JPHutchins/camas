@@ -6,6 +6,7 @@ from __future__ import annotations
 import errno
 import subprocess
 import sys
+import threading
 from typing import TYPE_CHECKING
 
 import pytest
@@ -51,6 +52,23 @@ async def test_a_lock_is_refused_while_another_process_holds_it_and_granted_once
 		finally:
 			holder.kill()
 	await wait_until(lambda: is_free("gate"), 10.0)
+
+
+def test_a_lock_is_waited_for_until_the_limit(locks_in: Path) -> None:
+	with subprocess.Popen(
+		[sys.executable, "-c", HOLD, str(locks_in)], stdout=subprocess.PIPE, text=True
+	) as holder:
+		try:
+			assert holder.stdout is not None
+			assert holder.stdout.readline() == "True\n"
+			with exclusive("gate", wait_s=0.05, poll_s=0.01) as held:
+				assert not held
+			threading.Timer(0.2, holder.kill).start()
+			with exclusive("gate", wait_s=30, poll_s=0.01) as held:
+				assert held
+				assert holder.wait(timeout=10) != 0
+		finally:
+			holder.kill()
 
 
 def test_a_lock_is_released_when_its_context_ends() -> None:

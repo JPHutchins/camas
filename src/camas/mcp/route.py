@@ -4,17 +4,14 @@
 from __future__ import annotations
 
 import asyncio
-import os
-import re
 import sys
 from typing import TYPE_CHECKING, Any, Final, NamedTuple, TypeAlias
 
 from mcp import types
-from pydantic import BaseModel, Field
 
 from ..core.checkout import counterpart
-from .forward import Broke, Launch, NeverStarted, Replied, broke_message, forward, tool_error
-from .scaffold import MCP_JSON_PATH, SERVER_NAME
+from .forward import Broke, NeverStarted, Replied, broke_message, forward, tool_error
+from .launch import Unstartable, project_launch
 
 if sys.version_info >= (3, 11):
 	from typing import assert_never
@@ -33,8 +30,6 @@ ROOT_SCHEMA: Final[Mapping[str, str]] = {
 }
 TOOL_USE_ID: Final = "claudecode/toolUseId"
 MAX_CALLERS: Final = 1000
-CHECKOUT_STARTUP_TIMEOUT_S: Final = 300.0
-"""Long enough for the first `uv run` in a new worktree to build its environment."""
 
 
 class Here(NamedTuple):
@@ -118,14 +113,9 @@ async def answer_elsewhere(
 	"""The project's own server, started in that checkout, makes the call. This server never does:
 	its answer would be about its own checkout.
 	"""
-	launch: Final = project_launch(base, project)
-	if launch is None:
-		return tool_error(
-			f"{base / MCP_JSON_PATH} has no {SERVER_NAME!r} server that camas can start, so "
-			f"{name} cannot run in {project}. Nothing ran.\n"
-			f"Run `camas mcp init` in {base} to write that entry, or run `camas` in a shell in "
-			f"{project}."
-		)
+	launch: Final = await asyncio.to_thread(project_launch, base, project)
+	if isinstance(launch, Unstartable):
+		return tool_error(f"{name} did not run in {project}: {launch.reason}")
 	reply: Final = await forward(launch, name, arguments)
 	match reply:
 		case Replied(result=result):
@@ -146,59 +136,6 @@ async def answer_elsewhere(
 			return tool_error(f"{broke_message(name, reason)}\nCheckout: {project}")
 		case _:
 			assert_never(reply)
-
-
-class ServerEntry(BaseModel):
-	command: str = Field(min_length=1)
-	args: tuple[str, ...] = ()
-	env: dict[str, str] = Field(default_factory=dict)
-
-
-class McpServers(BaseModel):
-	camas: ServerEntry = Field(alias=SERVER_NAME)
-
-
-class McpJson(BaseModel):
-	servers: McpServers = Field(alias="mcpServers")
-
-
-def project_launch(base: Path, project: Path) -> Launch | None:
-	"""How `base`'s `.mcp.json` starts camas, applied to `project`."""
-	try:
-		entry: Final = McpJson.model_validate_json(
-			(base / MCP_JSON_PATH).read_text(encoding="utf-8")
-		).servers.camas
-	except (OSError, ValueError):
-		return None
-	variables: Final = {**os.environ, "CLAUDE_PROJECT_DIR": str(project)}
-	return structured(
-		Launch(
-			expanded(entry.command, variables),
-			tuple(expanded(arg, variables) for arg in entry.args),
-			project,
-			project,
-			env={key: expanded(value, variables) for key, value in entry.env.items()},
-			startup_timeout_s=CHECKOUT_STARTUP_TIMEOUT_S,
-		)
-	)
-
-
-def structured(launch: Launch) -> Launch:
-	return launch._replace(args=tuple(arg for arg in launch.args if arg != "--plain"))
-
-
-_VARIABLE_RE: Final = re.compile(r"\$\{(\w+)(?::-([^}]*))?\}")
-
-
-def expanded(value: str, variables: Mapping[str, str]) -> str:
-	"""`value` with the variables Claude Code expands in `.mcp.json`; an unset one stays.
-
-	>>> expanded("${HOME}/bin/${TOOL:-camas} ${UNSET}", {"HOME": "/home/me"})
-	'/home/me/bin/camas ${UNSET}'
-	"""
-	return _VARIABLE_RE.sub(
-		lambda found: variables.get(found[1], found[0] if found[2] is None else found[2]), value
-	)
 
 
 def with_root(input_schema: dict[str, Any]) -> dict[str, Any]:

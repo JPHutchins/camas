@@ -1584,6 +1584,18 @@ async def test_gate_call_settles_the_registered_fix_before_it_checks(tmp_path: P
 	assert (tmp_path / "sample.py").read_text() == "clean"
 
 
+async def test_gate_call_reports_the_fixes_it_was_told_to_skip(tmp_path: Path) -> None:
+	(tmp_path / "sample.py").write_text("dirty")
+	config = Config(default_task=CLEAN_SAMPLE, agent=Claude(fix=SETTLES_SAMPLE))
+	session = _session({"clean": CLEAN_SAMPLE}, config, tmp_path, rich=True)
+	request = {"paths": ["sample.py"], "only_scoped_fixes": True}
+	result = await serve.call(session, "camas_gate", request)
+	assert (tmp_path / "sample.py").read_text() == "dirty"
+	rerun = wire.GateResponse.model_validate(result.structuredContent).rerun
+	assert rerun.paths == ("sample.py",)
+	assert rerun.only_scoped_fixes
+
+
 async def test_gate_call_runs_nothing_when_every_path_is_outside_the_repo(tmp_path: Path) -> None:
 	"""Neither the fix nor the checks — the headless gate's answer for the same input."""
 	(tmp_path / "sample.py").write_text("dirty")

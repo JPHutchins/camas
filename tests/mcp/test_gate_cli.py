@@ -9,6 +9,7 @@ from __future__ import annotations
 import io
 import json
 import os
+import shlex
 import time
 from typing import TYPE_CHECKING
 
@@ -62,6 +63,12 @@ def test_parse_gate_args() -> None:
 		["check", "--paths", "a.py", "--paths", "b.py", "--under", "5", "--jobs", "2"]
 	)
 	assert args == serve.GateArgs(task="check", paths=("a.py", "b.py"), under=5.0, jobs=2)
+	assert serve.parse_gate_args(["--paths", "a.py, b.py", "--paths", "c.py"]).paths == (
+		"a.py",
+		"b.py",
+		"c.py",
+	)
+	assert serve.parse_gate_args(["--paths", ""]).paths == ("",)
 
 
 def test_parse_gate_args_defaults() -> None:
@@ -88,11 +95,32 @@ def test_parse_gate_args_nudge_exit_and_root() -> None:
 
 
 def test_rerun_command() -> None:
-	rerun = wire.GateRerun(task="check", paths=("a.py", "b.py"), under=5.0)
-	assert (
-		serve.rerun_command(rerun) == "camas mcp gate check --paths a.py --paths b.py --under 5.0"
+	rerun = wire.GateRerun(root="/a b", task="check", paths=("a.py", "b.py"), under=5.0)
+	assert serve.rerun_command(rerun) == (
+		"camas mcp gate check --root '/a b' --paths a.py --paths b.py --under 5.0"
 	)
-	assert serve.rerun_command(wire.GateRerun()) == "camas mcp gate"
+	assert serve.rerun_command(wire.GateRerun(root="/a")) == "camas mcp gate --root /a"
+
+
+def test_rerun_command_widens_to_the_project_for_a_name_the_flag_would_split() -> None:
+	rerun = wire.GateRerun(root="/a", paths=("a,b.py", "c.py"))
+	assert serve.rerun_command(rerun) == "camas mcp gate --root /a"
+
+
+def test_the_rerun_command_gates_the_same_checkout_from_another_one(
+	tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+	red, green = tmp_path / "red", tmp_path / "green"
+	for directory, content in ((red, "FIXME"), (green, "ok")):
+		directory.mkdir()
+		_chdir_project(directory, monkeypatch, "FIXME")
+		(directory / "sample.py").write_text(content)
+	assert serve.gate_cli(["--root", str(red), "--paths", "sample.py"]) == 2
+	rerun = wire.GateResponse.model_validate_json(capsys.readouterr().out).rerun
+	command = shlex.split(serve.rerun_command(rerun))
+	assert command[:3] == ["camas", "mcp", "gate"]
+	assert serve.gate_cli(command[3:]) == 2
+	assert wire.GateResponse.model_validate_json(capsys.readouterr().out).rerun == rerun
 
 
 def test_gate_cli_green(
@@ -189,7 +217,7 @@ def test_nudge_text_quotes_diagnostics() -> None:
 				name="lint", exit_code=1, output_kind="raw", payload="x", truncated=True
 			),
 		),
-		rerun=wire.GateRerun(),
+		rerun=wire.GateRerun(root="."),
 	)
 	text = serve.nudge_text(resp)
 	assert "lint (exit 1, raw)" in text
@@ -311,10 +339,11 @@ def test_gate_cli_nudge_does_nothing_while_a_subagent_shares_the_checkout(
 	assert serve.gate_cli([]) == 2
 
 
-def test_gate_cli_nudge_does_nothing_while_another_nudge_of_the_checkout_runs(
+def test_gate_cli_nudge_gives_up_when_its_turn_never_comes(
 	tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
 ) -> None:
 	_chdir_project(tmp_path, monkeypatch, "FIXME")
+	monkeypatch.setattr(serve, "SETTLE_WAIT_S", 0.01)
 	(tmp_path / "sample.py").write_text("FIXME\n")
 	with exclusive(f"nudge {tmp_path.resolve()}") as held:
 		assert held
@@ -396,7 +425,7 @@ def test_nudge_text_without_diagnostics() -> None:
 	resp = wire.GateResponse(
 		decision="block",
 		residual_class="needs_reasoning",
-		rerun=wire.GateRerun(),
+		rerun=wire.GateRerun(root="."),
 	)
 	text = serve.nudge_text(resp)
 	assert "not green" in text
@@ -475,7 +504,7 @@ def test_gate_text_marks_truncated_diagnostic() -> None:
 				name="lint", exit_code=1, output_kind="raw", payload="x", truncated=True
 			),
 		),
-		rerun=wire.GateRerun(),
+		rerun=wire.GateRerun(root="."),
 	)
 	text = serve.gate_text(resp)
 	assert "… earlier output truncated" in text

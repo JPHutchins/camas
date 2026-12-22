@@ -44,6 +44,7 @@ from ..core.execution import run
 from ..core.gate import GateOutcome, run_gate, settle, strip_agent_only_pipes
 from ..core.hook_event import (
 	NO_EVENT,
+	SETTLE_WAIT_S,
 	STALE_TEMP_MAX_AGE_S,
 	HookEvent,
 	await_settled,
@@ -60,7 +61,7 @@ from ..core.project import event_base, occupied, project_base, search_path
 from ..core.render import render_tree_lines, strip_ansi
 from ..core.scope import coverage_message, requested_but_unusable, scope_to_changed, to_changed
 from ..core.task import did_you_mean, task_label
-from ..main.argv import apply_passthrough
+from ..main.argv import apply_passthrough, parse_paths
 from ..main.command import command_name
 from ..main.compose import load_py_tasks_state
 from ..main.format import (
@@ -93,6 +94,7 @@ from .forward import (
 )
 from .hook import answer_hook, residual_lines
 from .hooks_file import HOOK_TOOL
+from .launch import structured
 from .result import (
 	has_failing_leaf_without_agent_format,
 	to_check_response,
@@ -109,7 +111,6 @@ from .route import (
 	answer_elsewhere,
 	at,
 	destination,
-	structured,
 	with_root,
 	without_root,
 )
@@ -398,7 +399,7 @@ def build_server(session: Session, launch: Launch | None = None) -> Server[objec
 		return await answer(
 			at(base, project),
 			ToolName.GATE.value,
-			request.model_dump(exclude_none=True),
+			request.model_dump(exclude_defaults=True),
 			Compat(),
 		)
 
@@ -1442,7 +1443,13 @@ async def gate_for(
 	except ValueError as e:
 		return error_result(str(e))
 	changed = to_changed(req.paths, base_for(session))
-	rerun = wire.GateRerun(task=req.task, paths=changed, under=req.under)
+	rerun = wire.GateRerun(
+		root=str(base_for(session).resolve()),
+		task=req.task,
+		paths=changed,
+		under=req.under,
+		only_scoped_fixes=req.only_scoped_fixes,
+	)
 	if requested_but_unusable(req.paths, changed):
 		nothing: Final = GateOutcome("green", None, None, None, coverage_message(req.paths))
 		resp = to_gate_response(nothing, None, rerun)
@@ -1454,6 +1461,7 @@ async def gate_for(
 		jobs=req.jobs,
 		base=base_for(session),
 		leaf_color=leaf_color_of(config),
+		only_scoped_fixes=req.only_scoped_fixes,
 	)
 	outcome = await run_gate(
 		node,
@@ -1723,10 +1731,15 @@ def record_nudge(event: HookEvent) -> None:
 
 
 def rerun_command(rerun: wire.GateRerun) -> str:
+	"""The whole project when `--paths` would split one of the names at its comma."""
 	task = (rerun.task,) if rerun.task is not None else ()
-	paths = tuple(arg for p in rerun.paths for arg in ("--paths", p))
+	paths = (
+		tuple(arg for p in rerun.paths for arg in ("--paths", p))
+		if all(parse_paths(p) == (p,) for p in rerun.paths)
+		else ()
+	)
 	under = ("--under", str(rerun.under)) if rerun.under is not None else ()
-	return shlex.join(("camas", "mcp", "gate", *task, *paths, *under))
+	return shlex.join(("camas", "mcp", "gate", *task, "--root", rerun.root, *paths, *under))
 
 
 class GateArgs(NamedTuple):
@@ -1749,7 +1762,8 @@ def parse_gate_args(argv: list[str]) -> GateArgs:
 	)
 	parser.add_argument(
 		"--paths",
-		action="append",
+		action="extend",
+		type=parse_paths,
 		default=[],
 		metavar="PATH[,PATH...]",
 		help="changed paths to scope to (repeatable, comma-separated)",
@@ -1822,7 +1836,7 @@ def gate_cli(argv: list[str]) -> int:
 		return gate_project(args, event, base)
 	if occupied(base, event):
 		return 0
-	with exclusive(f"nudge {base}") as held:
+	with exclusive(f"nudge {base}", wait_s=SETTLE_WAIT_S) as held:
 		return gate_project(args, event, base) if held else 0
 
 
@@ -1903,7 +1917,9 @@ def run_gate_cli(
 	)
 	record_gate(camas_dir, outcome)
 	budget = to_budget_report(outcome.budget) if outcome.budget is not None else None
-	rerun = wire.GateRerun(task=args.task, paths=changed, under=args.under)
+	rerun = wire.GateRerun(
+		root=str(base.resolve()), task=args.task, paths=changed, under=args.under
+	)
 	resp = to_gate_response(outcome, budget, rerun)
 	if args.nudge:
 		if resp.decision != "block" or not should_nudge(event):

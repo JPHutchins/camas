@@ -216,37 +216,52 @@ def test_the_nudge_wakes_the_agent_with_the_exit_code_it_was_given(
 	assert _run(tmp_path, temp, "gate", "--nudge", *flags, event={}).returncode == code
 
 
-async def test_a_second_nudge_leaves_while_the_first_still_awaits_the_fix(
+async def test_a_second_nudge_gates_after_the_first(
 	tmp_path: Path, temp: Path, wait_until: Callable[[Callable[[], bool], float], Awaitable[None]]
 ) -> None:
+	"""The first may have read the tree before the newest edits, so its verdict can't stand in for
+	the second's."""
 	(tmp_path / "tasks.py").write_text(
-		f"import pathlib\npathlib.Path('loaded.txt').touch()\n{_WITNESS_TASKS}"
+		"import pathlib\n"
+		"with pathlib.Path('loads.txt').open('a') as loads: print('loaded', file=loads)\n"
+		f"{_WITNESS_TASKS}"
 	)
+	loads = tmp_path / "loads.txt"
 	(tmp_path / "dirty.txt").touch()
 	awaited = HookEvent(None, "s-1", "p-1", False)
 	record_settling(awaited)
-	with subprocess.Popen(  # noqa: ASYNC220
-		[sys.executable, "-m", "camas", "mcp", *_NUDGE],
-		cwd=tmp_path,
-		stdin=subprocess.PIPE,
-		stderr=subprocess.PIPE,
-		text=True,
-		encoding="utf-8",
-		env=_env(temp),
-	) as first:
+
+	def nudge(event: Mapping[str, object]) -> subprocess.Popen[str]:
+		process = subprocess.Popen(
+			[sys.executable, "-m", "camas", "mcp", *_NUDGE],
+			cwd=tmp_path,
+			stdin=subprocess.PIPE,
+			stderr=subprocess.DEVNULL,
+			text=True,
+			encoding="utf-8",
+			env=_env(temp),
+		)
+		assert process.stdin is not None
+		process.stdin.write(json.dumps(event))
+		process.stdin.close()
+		return process
+
+	with nudge(_stop(tmp_path)) as first:
 		try:
-			assert first.stdin is not None
-			first.stdin.write(json.dumps(_stop(tmp_path)))
-			first.stdin.close()
-			await wait_until((tmp_path / "loaded.txt").exists, 60.0)
-			second = _run(tmp_path, temp, *_NUDGE, event=_stop(tmp_path))
-			assert (second.returncode, second.stdout, second.stderr) == (0, "", "")
-			assert first.poll() is None
-			assert not (tmp_path / "checked.txt").exists()
-			record_settled(awaited)
-			assert first.wait(timeout=60) == 3
+			await wait_until(loads.exists, 60.0)
+			with nudge({}) as second:
+				try:
+					with pytest.raises(subprocess.TimeoutExpired):
+						second.wait(timeout=2)
+					assert loads.read_text() == "loaded\n"
+					record_settled(awaited)
+					assert first.wait(timeout=60) == 3
+					assert second.wait(timeout=60) == 3
+				finally:
+					second.kill()
 		finally:
 			first.kill()
+	assert loads.read_text() == "loaded\n" * 2
 
 
 def test_the_root_flag_beats_the_environment_and_the_event_still_picks_the_worktree(

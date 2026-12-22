@@ -631,6 +631,7 @@ _SUBAGENT_HOOK = {
 	"input": {
 		"event": "${hook_event_name}",
 		"cwd": "${cwd}",
+		"agent": "${agent_id}",
 		"agent_type": "${agent_type}",
 		"transcript": "${agent_transcript_path}",
 		"blocked": "${stop_hook_active}",

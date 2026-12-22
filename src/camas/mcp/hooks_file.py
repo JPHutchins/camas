@@ -101,6 +101,7 @@ def camas_groups(launch: str, *, server: str) -> Mapping[str, Sequence[Group]]:
 					hook_tool_call(
 						server,
 						{
+							"agent": "${agent_id}",
 							"agent_type": "${agent_type}",
 							"transcript": "${agent_transcript_path}",
 							"blocked": "${stop_hook_active}",

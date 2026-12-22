@@ -18,7 +18,7 @@ from .budget import BudgetRun, NothingToRun, plan_under, resolve_budget
 from .execution import run
 from .hook_event import STALE_TEMP_MAX_AGE_S
 from .matrix import expand_matrix
-from .scope import coverage_message
+from .scope import coverage_message, only_scoped
 from .timings import observed, scope_of
 
 if sys.version_info >= (3, 11):
@@ -198,10 +198,15 @@ async def settle(
 	jobs: int | None = None,
 	base: Path | None = None,
 	leaf_color: bool = True,
+	only_scoped_fixes: bool = False,
 ) -> RunResult | None:
 	if fix is None:
 		return None
-	keying: Final = observed(camas_dir, expand_matrix(strip_agent_only_pipes(fix)), changed)
+	expanded: Final = expand_matrix(strip_agent_only_pipes(fix))
+	eligible: Final = only_scoped(expanded) if only_scoped_fixes else expanded
+	if eligible is None:
+		return None
+	keying: Final = observed(camas_dir, eligible, changed)
 	if keying.node is None:
 		return None
 	result: Final = await run(
