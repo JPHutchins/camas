@@ -165,27 +165,52 @@ async def exchange(
 async def converse(
 	launch: Launch, request: types.ClientRequest, result_type: type[ReplyT]
 ) -> Forwarded[ReplyT]:
-	reply: Forwarded[ReplyT] = NeverStarted(EXITED)
 	with temporary_text() as stderr:
 		try:
-			async with (
-				stdio_client(server_parameters(launch), errlog=stderr) as (read, write),
-				ClientSession(read, write) as session,
-			):
-				unstarted: Final = await start(session, launch.startup_timeout_s)
-				if unstarted is not None:
-					reply = unstarted
-				else:
-					reply = Broke(EXITED)
-					reply = await ask(session, request, result_type)
-		except OSError as e:
-			reply = NeverStarted(str(e))
-		except Exception as e:
-			print(f"camas mcp: the connection to a fresh server broke: {e!r}", file=sys.stderr)
+			reply: Final = await reply_over_stdio(launch, stderr, request, result_type)
 		finally:
-			output: Final = read_all(stderr)
-			print(output, end="", file=sys.stderr)
-	return with_last_words(reply, output)
+			print(read_all(stderr), end="", file=sys.stderr)
+		return with_last_words(reply, read_all(stderr))
+
+
+async def reply_over_stdio(
+	launch: Launch, stderr: TextIO, request: types.ClientRequest, result_type: type[ReplyT]
+) -> Forwarded[ReplyT]:
+	sending: Final = asyncio.Event()
+	replied: Final[asyncio.Future[Forwarded[ReplyT]]] = asyncio.get_running_loop().create_future()
+
+	async def talk(session: ClientSession) -> None:
+		unstarted: Final = await start(session, launch.startup_timeout_s)
+		if unstarted is not None:
+			replied.set_result(unstarted)
+			return
+		sending.set()
+		replied.set_result(await ask(session, request, result_type))
+
+	failure: Final = await connection_failure(launch, stderr, talk)
+	if failure is not None:
+		print(f"camas mcp: the connection to a fresh server broke: {failure!r}", file=sys.stderr)
+	if replied.done():
+		return replied.result()
+	return (
+		Broke(EXITED)
+		if sending.is_set()
+		else NeverStarted(str(failure) if isinstance(failure, OSError) else EXITED)
+	)
+
+
+async def connection_failure(
+	launch: Launch, stderr: TextIO, talk: Callable[[ClientSession], Awaitable[None]]
+) -> Exception | None:
+	try:
+		async with (
+			stdio_client(server_parameters(launch), errlog=stderr) as (read, write),
+			ClientSession(read, write) as session,
+		):
+			await talk(session)
+	except Exception as e:
+		return e
+	return None
 
 
 def with_last_words(reply: Forwarded[ReplyT], output: str) -> Forwarded[ReplyT]:
