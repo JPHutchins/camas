@@ -231,6 +231,8 @@ exclude = ["tests/fixtures/", "examples/", "build/", "setup.py"]
 [tool.pyrefly]
 project-includes = ["src/**/*.py*", "tests/**/*.py*", "docs/**/*.py*"]
 project-excludes = ["tests/fixtures/**"]
+disable-project-excludes-heuristics = true
+use-ignore-files = false
 search-path = ["src", "."]
 
 [tool.coverage.run]
