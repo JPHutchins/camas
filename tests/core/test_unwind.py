@@ -6,13 +6,13 @@ from __future__ import annotations
 import asyncio
 import gc
 import sys
-import time
 from datetime import datetime
 from typing import TYPE_CHECKING, Any
 
 import pytest
 
 from camas import Task
+from camas.core import unwind as unwind_module
 from camas.core.unwind import (
 	ASYNCIO_LOST_RC,
 	KILL_DEATH_RC,
@@ -150,11 +150,22 @@ async def test_unwind_kills_and_reaps_real_children() -> None:
 
 
 async def test_unwind_bounds_every_wedged_child_by_one_shared_deadline(
-	capsys: pytest.CaptureFixture[str],
+	monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
 ) -> None:
-	started = time.monotonic()
+	loop = asyncio.get_running_loop()
+	deadlines: list[float] = []
+	settled_from: list[float] = []
+
+	async def recording_settle(future: asyncio.Future[Any], deadline: float) -> Settled:
+		deadlines.append(deadline)
+		settled_from.append(loop.time())
+		return await settle(future, deadline)
+
+	monkeypatch.setattr(unwind_module, "settle", recording_settle)
+	called = loop.time()
 	assert await unwind({i: Wedged() for i in range(3)}, (), timeout_s=0.2) == frozenset({0, 1, 2})
-	assert time.monotonic() - started < 0.5
+	assert deadlines == [deadlines[0]] * 3
+	assert called + 0.2 <= deadlines[0] <= settled_from[0] + 0.2
 	assert "3 killed child(ren) not reaped within 0.2s" in capsys.readouterr().err
 
 
