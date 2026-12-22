@@ -5,8 +5,11 @@
 
 from __future__ import annotations
 
+import shutil
 import subprocess
 from typing import TYPE_CHECKING
+
+import pytest
 
 from camas.core.checkout import git_env
 
@@ -46,3 +49,16 @@ def create_repository(directory: Path) -> Path:
 def add_worktree(repository: Path, directory: Path) -> Path:
 	git(repository, "worktree", "add", "--detach", str(directory))
 	return directory.resolve()
+
+
+def track_files(directory: Path, *files: str) -> None:
+	if shutil.which("git") is None:  # pragma: no cover — only hermetic builds lack git
+		pytest.skip("needs a real git repository")
+	git(directory, "init", "-b", "main")
+	git(directory, "add", *files)
+
+
+def write_files(directory: Path, *files: str) -> None:
+	for file in files:
+		(directory / file).parent.mkdir(parents=True, exist_ok=True)
+		(directory / file).write_text("", encoding="utf-8")

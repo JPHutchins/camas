@@ -39,7 +39,7 @@ def refuse_command(name: str) -> NoReturn:
 
 def from_cwd(paths: Iterable[str]) -> tuple[str, ...]:
 	"""
-	>>> from_cwd(["a.py", " "]) == (str(Path.cwd() / "a.py"),)
+	>>> from_cwd(["a.py", " "]) == (str(Path.cwd() / "a.py"), " ")
 	True
 	"""
-	return tuple(str(Path.cwd() / path) for path in paths if path.strip())
+	return tuple(str(Path.cwd() / path) if path.strip() else path for path in paths)

@@ -18,6 +18,7 @@ else:  # pragma: no cover
 
 from ..core import timings
 from ..core.budget import BudgetRun, NothingToRun, outcome_lines, plan_under, resolve_budget
+from ..core.changed import to_changed
 from ..core.execution import run
 from ..core.gate import strip_agent_only_pipes
 from ..core.hook_event import NO_EVENT, event_from_stdin, record_settled, record_settling
@@ -29,7 +30,7 @@ from ..core.matrix import (
 )
 from ..core.project import event_base, occupied, project_base, search_path
 from ..core.render import color_on, print_tree, render_tree_lines
-from ..core.scope import coverage_message, requested_but_unusable, to_changed, with_default_paths
+from ..core.scope import coverage_message, with_default_paths
 from ..core.task import did_you_mean
 from ..v0.command import NEVER_COMPOSES, surfaced_params
 from ..v0.config import Config
@@ -81,6 +82,7 @@ if TYPE_CHECKING:
 	import io
 	from collections.abc import Mapping, Sequence
 
+	from ..core.changed import ChangedPath
 	from ..core.completion import RunResult
 	from ..v0.command import Command
 	from ..v0.effect import Effect
@@ -112,7 +114,7 @@ def run_under(
 	source: TaskNode,
 	budget_s: float,
 	*,
-	changed: tuple[str, ...],
+	changed: tuple[ChangedPath, ...],
 	camas_dir: Path | None,
 	effects: Sequence[Effect[Any]],
 	jobs: int | None,
@@ -217,7 +219,7 @@ def _fix(
 		return 0
 	requested = paths or (stdin or ())
 	changed = to_changed(requested, base)
-	if requested_but_unusable(requested, changed):
+	if changed is None:
 		if dry_run:
 			print(coverage_message(requested))
 		return 0
@@ -526,7 +528,7 @@ def dispatch(state: TasksState, argv: list[str] | None = None) -> None:
 				print(f"error: --effects: {e}", file=sys.stderr)
 				sys.exit(2)
 
-			if requested_but_unusable(cli_requested, cli_changed):
+			if cli_changed is None:
 				print(coverage_message(cli_requested))
 				sys.exit(0)
 

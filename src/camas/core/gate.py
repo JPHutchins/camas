@@ -33,6 +33,7 @@ if TYPE_CHECKING:
 
 	from ..v0.task import TaskNode
 	from .budget import BudgetSummary
+	from .changed import ChangedPath
 	from .completion import RunResult
 	from .timings import CacheKey, Observed, TaskTiming
 
@@ -249,7 +250,7 @@ def prune_stale_report_dirs(max_age_s: float = STALE_TEMP_MAX_AGE_S) -> None:
 
 async def settle(
 	fix: TaskNode | None,
-	changed: tuple[str, ...],
+	changed: tuple[ChangedPath, ...],
 	*,
 	camas_dir: Path | None,
 	jobs: int | None = None,
@@ -281,7 +282,7 @@ async def settle(
 
 async def run_gate(
 	node: TaskNode,
-	changed: tuple[str, ...],
+	changed: tuple[ChangedPath, ...],
 	*,
 	under: float | None = None,
 	jobs: int | None = None,

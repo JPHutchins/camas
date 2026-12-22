@@ -25,6 +25,7 @@ if TYPE_CHECKING:
 	from pathlib import Path
 
 	from ..v0.task import TaskNode
+	from .changed import ChangedPath
 	from .timings import CacheKey, TaskTiming
 
 
@@ -200,7 +201,7 @@ BudgetOutcome: TypeAlias = BudgetRun | NothingToRun
 
 
 def resolve_budget(
-	plan: BudgetPlan, camas_dir: Path | None, changed: Sequence[str]
+	plan: BudgetPlan, camas_dir: Path | None, changed: Sequence[ChangedPath]
 ) -> BudgetOutcome:
 	if plan.node is None:
 		return NothingToRun(summarize(plan), _empty_plan_message(plan))

@@ -30,6 +30,7 @@ if TYPE_CHECKING:
 
 	from ..v0.completion import Completion
 	from ..v0.task import TaskNode
+	from .changed import ChangedPath
 	from .completion import RunResult
 	from .scope import Pruned
 
@@ -58,7 +59,7 @@ def leaf_scope(task: Task, scope: int) -> int:
 	return scope if PATHS_TOKEN in task.cmd else 0
 
 
-def scope_of(changed: Sequence[str]) -> int:
+def scope_of(changed: Sequence[ChangedPath]) -> int:
 	"""
 	>>> scope_of(()), scope_of(("a",)), scope_of(("a", "b")), scope_of(("a", "b", "c"))
 	(0, 1, 2, 4)
@@ -269,7 +270,9 @@ def reject_non_tuple_identities(value: object) -> None:
 		)
 
 
-def observed(camas_dir: Path | None, expanded: TaskNode, changed: Sequence[str]) -> Observed:
+def observed(
+	camas_dir: Path | None, expanded: TaskNode, changed: Sequence[ChangedPath]
+) -> Observed:
 	from .scope import scoped_walk
 
 	changed_t = tuple(changed)

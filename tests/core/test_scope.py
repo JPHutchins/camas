@@ -9,8 +9,9 @@ from typing import TYPE_CHECKING
 import pytest
 
 from camas import Parallel, Sequential, Task, by_glob, by_suffix
+from camas.core.changed import to_changed
 from camas.core.matrix import expand_matrix
-from camas.core.scope import scope_to_changed, scope_warnings, to_changed, with_default_paths
+from camas.core.scope import scope_to_changed, scope_warnings, with_default_paths
 
 if TYPE_CHECKING:
 	from pathlib import Path
@@ -153,7 +154,7 @@ def test_paths_with_spaces_are_shell_quoted_in_string_command() -> None:
 def test_to_changed_drops_blank_entries(tmp_path: Path) -> None:
 	"""#132: a blank ``--paths`` entry (or a hook delivering an empty path) contributes nothing,
 	rather than resolving to ``.`` and widening a scoped run to the whole tree."""
-	assert to_changed(["", "  "], tmp_path) == ()
+	assert to_changed(["", "  "], tmp_path) is None
 	assert to_changed(["", "a.py"], tmp_path) == ("a.py",)
 
 

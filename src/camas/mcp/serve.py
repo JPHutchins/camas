@@ -37,6 +37,7 @@ from ..core.budget import (
 	resolve_budget,
 	summary_lines,
 )
+from ..core.changed import path_of, to_changed
 from ..core.exclusive import exclusive
 from ..core.gate import GateOutcome, named_as_written, run_gate, settle, strip_agent_only_pipes
 from ..core.hook_event import (
@@ -56,7 +57,7 @@ from ..core.matrix import (
 )
 from ..core.project import event_base, occupied, project_base, search_path
 from ..core.render import render_tree_lines
-from ..core.scope import coverage_message, requested_but_unusable, to_changed
+from ..core.scope import coverage_message
 from ..core.task import did_you_mean, task_label
 from ..main.argv import parse_paths
 from ..main.command import command_name
@@ -122,6 +123,7 @@ if TYPE_CHECKING:
 	from collections.abc import Iterable, Mapping
 
 	from ..core.budget import BudgetSummary, OverBudget
+	from ..core.changed import ChangedPath
 	from ..v0.task import TaskNode
 	from .forward import Launch
 	from .route import Destination
@@ -739,7 +741,7 @@ async def run_for(
 		return error_result(str(e))
 	changed = to_changed(req.paths, base_for(session))
 	expanded = expand_matrix(node)
-	if requested_but_unusable(req.paths, changed):
+	if changed is None:
 		return nothing_covered_result(session, req.paths, reports_failures=req.reports_failures)
 	observed = timings.observed(session.camas_dir, expanded, changed)
 	scoped = named_as_written(observed)
@@ -878,7 +880,7 @@ async def run_budget(
 	except ValueError as e:
 		return error_result(str(e))
 	changed = to_changed(req.paths, base_for(session))
-	if requested_but_unusable(req.paths, changed):
+	if changed is None:
 		return nothing_covered_result(session, req.paths, reports_failures=req.reports_failures)
 	plan = plan_under(
 		expand_matrix(source),
@@ -1309,11 +1311,11 @@ async def gate_for(
 	rerun = wire.GateRerun(
 		root=str(base_for(session).resolve()),
 		task=req.task,
-		paths=changed,
+		paths=tuple(map(path_of, changed or ())),
 		under=req.under,
 		only_scoped_fixes=req.only_scoped_fixes,
 	)
-	if requested_but_unusable(req.paths, changed):
+	if changed is None:
 		nothing: Final = GateOutcome("green", None, None, None, coverage_message(req.paths))
 		resp = to_gate_response(nothing, None, rerun)
 		return success(with_warning(session, gate_text(resp)), resp, session.compat)
@@ -1385,7 +1387,7 @@ async def fix_for(
 	if fix_node is not None and blocked is None:
 		changed = to_changed(req.paths, base_for(session))
 		expanded = expand_matrix(strip_agent_only_pipes(fix_node))
-		if not requested_but_unusable(req.paths, changed):
+		if changed is not None:
 			keying = timings.observed(session.camas_dir, expanded, changed)
 			if keying.node is not None:
 				prepared = keying
@@ -1711,7 +1713,7 @@ def gate_project(args: GateArgs, event: HookEvent, base: Path) -> int:
 
 
 def gate_dry_run_text(
-	node: TaskNode, changed: tuple[str, ...], under: float | None, camas_dir: Path
+	node: TaskNode, changed: tuple[ChangedPath, ...], under: float | None, camas_dir: Path
 ) -> str:
 	expanded: Final = expand_matrix(node)
 	if under is None:
@@ -1753,7 +1755,7 @@ def run_gate_cli(
 		return 0 if args.nudge else 2
 	requested = args.paths or (event.changed or ())
 	changed = to_changed(requested, base)
-	if requested_but_unusable(requested, changed):
+	if changed is None:
 		print(coverage_message(requested))
 		return 0
 	camas_dir = (config if config is not None else Config()).camas_path(base)
@@ -1776,7 +1778,10 @@ def run_gate_cli(
 	record_gate(camas_dir, outcome)
 	budget = to_budget_report(outcome.budget) if outcome.budget is not None else None
 	rerun = wire.GateRerun(
-		root=str(base.resolve()), task=args.task, paths=changed, under=args.under
+		root=str(base.resolve()),
+		task=args.task,
+		paths=tuple(map(path_of, changed)),
+		under=args.under,
 	)
 	resp = to_gate_response(outcome, budget, rerun)
 	if args.nudge:

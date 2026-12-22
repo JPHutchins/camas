@@ -6,7 +6,7 @@ from __future__ import annotations
 import shlex
 import sys
 from itertools import chain
-from pathlib import Path, PurePosixPath
+from pathlib import PurePosixPath
 from typing import TYPE_CHECKING, Final, Literal, NamedTuple, cast
 
 if sys.version_info >= (3, 11):
@@ -15,104 +15,98 @@ else:  # pragma: no cover
 	from typing_extensions import assert_never
 
 from ..v0.task import Group, Pipe, Task, rebuilt
+from .changed import Deleted, Folder, folders_narrowed_to, label_of, path_of, within
 from .task import task_label
 from .traversal import flatten_leaves
 
 if TYPE_CHECKING:
-	from collections.abc import Callable, Iterable, Sequence
+	from collections.abc import Callable, Iterable
+	from pathlib import Path
 
 	from ..v0.task import PathScope, TaskNode, WhenPredicate
+	from .changed import ChangedPath
 
 
 PATHS_TOKEN: Final = "{paths}"
 
 
-def to_changed(raw: Iterable[str], base: Path) -> tuple[str, ...]:
-	"""
-	>>> import tempfile, os
-	>>> d = Path(tempfile.mkdtemp()); _ = (d / "src").mkdir()
-	>>> _ = (d / "src" / "a.py").write_text(""); _ = (d / "b.py").write_text("")
-	>>> to_changed([str(d / "src" / "a.py"), "b.py", "/elsewhere/x.py"], d)
-	('src/a.py', 'b.py')
-	>>> to_changed(["", "  ", "b.py"], d)
-	('b.py',)
-	"""
-	root = base.resolve()
-	return tuple(
-		rp.relative_to(root).as_posix()
-		for entry in raw
-		if entry.strip()
-		if (rp := (root / entry).resolve()).is_relative_to(root)
-	)
-
-
-def requested_but_unusable(paths: Sequence[str], changed: Sequence[str]) -> bool:
-	"""
-	>>> requested_but_unusable(["/etc/passwd"], ()), requested_but_unusable([], ())
-	(True, False)
-	>>> requested_but_unusable(["a.py"], ("a.py",))
-	False
-	"""
-	return bool(paths) and not changed
-
-
-def coverage_message(paths: Iterable[str]) -> str:
+def coverage_message(paths: Iterable[ChangedPath]) -> str:
 	"""
 	>>> coverage_message(("docs/x.md", "README.md"))
 	'No task leaf covers docs/x.md, README.md — nothing to run.'
 	>>> coverage_message(("",))
 	'No task leaf covers (no paths given) — nothing to run.'
+	>>> coverage_message((Deleted("gone.py"),))
+	'No task leaf covers gone.py (deleted) — nothing to run.'
 	"""
-	return f"No task leaf covers {', '.join(paths) or '(no paths given)'} — nothing to run."
+	return f"No task leaf covers {', '.join(map(label_of, paths)) or '(no paths given)'} — nothing to run."
 
 
-def _within(path: str, prefix: str) -> bool:
-	"""
-	>>> _within("frontend/app.ts", "frontend"), _within("frontendx/app.ts", "frontend")
-	(True, False)
-	>>> _within("anywhere/at/all", ".")
-	True
-	"""
-	base = PurePosixPath(prefix).parts
-	return PurePosixPath(path).parts[: len(base)] == base
-
-
-def _when_matches(when: str | tuple[str, ...] | WhenPredicate, changed: tuple[str, ...]) -> bool:
+def _when_matches(
+	when: str | tuple[str, ...] | WhenPredicate, changed: tuple[ChangedPath, ...]
+) -> bool:
 	"""
 	>>> _when_matches("src", ("src/a.py",)), _when_matches("src", ("docs/x.md",))
 	(True, False)
 	>>> _when_matches(("src", "include"), ("include/h.h",))
 	True
-	>>> _when_matches(lambda c: "x" in c, ("x",))
+	>>> _when_matches(lambda c: "x" in c, (Deleted("x"),))
+	True
+	>>> _when_matches("web/app", (Folder("web"),))
 	True
 	"""
 	match when:
 		case str():
-			return any(_within(c, when) for c in changed)
+			return any(_touches(c, when) for c in changed)
 		case tuple():
 			return any(  # pyright: ignore[reportUnknownArgumentType, reportUnknownVariableType]
-				_within(c, prefix)  # ty: ignore[invalid-argument-type]
+				_touches(c, prefix)  # ty: ignore[invalid-argument-type]
 				for c in changed
 				for prefix in when
 			)
 		case _:
-			return when(changed)
+			return when(tuple(map(path_of, changed)))
 
 
-def _as_scope(paths: str | PathScope) -> PathScope:
+def _touches(changed: ChangedPath, prefix: str) -> bool:
+	return within(path_of(changed), prefix) or (
+		isinstance(changed, Folder) and within(prefix, changed.path)
+	)
+
+
+def _parts(paths: str | PathScope, changed: tuple[ChangedPath, ...]) -> tuple[str, ...]:
 	"""
-	>>> _as_scope(".")(())
+	>>> _parts(".", ())
 	('.',)
-	>>> _as_scope("src")(("src/app.py", "docs/readme.md"))
+	>>> _parts("src", ("src/app.py", "docs/readme.md", Deleted("src/gone.py")))
 	('src/app.py',)
-	>>> _as_scope(lambda c: tuple(p for p in c if p.endswith(".py")))(("a.py", "b.rs"))
-	('a.py',)
+	>>> _parts("web/app", (Folder("web"),)), _parts("web", (Folder("web/app"),))
+	(('web/app',), ('web/app',))
+	>>> _parts("web/app", ("web/app/a", "web/b", Folder("web")))
+	('web/app',)
+	>>> _parts(".", (Folder("web/app"), "a", Folder("web")))
+	('a', 'web')
+	>>> python = lambda c: tuple(p for p in c if p.endswith(".py")) if c else (".",)
+	>>> _parts(python, ("a.py", "b.rs", Deleted("gone.py"))), _parts(python, (Deleted("gone.py"),))
+	(('a.py',), ())
+	>>> _parts(lambda c: ("tests",), (Deleted("src/gone.py"),))
+	('tests',)
 	"""
 	if not isinstance(paths, str):
-		return paths
-	prefix = paths
-	return lambda changed: (
-		(prefix,) if not changed else tuple(c for c in changed if _within(c, prefix))
+		deleted: Final = frozenset(c.path for c in changed if isinstance(c, Deleted))
+		return tuple(part for part in paths(tuple(map(path_of, changed))) if part not in deleted)
+	if not changed:
+		return (paths,)
+	touched: Final = tuple(
+		(path_of(c) if within(path_of(c), paths) else paths, isinstance(c, Folder))
+		for c in changed
+		if not isinstance(c, Deleted) and _touches(c, paths)
+	)
+	folders: Final = frozenset(part for part, is_folder in touched if is_folder)
+	return tuple(
+		part
+		for part in dict.fromkeys(part for part, _ in touched)
+		if not any(part != folder and within(part, folder) for folder in folders)
 	)
 
 
@@ -156,10 +150,10 @@ def _rebase_to_cwd(parts: tuple[str, ...], cwd: Path | None) -> tuple[str, ...]:
 
 
 def _as_operands(
-	rebased: tuple[str, ...], parts: tuple[str, ...], changed: tuple[str, ...]
+	rebased: tuple[str, ...], parts: tuple[str, ...], changed: frozenset[str]
 ) -> tuple[str, ...]:
 	"""
-	>>> _as_operands(("--files", "-a.py", "b.py"), ("--files", "sub/-a.py", "b.py"), ("sub/-a.py", "b.py"))
+	>>> _as_operands(("--files", "-a.py", "b.py"), ("--files", "sub/-a.py", "b.py"), frozenset({"sub/-a.py"}))
 	('--files', './-a.py', 'b.py')
 	"""
 	return tuple(
@@ -168,17 +162,45 @@ def _as_operands(
 	)
 
 
-def _resolve_leaf(task: Task, changed: tuple[str, ...]) -> Task | None:
-	posix = tuple(c.replace("\\", "/") for c in changed)
+def _cwd_around_the_scope(task: Task) -> Path | None:
+	"""
+	>>> from pathlib import Path
+	>>> _cwd_around_the_scope(Task("t {paths}", cwd="web", paths=".")) == Path("web")
+	True
+	>>> _cwd_around_the_scope(Task("t {paths}", cwd="tools", paths="src")) is None
+	True
+	"""
+	return (
+		None
+		if task.cwd is not None
+		and isinstance(task.paths, str)
+		and not within(task.paths, task.cwd.as_posix())
+		and not within(task.cwd.as_posix(), task.paths)
+		else task.cwd
+	)
+
+
+def _resolve_leaf(task: Task, changed: tuple[ChangedPath, ...]) -> Task | None:
+	posix = tuple(c.replace("\\", "/") if isinstance(c, str) else c for c in changed)
 	if posix and task.when is not None and not _when_matches(task.when, posix):
 		return None
 	if not takes_paths(task):
 		return task
-	parts = _as_scope(task.paths if task.paths is not None else ".")(posix)
+	reachable: Final = folders_narrowed_to(_cwd_around_the_scope(task), posix)
+	parts = (
+		_parts(task.paths if task.paths is not None else ".", reachable)
+		if reachable or not changed
+		else ()
+	)
 	if changed and not parts:
 		return None
 	return Task(
-		cmd=_inject(task.cmd, _as_operands(_rebase_to_cwd(parts, task.cwd), parts, posix)),
+		cmd=_inject(
+			task.cmd,
+			_as_operands(
+				_rebase_to_cwd(parts, task.cwd), parts, frozenset(map(path_of, reachable))
+			),
+		),
 		name=task.name,
 		env=task.env,
 		cwd=task.cwd,
@@ -190,7 +212,7 @@ def _resolve_leaf(task: Task, changed: tuple[str, ...]) -> Task | None:
 	)
 
 
-def scope_to_changed(node: TaskNode, changed: tuple[str, ...]) -> TaskNode | None:
+def scope_to_changed(node: TaskNode, changed: tuple[ChangedPath, ...]) -> TaskNode | None:
 	"""
 	>>> from camas.v0.task import Parallel
 	>>> py = Task("ruff check {paths}", name="lint", paths=".")
@@ -314,7 +336,7 @@ class Scoped(NamedTuple):
 	pipe_cut: tuple[Task, ...]
 
 
-def scoped_walk(node: TaskNode, changed: tuple[str, ...]) -> Scoped:
+def scoped_walk(node: TaskNode, changed: tuple[ChangedPath, ...]) -> Scoped:
 	original_and_clone_by_clone_id: dict[int, tuple[Task, Task]] = {}
 
 	def resolve_stage(task: Task) -> Task | None:
@@ -332,7 +354,9 @@ def scoped_walk(node: TaskNode, changed: tuple[str, ...]) -> Scoped:
 	return Scoped(pruned.node, pairs, pruned.pipe_cut)
 
 
-def scoped_leaves(node: TaskNode, changed: tuple[str, ...]) -> tuple[tuple[Task, Task], ...]:
+def scoped_leaves(
+	node: TaskNode, changed: tuple[ChangedPath, ...]
+) -> tuple[tuple[Task, Task], ...]:
 	"""
 	>>> [(a.cmd, b.cmd) for a, b in scoped_leaves(Task("pylint {paths}", paths="."), ("a.py",))]
 	[('pylint {paths}', 'pylint a.py')]
