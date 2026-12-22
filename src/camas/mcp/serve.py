@@ -19,6 +19,7 @@ from dataclasses import dataclass, field, replace
 from enum import Enum
 from functools import partial
 from importlib.metadata import version
+from math import inf
 from pathlib import Path
 from typing import TYPE_CHECKING, Any, Final, NamedTuple
 
@@ -775,7 +776,11 @@ async def run_for(
 
 def record_gate(camas_dir: Path | None, outcome: GateOutcome) -> None:
 	if outcome.result is not None:
-		timings.record_observed(camas_dir, timings.leaves_of(outcome.result))
+		timings.record_observed(
+			camas_dir,
+			timings.leaves_of(outcome.result),
+			budget_s=outcome.budget.budget_s if outcome.budget is not None else inf,
+		)
 
 
 def empty_run_response() -> wire.RunResponse:

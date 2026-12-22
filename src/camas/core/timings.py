@@ -122,7 +122,11 @@ def estimate(
 
 
 def record(
-	camas_dir: Path, leaves: Sequence[Observation], *, from_linked_worktree: bool = False
+	camas_dir: Path,
+	leaves: Sequence[Observation],
+	*,
+	from_linked_worktree: bool = False,
+	budget_s: float = inf,
 ) -> None:
 	if not leaves:
 		return
@@ -135,7 +139,7 @@ def record(
 				leaf
 				for leaf in leaves
 				if recordable_label(leaf.key.label)
-				and (not from_linked_worktree or succeeded_as_fast(leaf, cache))
+				and (not from_linked_worktree or raises_no_estimate(leaf, cache, budget_s))
 			],
 		)
 		handle.seek(0)
@@ -144,18 +148,29 @@ def record(
 
 
 NO_OBSERVATIONS: Final = TaskTiming(0.0, 0)
-NEVER_TIMED: Final = TaskTiming(inf, 0)
 
 
-def succeeded_as_fast(leaf: Observation, cache: Mapping[CacheKey, TaskTiming]) -> bool:
+def raises_no_estimate(
+	leaf: Observation, cache: Mapping[CacheKey, TaskTiming], budget_s: float
+) -> bool:
 	"""
-	>>> cache = {CacheKey("a", 0): TaskTiming(2.0, 2)}
-	>>> [succeeded_as_fast(Observation(CacheKey("a", 0), s, True), cache) for s in (1.0, 3.0)]
-	[True, False]
-	>>> [succeeded_as_fast(Observation(CacheKey("b", 0), 9.0, ok), cache) for ok in (True, False)]
-	[True, False]
+	>>> def recorded(label: str, elapsed_s: float, succeeded: bool, budget_s: float = inf) -> bool:
+	...     timed = {CacheKey("timed", 0): TaskTiming(2.0, 2)}
+	...     leaf = Observation(CacheKey(label, 0), elapsed_s, succeeded)
+	...     return raises_no_estimate(leaf, timed, budget_s)
+	>>> recorded("timed", 1.0, True), recorded("timed", 3.0, True), recorded("timed", 1.0, False)
+	(True, False, False)
+	>>> recorded("new", 9.0, True), recorded("new", 9.0, False)
+	(True, False)
+	>>> recorded("new", 9.0, False, budget_s=5.0), recorded("new", 0.1, False, budget_s=5.0)
+	(True, False)
 	"""
-	return leaf.succeeded and leaf.elapsed_s <= cache.get(leaf.key, NEVER_TIMED).elapsed_s
+	timing: Final = cache.get(leaf.key)
+	return (
+		leaf.succeeded or leaf.elapsed_s > budget_s
+		if timing is None
+		else leaf.succeeded and leaf.elapsed_s <= timing.elapsed_s
+	)
 
 
 def folded(
@@ -180,13 +195,15 @@ def folded(
 	}
 
 
-def record_observed(camas_dir: Path | None, leaves: Sequence[Observation]) -> None:
+def record_observed(
+	camas_dir: Path | None, leaves: Sequence[Observation], *, budget_s: float = inf
+) -> None:
 	if camas_dir is None:
 		return
 	with suppress(OSError, ValueError):
 		shared: Final = shared_camas_dir(camas_dir)
 		if shared.is_dir():
-			record(shared, leaves, from_linked_worktree=shared != camas_dir)
+			record(shared, leaves, from_linked_worktree=shared != camas_dir, budget_s=budget_s)
 
 
 def shared_camas_dir(camas_dir: Path) -> Path:

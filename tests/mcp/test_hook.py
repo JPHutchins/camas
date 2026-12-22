@@ -208,6 +208,25 @@ async def test_a_check_whose_tool_is_missing_blocks_nobody(
 		assert "missing (exit 127, raw)" in printed
 
 
+@pytest.mark.parametrize(("under", "runs"), [("100ms", 1), ("60s", 3)])
+async def test_a_red_check_in_a_worktree_runs_again_only_when_it_fits_the_budget(
+	project: Path, tmp_path: Path, under: str, runs: int
+) -> None:
+	(project / ".camas").mkdir()
+	(project / "tasks.py").write_text(
+		"from camas import Config, Task\n"
+		"code = \"import sys, time; open('runs.log', 'a').write('x'); time.sleep(0.2); sys.exit(1)\"\n"
+		"_ = Config(default_task=Task(('python', '-c', code), name='check'))\n"
+	)
+	git(project, "commit", "-am", "slow")
+	own = add_worktree(project, tmp_path / "agent-a1")
+	(own / "a.txt").write_text("mine")
+	async with serving(project) as agent:
+		blocked = [bool(await agent.stop(own, under=under)) for _ in range(3)]
+	assert (own / "runs.log").read_text() == "x" * runs
+	assert blocked == [True] * runs + [False] * (3 - runs)
+
+
 _UNSCOPED_FIX = (
 	"from camas import Claude, Config, Task\n"
 	"fix = Task(('python', '-c', \"import pathlib; pathlib.Path('unscoped.log').touch()\"),"
