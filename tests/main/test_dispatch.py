@@ -295,7 +295,9 @@ def test_dispatch_under_bad_jobs_env_errors(
 def _camas_with_timings(tmp_path: Path, leaves: list[tuple[str, float]]) -> Path:
 	camas = tmp_path / ".camas"
 	camas.mkdir()
-	timings.record(camas, [(timings.CacheKey(label, 0), s) for label, s in leaves])
+	timings.record(
+		camas, [timings.Observation(timings.CacheKey(label, 0), s, True) for label, s in leaves]
+	)
 	return camas
 
 
@@ -736,7 +738,7 @@ def test_run_under_reports_when_the_budget_drops_the_last_runnable_leaf(
 
 	camas = tmp_path / ".camas"
 	camas.mkdir()
-	timings.record(camas, [(timings.CacheKey("gen", 0), 9.0)])
+	timings.record(camas, [timings.Observation(timings.CacheKey("gen", 0), 9.0, True)])
 	source = Pipe(
 		Task("cargo clippy", name="gen"),
 		Task("clippy-sarif {paths}", name="sarif", paths="docs"),

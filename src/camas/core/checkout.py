@@ -78,24 +78,15 @@ def has_own_commits(base: Path, branch_line: str | None) -> bool:
 def checkout_of(path: Path) -> Checkout | None:
 	"""The git checkout holding `path`, which need not exist."""
 	resolved: Final = path.resolve()
-	printed: Final = git_output(
-		next((p for p in (resolved, *resolved.parents) if p.is_dir()), resolved),
-		"rev-parse",
-		"--path-format=absolute",
-		"--show-toplevel",
-		"--git-common-dir",
-		"--git-dir",
+	directory: Final = next((p for p in (resolved, *resolved.parents) if p.is_dir()), resolved)
+	printed: Final = (
+		git_output(directory, "rev-parse", "--show-toplevel", "--git-common-dir", "--git-dir") or ""
 	)
-	if printed is None:
-		return None
-	toplevel, common_dir, git_dir = (
-		Path(line).resolve() for line in printed.removesuffix("\n").split("\n")
-	)
-	return (
-		Checkout(toplevel, common_dir, linked=git_dir != common_dir)
-		if resolved.is_relative_to(toplevel)
-		else None
-	)
+	match [(directory / line).resolve() for line in printed.removesuffix("\n").split("\n")]:
+		case [toplevel, common_dir, git_dir] if resolved.is_relative_to(toplevel):
+			return Checkout(toplevel, common_dir, linked=git_dir != common_dir)
+		case _:
+			return None
 
 
 class Worktree(NamedTuple):

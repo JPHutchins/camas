@@ -40,25 +40,64 @@ def occupied(base: Path, event: HookEvent) -> bool:
 
 
 def search_path(start: Path) -> tuple[Path, ...]:
-	"""`start` and the directories above it, as far as the top of a linked worktree: the checkout
-	around a nested worktree is another one.
+	"""`start` and the directories above it, as far as the top of a worktree nested in another
+	checkout of its repository.
 	"""
 	directories: Final = (start, *start.parents)
 	return directories[
 		: next(
-			(count for count, d in enumerate(directories, 1) if is_linked_worktree(d)),
+			(
+				count
+				for count, directory in enumerate(directories, 1)
+				if is_nested_worktree(directory)
+			),
 			len(directories),
 		)
 	]
 
 
-def is_linked_worktree(directory: Path) -> bool:
-	"""Git keeps a `commondir` file for a linked worktree, but not for a submodule."""
-	try:
-		link: Final = (directory / ".git").read_text(encoding="utf-8", errors="surrogateescape")
-	except OSError:
-		return False
-	return (
-		link.startswith("gitdir:")
-		and (directory / link.removeprefix("gitdir:").strip() / "commondir").is_file()
+def is_nested_worktree(directory: Path) -> bool:
+	git_dir: Final = git_dir_of(directory)
+	return is_linked(git_dir) and any(
+		common_dir_of(outer) == common_dir_of(git_dir)
+		for outer in map(git_dir_of, directory.parents)
+		if has_files_checked_out(outer)
 	)
+
+
+def git_dir_of(directory: Path) -> Path:
+	"""Where git keeps the checkout whose top is `directory`; nothing is there for any other one."""
+	dot_git: Final = directory / ".git"
+	link: Final = read_text(dot_git)
+	return (
+		directory / link.removeprefix("gitdir:").strip() if link.startswith("gitdir:") else dot_git
+	)
+
+
+def is_linked(git_dir: Path) -> bool:
+	"""Git keeps a `commondir` file for a linked worktree, but not for a submodule."""
+	return exists(git_dir / "commondir")
+
+
+def has_files_checked_out(git_dir: Path) -> bool:
+	"""Git keeps an `index` for each checkout, but not for a bare repository."""
+	return exists(git_dir / "index")
+
+
+def common_dir_of(git_dir: Path) -> Path:
+	return (git_dir / read_text(git_dir / "commondir").strip()).resolve()
+
+
+def read_text(path: Path) -> str:
+	try:
+		return path.read_text(encoding="utf-8", errors="surrogateescape")
+	except (OSError, ValueError):
+		return ""
+
+
+def exists(path: Path) -> bool:
+	try:
+		path.stat()
+	except (OSError, ValueError):
+		return False
+	return True

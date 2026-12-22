@@ -9,11 +9,12 @@ from contextlib import suppress
 from enum import IntEnum
 from functools import cache, reduce
 from itertools import groupby
-from math import isfinite
+from math import inf, isfinite
 from typing import IO, TYPE_CHECKING, Final, NamedTuple, NoReturn, TypeAlias, cast
 
 from ..v0.completion import Errored, Finished, Skipped, Stopped
 from ..v0.task import Parallel, Pipe, Sequential, Task
+from .file_lock import lock
 from .scope import PATHS_TOKEN, resolve_default_leaf
 from .task import task_label
 from .traversal import flatten_leaves
@@ -76,6 +77,12 @@ class TaskTiming(NamedTuple):
 		return TaskTiming((self.elapsed_s * self.samples + elapsed_s) / samples, samples)
 
 
+class Observation(NamedTuple):
+	key: CacheKey
+	elapsed_s: float
+	succeeded: bool
+
+
 class Estimate(NamedTuple):
 	elapsed_s: float
 	samples: int
@@ -86,7 +93,8 @@ class Estimate(NamedTuple):
 def load(camas_dir: Path) -> dict[CacheKey, TaskTiming]:
 	try:
 		with (shared_camas_dir(camas_dir) / CACHE_NAME).open("r", encoding="utf-8") as handle:
-			lock(handle, exclusive=False)
+			with suppress(TimeoutError):
+				lock(handle, exclusive=False)
 			text = handle.read()
 	except (OSError, ValueError):
 		return {}
@@ -113,27 +121,50 @@ def estimate(
 			assert_never(node)
 
 
-def record(camas_dir: Path, leaves: Sequence[tuple[CacheKey, float]]) -> None:
+def record(
+	camas_dir: Path, leaves: Sequence[Observation], *, from_linked_worktree: bool = False
+) -> None:
 	if not leaves:
 		return
 	with open_for_update(camas_dir / CACHE_NAME) as handle:
 		lock(handle, exclusive=True)
-		merged = folded(parse(handle.read()), [o for o in leaves if recordable_label(o[0].label)])
+		cache: Final = parse(handle.read())
+		merged = folded(
+			cache,
+			[
+				leaf
+				for leaf in leaves
+				if recordable_label(leaf.key.label)
+				and (not from_linked_worktree or succeeded_as_fast(leaf, cache))
+			],
+		)
 		handle.seek(0)
 		handle.truncate()
 		handle.write(serialize(merged))
 
 
 NO_OBSERVATIONS: Final = TaskTiming(0.0, 0)
+NEVER_TIMED: Final = TaskTiming(inf, 0)
+
+
+def succeeded_as_fast(leaf: Observation, cache: Mapping[CacheKey, TaskTiming]) -> bool:
+	"""
+	>>> cache = {CacheKey("a", 0): TaskTiming(2.0, 2)}
+	>>> [succeeded_as_fast(Observation(CacheKey("a", 0), s, True), cache) for s in (1.0, 3.0)]
+	[True, False]
+	>>> [succeeded_as_fast(Observation(CacheKey("b", 0), 9.0, ok), cache) for ok in (True, False)]
+	[True, False]
+	"""
+	return leaf.succeeded and leaf.elapsed_s <= cache.get(leaf.key, NEVER_TIMED).elapsed_s
 
 
 def folded(
-	cache: Mapping[CacheKey, TaskTiming], leaves: Sequence[tuple[CacheKey, float]]
+	cache: Mapping[CacheKey, TaskTiming], leaves: Sequence[Observation]
 ) -> dict[CacheKey, TaskTiming]:
 	"""
-	>>> folded({}, [(CacheKey("a", 0), 1.0), (CacheKey("a", 0), 3.0)])
+	>>> folded({}, [Observation(CacheKey("a", 0), s, True) for s in (1.0, 3.0)])
 	{CacheKey(label='a', scope=0): TaskTiming(elapsed_s=2.0, samples=2)}
-	>>> folded({CacheKey("a", 0): TaskTiming(2.0, 2)}, [(CacheKey("a", 0), 8.0)])
+	>>> folded({CacheKey("a", 0): TaskTiming(2.0, 2)}, [Observation(CacheKey("a", 0), 8.0, False)])
 	{CacheKey(label='a', scope=0): TaskTiming(elapsed_s=4.0, samples=3)}
 	"""
 	return {
@@ -141,26 +172,26 @@ def folded(
 		**{
 			key: reduce(
 				lambda timing, elapsed: timing.fold(elapsed),
-				(elapsed for _, elapsed in group),
+				(leaf.elapsed_s for leaf in group),
 				cache.get(key, NO_OBSERVATIONS),
 			)
-			for key, group in groupby(sorted(leaves), key=lambda observation: observation[0])
+			for key, group in groupby(sorted(leaves), key=lambda leaf: leaf.key)
 		},
 	}
 
 
-def record_observed(camas_dir: Path | None, leaves: Sequence[tuple[CacheKey, float]]) -> None:
+def record_observed(camas_dir: Path | None, leaves: Sequence[Observation]) -> None:
 	if camas_dir is None:
 		return
 	with suppress(OSError, ValueError):
 		shared: Final = shared_camas_dir(camas_dir)
 		if shared.is_dir():
-			record(shared, leaves)
+			record(shared, leaves, from_linked_worktree=shared != camas_dir)
 
 
 def shared_camas_dir(camas_dir: Path) -> Path:
 	"""The directory whose timings every worktree of the repository shares."""
-	shared: Final = main_worktree_camas_dir(camas_dir.resolve())
+	shared: Final = main_worktree_camas_dir(camas_dir.parent.resolve() / camas_dir.name)
 	return shared if shared is not None and shared.is_dir() else camas_dir
 
 
@@ -171,7 +202,8 @@ def main_worktree_camas_dir(camas_dir: Path) -> Path | None:
 		return None
 	from .checkout import main_worktree
 
-	return main_worktree(camas_dir)
+	main: Final = main_worktree(camas_dir.parent)
+	return None if main is None else main / camas_dir.name
 
 
 class Observed(NamedTuple):
@@ -270,10 +302,12 @@ def ensure_camas_dir(camas_dir: Path) -> None:
 		gitignore.write_text("*\n", encoding="utf-8")
 
 
-def elapsed_of(completion: Completion) -> float | None:
+def observation_of(key: CacheKey, completion: Completion) -> Observation | None:
 	match completion:
-		case Finished(elapsed=elapsed) | Stopped(elapsed=elapsed):
-			return elapsed
+		case Finished(returncode=returncode, elapsed=elapsed):
+			return Observation(key, elapsed, succeeded=returncode == 0)
+		case Stopped(elapsed=elapsed):
+			return Observation(key, elapsed, succeeded=False)
 		case Skipped() | Errored():
 			return None
 		case _:
@@ -336,33 +370,16 @@ def open_for_update(path: Path) -> IO[str]:
 	return os.fdopen(os.open(path, os.O_RDWR | os.O_CREAT, 0o644), "r+", encoding="utf-8")
 
 
-if sys.platform != "win32":
-	import fcntl
-
-	def lock(handle: IO[str], *, exclusive: bool) -> None:
-		fcntl.flock(handle, fcntl.LOCK_EX if exclusive else fcntl.LOCK_SH)
-
-else:  # pragma: no cover
-
-	def lock(handle: IO[str], *, exclusive: bool) -> None: ...
-
-
-def observations(
-	reported: Iterable[tuple[TaskLabel, Completion]],
-	scope: int,
-) -> list[tuple[CacheKey, float]]:
+def leaves_of(result: RunResult, scope: int = 0) -> list[Observation]:
 	return [
-		(CacheKey(label, scope), elapsed)
-		for label, completion in reported
-		if (elapsed := elapsed_of(completion)) is not None
-	]
-
-
-def leaves_of(result: RunResult, scope: int = 0) -> list[tuple[CacheKey, float]]:
-	return [
-		(r.identity if r.identity is not None else CacheKey(r.name, scope), elapsed)
+		leaf
 		for r in result.results
-		if (elapsed := elapsed_of(r.completion)) is not None
+		if (
+			leaf := observation_of(
+				r.identity if r.identity is not None else CacheKey(r.name, scope), r.completion
+			)
+		)
+		is not None
 	]
 
 

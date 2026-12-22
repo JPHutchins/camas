@@ -18,7 +18,7 @@ import pytest
 from camas.core import timings
 from camas.core.exclusive import exclusive
 from camas.core.hook_event import HookEvent, event_from_stdin
-from camas.core.timings import CacheKey
+from camas.core.timings import CacheKey, Observation
 from camas.mcp import serve, wire
 
 if TYPE_CHECKING:
@@ -598,7 +598,10 @@ def test_gate_cli_dry_run_under_excludes_over_budget_leaf(
 	(tmp_path / "tasks.py").write_text(_BUDGET_TASKS)
 	camas_dir = tmp_path / ".camas"
 	camas_dir.mkdir()
-	timings.record(camas_dir, [(CacheKey("fast", 0), 0.5), (CacheKey("slow", 0), 99.0)])
+	timings.record(
+		camas_dir,
+		[Observation(CacheKey("fast", 0), 0.5, True), Observation(CacheKey("slow", 0), 99.0, True)],
+	)
 	assert serve.gate_cli(["--paths", "sample.py", "--under", "5", "--dry-run"]) == 0
 	headline, _, preview = capsys.readouterr().out.partition("Dry run")
 	assert "fast" in preview
@@ -622,7 +625,7 @@ def test_gate_cli_under_ignores_a_whole_tree_estimate(
 	)
 	camas_dir = tmp_path / ".camas"
 	camas_dir.mkdir()
-	timings.record(camas_dir, [(CacheKey("slow", 0), 99.0)])
+	timings.record(camas_dir, [Observation(CacheKey("slow", 0), 99.0, True)])
 	assert serve.gate_cli(["--paths", "sample.py", "--under", "5", "--dry-run"]) == 0
 	headline, _, preview = capsys.readouterr().out.partition("Dry run")
 	assert "slow" in preview
@@ -640,7 +643,7 @@ def test_gate_cli_dry_run_under_all_over_budget(
 	)
 	camas_dir = tmp_path / ".camas"
 	camas_dir.mkdir()
-	timings.record(camas_dir, [(CacheKey("only", 0), 99.0)])
+	timings.record(camas_dir, [Observation(CacheKey("only", 0), 99.0, True)])
 	assert serve.gate_cli(["--paths", "sample.py", "--under", "5", "--dry-run"]) == 0
 	out = capsys.readouterr().out
 	assert "All leaves exceed the budget — nothing to run." in out
@@ -678,7 +681,7 @@ def test_gate_cli_dry_run_under_previews_the_dropped_plan(
 	)
 	camas_dir = tmp_path / ".camas"
 	camas_dir.mkdir()
-	timings.record(camas_dir, [(CacheKey("gen", 0), 9.0)])
+	timings.record(camas_dir, [Observation(CacheKey("gen", 0), 9.0, True)])
 	assert serve.gate_cli(["--paths", "sample.py", "--under", "5", "--dry-run"]) == 0
 	out = capsys.readouterr().out
 	assert (

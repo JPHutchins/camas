@@ -69,6 +69,39 @@ def test_event_base_starts_no_git_for_an_event_from_the_base(
 	assert event_base(base, NO_EVENT._replace(cwd=str(tmp_path))) == base
 
 
+def test_the_search_goes_on_above_a_linked_worktree_beside_its_main_checkout(
+	repository: Path,
+) -> None:
+	linked = add_worktree(repository, repository.parent / "main-feature")
+	assert search_path(linked / "project") == (linked / "project", linked, *linked.parents)
+
+
+def test_the_search_ends_at_a_worktree_nested_in_another_linked_one(repository: Path) -> None:
+	outer = add_worktree(repository, repository.parent / "main-feature")
+	inner = add_worktree(repository, outer / ".claude" / "worktrees" / "agent-1")
+	assert search_path(inner / "project") == (inner / "project", inner)
+	assert search_path(outer / ".claude") == (outer / ".claude", outer, *outer.parents)
+
+
+def test_the_search_goes_on_above_a_worktree_nested_in_another_repository(
+	repository: Path, tmp_path: Path
+) -> None:
+	linked = add_worktree(create_repository(tmp_path / "library"), repository / "library")
+	assert search_path(linked) == (linked, *linked.parents)
+
+
+@pytest.mark.parametrize("git_dir", [".git", ".bare"])
+def test_a_directory_around_a_bare_repository_and_its_worktrees_is_no_checkout(
+	repository: Path, tmp_path: Path, git_dir: str
+) -> None:
+	around = tmp_path / "around"
+	git(repository, "clone", "--bare", str(repository), str(around / git_dir))
+	if git_dir != ".git":
+		(around / ".git").write_text(f"gitdir: ./{git_dir}\n", encoding="utf-8")
+	linked = add_worktree(around / git_dir, around / "feature")
+	assert search_path(linked) == (linked, *linked.parents)
+
+
 def test_the_search_ends_at_the_top_of_a_linked_worktree(repository: Path) -> None:
 	linked = add_worktree(repository, repository / ".claude" / "worktrees" / "agent-1")
 	assert search_path(linked / "project") == (linked / "project", linked)

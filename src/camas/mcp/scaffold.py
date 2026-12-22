@@ -4,13 +4,12 @@
 from __future__ import annotations
 
 import json
-import re
 import shlex
 import shutil
 import sys
 from importlib.metadata import version
 from pathlib import Path
-from typing import TYPE_CHECKING, Any, Final, Literal, cast
+from typing import TYPE_CHECKING, Any, Final, Literal, TypeAlias, cast
 
 if sys.version_info >= (3, 11):
 	from typing import assert_never
@@ -31,6 +30,7 @@ from .hooks_file import (
 	nudge_command,
 	with_camas_groups,
 )
+from .versions import installed_version_spec, outdated_project_error
 
 if TYPE_CHECKING:
 	from .environment import LocalEnvironment
@@ -42,10 +42,8 @@ SETTINGS_PATH: Final = Path(".claude/settings.json")
 AGENT_DIR: Final = Path(".claude/agents")
 SKILL_PATH: Final = Path(".claude/skills/gate/SKILL.md")
 
-Launcher = Literal["uv", "uvx", "camas"]
+Launcher: TypeAlias = Literal["uv", "uvx", "camas"]
 LAUNCHERS: Final[tuple[Launcher, ...]] = ("uv", "uvx", "camas")
-
-_RELEASE_VERSION_RE: Final = re.compile(r"\d+(?:\.\d+)*")
 
 
 def tasks_py_path() -> Path | None:
@@ -162,17 +160,6 @@ def write_mcp_json(argv: list[str], *, launcher: Launcher | None = None) -> int:
 		consequence="a teammate who clones this repo will not get the camas MCP server entry",
 	)
 	return 0
-
-
-def installed_version_spec(installed: str) -> str:
-	"""
-	>>> installed_version_spec("0.1.18")
-	'camas[mcp]==0.1.18'
-
-	>>> installed_version_spec("0.1.22.dev3+g09f0fca")
-	'camas[mcp]'
-	"""
-	return f"camas[mcp]=={installed}" if _RELEASE_VERSION_RE.fullmatch(installed) else "camas[mcp]"
 
 
 def uvx_spec(pin: str | None) -> str:
@@ -368,6 +355,15 @@ def write_agent_skill_templates() -> None:
 
 
 def write_claude(argv: list[str], *, launcher: Launcher | None = None) -> int:
+	launch: Final = launch_command(pin=resolve_pin(), launcher=launcher)
+	outdated: Final = (
+		outdated_project_error(launch, uv_root=uv_project_root() or Path.cwd(), launcher=launcher)
+		if launch is not None
+		else None
+	)
+	if outdated is not None:
+		print(outdated, file=sys.stderr)
+		return 2
 	rc = write_mcp_json(argv, launcher=launcher)
 	if rc != 0:
 		return rc

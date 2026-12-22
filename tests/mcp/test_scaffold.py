@@ -7,6 +7,7 @@ import json
 import os
 import shutil
 import subprocess
+from importlib.metadata import version
 from pathlib import Path
 from typing import TYPE_CHECKING
 
@@ -16,7 +17,6 @@ from camas.mcp.scaffold import (
 	AGENT_TEMPLATES,
 	camas_note,
 	dumps_prettier,
-	installed_version_spec,
 	launch_command,
 	launch_command_str,
 	parse_json_object,
@@ -28,6 +28,7 @@ from camas.mcp.scaffold import (
 	write_hooks,
 	write_mcp_json,
 )
+from camas.mcp.versions import installed_version_spec
 
 from ..repositories import add_worktree
 
@@ -35,6 +36,7 @@ if TYPE_CHECKING:
 	from collections.abc import Callable, Mapping
 
 	from camas.mcp.environment import LocalEnvironment
+	from camas.mcp.scaffold import Launcher
 
 
 def which(*found: str) -> Callable[[str], str | None]:
@@ -1263,6 +1265,111 @@ def test_write_claude_stops_on_mcp_json_failure(
 	assert not (tmp_path / ".claude" / "settings.json").exists()
 	for filename in _TIERED_AGENT_FILES:
 		assert not (tmp_path / ".claude" / "agents" / filename).exists()
+
+
+def _lock(*versions: str) -> str:
+	return "version = 1\n" + "".join(
+		f'\n[[package]]\nname = "{name}"\nversion = "{version}"\n'
+		for name, version in (("camas-extras", "0.0.1"), *(("camas", v) for v in versions))
+	)
+
+
+_EDITABLE_LOCK = '[[package]]\nname = "camas"\nsource = { editable = "." }\n'
+
+
+def _pinned_tasks(requirement: str) -> str:
+	return f'# /// script\n# dependencies = ["{requirement}"]\n# ///\nfrom camas import Task\n'
+
+
+@pytest.mark.parametrize(
+	("files", "found", "launcher", "project_version", "init"),
+	[
+		({"uv.lock": _lock("0.0.1")}, ("uv",), None, "0.0.1", "uv run camas mcp init --claude"),
+		(
+			{"uv.lock": _lock("0.0.1", "0.0.2")},
+			("uv",),
+			None,
+			"camas 0.0.1, 0.0.2",
+			"uv run camas mcp init --claude",
+		),
+		(
+			{"tasks.py": _pinned_tasks("camas==0.0.1")},
+			("uv",),
+			None,
+			"camas==0.0.1",
+			"uv run tasks.py mcp init --claude",
+		),
+		(
+			{"tasks.py": _pinned_tasks("camas>=0.0.1"), "tasks.py.lock": _lock("0.0.1")},
+			("uv",),
+			None,
+			"0.0.1",
+			"uv run tasks.py mcp init --claude",
+		),
+		(
+			{"tasks.py": _pinned_tasks("camas>=0.0.1,<0.0.2")},
+			("uvx",),
+			None,
+			"camas[mcp]>=0.0.1,<0.0.2",
+			"uvx 'camas[mcp]>=0.0.1,<0.0.2' mcp init --claude",
+		),
+		(
+			{"tasks.py": _pinned_tasks("camas==0.0.1"), "uv.lock": _lock("999.0.0")},
+			("uv", "uvx"),
+			"uvx",
+			"camas[mcp]==0.0.1",
+			"uvx 'camas[mcp]==0.0.1' mcp init --claude --launcher uvx",
+		),
+	],
+)
+def test_write_claude_refuses_a_project_whose_camas_is_older(
+	tmp_path: Path,
+	monkeypatch: pytest.MonkeyPatch,
+	capsys: pytest.CaptureFixture[str],
+	files: Mapping[str, str],
+	found: tuple[str, ...],
+	launcher: Launcher | None,
+	project_version: str,
+	init: str,
+) -> None:
+	monkeypatch.chdir(tmp_path)
+	monkeypatch.setattr("shutil.which", which(*found))
+	for name, text in files.items():
+		(tmp_path / name).write_text(text, encoding="utf-8")
+	assert write_claude([], launcher=launcher) == 2
+	assert {path.name for path in tmp_path.iterdir()} == set(files)
+	err = capsys.readouterr().err
+	assert f"{project_version}, older than the camas {version('camas')} " in err
+	assert f"`{init}`" in err
+
+
+@pytest.mark.parametrize(
+	("files", "found"),
+	[
+		({"uv.lock": _lock("999.0.0"), "tasks.py": _pinned_tasks("camas==0.0.1")}, ("uv",)),
+		({"uv.lock": _lock(version("camas"))}, ("uv",)),
+		({"uv.lock": _lock("0.0.1", version("camas"))}, ("uv",)),
+		({"uv.lock": _EDITABLE_LOCK}, ("uv",)),
+		({"tasks.py": _pinned_tasks("camas==999.0.0")}, ("uv",)),
+		({"tasks.py": _pinned_tasks("camas>999.0.0")}, ("uvx",)),
+		({"tasks.py": _pinned_tasks("camas>=0.0.1")}, ("uv",)),
+		({"tasks.py": _pinned_tasks("camas~=0.0.1")}, ("uv",)),
+		({"tasks.py": _pinned_tasks("camas")}, ("uvx",)),
+		({"tasks.py": _pinned_tasks("camas==0.0.1")}, ("camas",)),
+		({}, ("uvx",)),
+	],
+)
+def test_write_claude_accepts_a_project_whose_camas_is_not_known_to_be_older(
+	tmp_path: Path,
+	monkeypatch: pytest.MonkeyPatch,
+	files: Mapping[str, str],
+	found: tuple[str, ...],
+) -> None:
+	monkeypatch.chdir(tmp_path)
+	monkeypatch.setattr("shutil.which", which(*found))
+	for name, text in files.items():
+		(tmp_path / name).write_text(text, encoding="utf-8")
+	assert write_claude([]) == 0
 
 
 def test_write_claude_idempotent(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:

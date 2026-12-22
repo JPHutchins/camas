@@ -3,7 +3,9 @@
 
 from __future__ import annotations
 
+import shutil
 import subprocess
+import sys
 from typing import TYPE_CHECKING
 
 import pytest
@@ -12,6 +14,7 @@ from camas.core.checkout import (
 	Checkout,
 	checkout_of,
 	counterpart,
+	git_output,
 	has_own_work,
 	main_worktree,
 	worktree_names,
@@ -35,6 +38,31 @@ def test_checkout_of_any_path_inside(repository: Path, inside: str) -> None:
 def test_checkout_of_a_linked_worktree(repository: Path) -> None:
 	linked = add_worktree(repository, repository / ".claude" / "worktrees" / "agent-1")
 	assert checkout_of(linked / "project") == Checkout(linked, repository / ".git", linked=True)
+
+
+def test_a_git_that_prints_an_unknown_option_back_still_finds_the_checkout(
+	repository: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+	linked = add_worktree(repository, repository / "worktrees" / "agent-1")
+
+	def old_git(directory: Path, *args: str) -> str | None:
+		unknown = [arg for arg in args if arg.startswith("--path-format")]
+		printed = git_output(directory, *(arg for arg in args if arg not in unknown))
+		return None if printed is None else "".join(f"{arg}\n" for arg in unknown) + printed
+
+	monkeypatch.setattr("camas.core.checkout.git_output", old_git)
+	assert checkout_of(repository / "project") == Checkout(
+		repository, repository / ".git", linked=False
+	)
+	assert checkout_of(linked / "project") == Checkout(linked, repository / ".git", linked=True)
+	assert main_worktree(linked / "project") == repository / "project"
+
+
+@pytest.mark.skipif(sys.platform == "win32", reason="Windows allows no newline in a name")
+def test_a_path_that_git_prints_over_several_lines_has_no_checkout(tmp_path: Path) -> None:
+	if shutil.which("git") is None:  # pragma: no cover — only hermetic builds lack git
+		pytest.skip("needs a real git repository")
+	assert checkout_of(create_repository(tmp_path / "two\nlines")) is None
 
 
 def test_a_removed_worktree_belongs_to_the_checkout_that_held_it(repository: Path) -> None:

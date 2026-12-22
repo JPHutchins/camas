@@ -680,7 +680,7 @@ def test_check_call_server_version_degrades_when_missing(
 
 	(tmp_path / "tasks.py").write_text(_VALID_TASKS)
 	monkeypatch.setattr("camas.mcp.result.run_typecheck", _fixed_checker(CheckerOk("ty")))
-	monkeypatch.setattr("camas.mcp.serve.version", _raise)
+	monkeypatch.setattr("camas.mcp.versions.version", _raise)
 	result = serve.check_call(_resolved_session(tmp_path, rich=True))
 	assert result.structuredContent is not None
 	assert result.structuredContent["server_version"] is None
@@ -828,7 +828,9 @@ def _record(base: Path, leaves: list[tuple[str, float]]) -> None:
 	"""Seed whole-tree observations — what an unscoped run would have recorded."""
 	camas = base / ".camas"
 	camas.mkdir(exist_ok=True)
-	timings.record(camas, [(timings.CacheKey(label, 0), s) for label, s in leaves])
+	timings.record(
+		camas, [timings.Observation(timings.CacheKey(label, 0), s, True) for label, s in leaves]
+	)
 
 
 _FMT = Task(("python", "-c", "print('fmt')"), name="fmt", mutates=True)

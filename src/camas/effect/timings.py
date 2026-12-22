@@ -74,21 +74,18 @@ class Timings:
 
 	async def teardown(self, ctxs: tuple[TimingsContext, ...]) -> None:
 		ctx: Final = ctxs[0]  # zuban: ignore[misc] # zuban defies PEP591
-		completed = [
-			(idx, task_label(state.task), state.completion)
+		leaves = [
+			leaf
 			for idx, state in enumerate(ctx.state.states)
 			if isinstance(state, Completed)
-		]
-		leaves = (
-			[
-				(ctx.identities[idx], elapsed)
-				for idx, _, completion in completed
-				if (elapsed := timings.elapsed_of(completion)) is not None
-			]
-			if ctx.identities is not None
-			else timings.observations(
-				((label, completion) for _, label, completion in completed),
-				ctx.scope,
+			and (
+				leaf := timings.observation_of(
+					ctx.identities[idx]
+					if ctx.identities is not None
+					else timings.CacheKey(task_label(state.task), ctx.scope),
+					state.completion,
+				)
 			)
-		)
+			is not None
+		]
 		await asyncio.to_thread(timings.record_observed, ctx.camas_dir, leaves)

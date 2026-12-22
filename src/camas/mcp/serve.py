@@ -18,7 +18,7 @@ from contextlib import redirect_stdout, suppress
 from dataclasses import dataclass, field, replace
 from enum import Enum
 from functools import partial
-from importlib.metadata import PackageNotFoundError, version
+from importlib.metadata import version
 from pathlib import Path
 from typing import TYPE_CHECKING, Any, Final, NamedTuple
 
@@ -114,6 +114,7 @@ from .route import (
 	with_root,
 	without_root,
 )
+from .versions import running_version, version_satisfies
 
 if sys.version_info >= (3, 11):
 	from typing import assert_never
@@ -242,47 +243,6 @@ def version_skew(state: TasksState) -> VersionSkew | None:
 	if version_satisfies(running, spec):
 		return None
 	return VersionSkew(running=running, spec=spec)
-
-
-def running_version() -> str | None:
-	try:
-		return version("camas")
-	except PackageNotFoundError:
-		return None
-
-
-def version_satisfies(running: str, specifier: str) -> bool:
-	for op in ("==", ">=", "<=", ">", "<"):
-		if specifier.startswith(op):
-			pinned = specifier[len(op) :].strip()
-			try:
-				return _op(op, _parse(running), _parse(pinned))
-			except ValueError:
-				return True
-	return True
-
-
-def _parse(version: str) -> tuple[int, ...]:
-	for sep in ("+", "a", "b", "rc", "dev", "post"):
-		idx = version.find(sep)
-		if idx >= 0:
-			version = version[:idx]
-	return tuple(int(p) for p in version.strip().split(".") if p)
-
-
-def _op(operator: str, a: tuple[int, ...], b: tuple[int, ...]) -> bool:
-	n = max(len(a), len(b))
-	a = a + (0,) * (n - len(a))
-	b = b + (0,) * (n - len(b))
-	if operator == "==":
-		return a == b
-	if operator == ">=":
-		return a >= b
-	if operator == "<=":
-		return a <= b
-	if operator == ">":
-		return a > b
-	return a < b
 
 
 def serve_stdio(argv: list[str]) -> None:  # pragma: no cover

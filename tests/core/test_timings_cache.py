@@ -3,11 +3,17 @@
 
 from __future__ import annotations
 
+import errno
+import subprocess
+import sys
 from typing import TYPE_CHECKING, Final
+
+import pytest
 
 from camas import Parallel, Sequential, Task
 from camas.core import timings
 from camas.core.completion import RunResult, TaskResult
+from camas.core.file_lock import lock
 from camas.core.scope import scoped_leaves
 from camas.core.traversal import flatten_leaves
 from camas.v0.completion import Errored, Finished, Skipped, Stopped
@@ -16,8 +22,6 @@ from ..repositories import add_worktree
 
 if TYPE_CHECKING:
 	from pathlib import Path
-
-	import pytest
 
 
 def cache_key(label: str, scope: int = 0) -> timings.CacheKey:
@@ -56,8 +60,8 @@ def test_record_run_writes_each_leaf(tmp_path: Path) -> None:
 
 
 def test_record_averages_repeated_runs(tmp_path: Path) -> None:
-	timings.record(tmp_path, [(cache_key("a"), 1.0)])
-	timings.record(tmp_path, [(cache_key("a"), 3.0)])
+	timings.record(tmp_path, [timings.Observation(cache_key("a"), 1.0, True)])
+	timings.record(tmp_path, [timings.Observation(cache_key("a"), 3.0, True)])
 	assert timings.load(tmp_path)[cache_key("a")] == timings.TaskTiming(elapsed_s=2.0, samples=2)
 
 
@@ -82,8 +86,8 @@ def test_record_skips_errored_leaf(tmp_path: Path) -> None:
 	assert not (tmp_path / timings.CACHE_NAME).exists()
 
 
-def test_elapsed_of_errored_is_none() -> None:
-	assert timings.elapsed_of(Errored(127, "no such file or directory: x")) is None
+def test_an_errored_leaf_is_no_observation() -> None:
+	assert timings.observation_of(cache_key("x"), Errored(127, "no such file: x")) is None
 
 
 def test_load_skips_malformed_lines(tmp_path: Path) -> None:
@@ -102,7 +106,11 @@ def test_load_ignores_unversioned_cache(tmp_path: Path) -> None:
 
 def test_leaf_name_with_spaces_round_trips(tmp_path: Path) -> None:
 	timings.record(
-		tmp_path, [(cache_key("test [PY=3.13]"), 3.0), (cache_key("test [PY=3.12]"), 1.0)]
+		tmp_path,
+		[
+			timings.Observation(cache_key("test [PY=3.13]"), 3.0, True),
+			timings.Observation(cache_key("test [PY=3.12]"), 1.0, True),
+		],
 	)
 	cache = timings.load(tmp_path)
 	assert cache[cache_key("test [PY=3.13]")].elapsed_s == 3.0
@@ -110,7 +118,7 @@ def test_leaf_name_with_spaces_round_trips(tmp_path: Path) -> None:
 
 
 def test_record_is_versioned(tmp_path: Path) -> None:
-	timings.record(tmp_path, [(cache_key("lint"), 0.5)])
+	timings.record(tmp_path, [timings.Observation(cache_key("lint"), 0.5, True)])
 	assert (tmp_path / timings.CACHE_NAME).read_text(encoding="utf-8").startswith("1\n")
 
 
@@ -155,7 +163,13 @@ def test_v0_cache_reads_as_whole_tree_observations(tmp_path: Path) -> None:
 
 def test_observations_at_different_scopes_do_not_mix(tmp_path: Path) -> None:
 	"""#224's poisoning: one whole-tree run used to drag the running mean the scoped gate read."""
-	timings.record(tmp_path, [(cache_key("lint", 0), 100.0), (cache_key("lint", 1), 0.5)])
+	timings.record(
+		tmp_path,
+		[
+			timings.Observation(cache_key("lint", 0), 100.0, True),
+			timings.Observation(cache_key("lint", 1), 0.5, True),
+		],
+	)
 	cache = timings.load(tmp_path)
 	assert cache[cache_key("lint", 0)] == timings.TaskTiming(100.0, 1)
 	assert cache[cache_key("lint", 1)] == timings.TaskTiming(0.5, 1)
@@ -178,8 +192,10 @@ def test_estimate_of_a_leaf_that_ignores_the_paths_reads_any_scope() -> None:
 
 
 def test_record_observed_without_a_camas_dir_is_a_noop(tmp_path: Path) -> None:
-	timings.record_observed(None, [(cache_key("lint"), 0.5)])
-	timings.record_observed(tmp_path / "absent", [(cache_key("lint"), 0.5)])
+	timings.record_observed(None, [timings.Observation(cache_key("lint"), 0.5, True)])
+	timings.record_observed(
+		tmp_path / "absent", [timings.Observation(cache_key("lint"), 0.5, True)]
+	)
 	assert not (tmp_path / "absent").exists()
 
 
@@ -188,7 +204,7 @@ def test_record_observed_swallows_a_write_failure(tmp_path: Path) -> None:
 	not raise into the ``Stop`` hook that most often produced them.
 	"""
 	(tmp_path / timings.CACHE_NAME).mkdir()
-	timings.record_observed(tmp_path, [(cache_key("lint"), 0.5)])
+	timings.record_observed(tmp_path, [timings.Observation(cache_key("lint"), 0.5, True)])
 
 
 def test_load_drops_a_corrupted_non_finite_row(tmp_path: Path) -> None:
@@ -216,10 +232,10 @@ def test_a_label_a_row_cannot_carry_is_dropped_rather_than_misread(tmp_path: Pat
 	timings.record(
 		tmp_path,
 		[
-			(cache_key("real"), 0.5),
-			(cache_key("two\nlines 9.0 9 0"), 1.0),
-			(cache_key("trailing "), 2.0),
-			(cache_key(" "), 3.0),
+			timings.Observation(cache_key("real"), 0.5, True),
+			timings.Observation(cache_key("two\nlines 9.0 9 0"), 1.0, True),
+			timings.Observation(cache_key("trailing "), 2.0, True),
+			timings.Observation(cache_key(" "), 3.0, True),
 		],
 	)
 	assert timings.load(tmp_path) == {cache_key("real"): timings.TaskTiming(0.5, 1)}
@@ -271,7 +287,7 @@ def test_leaves_of_prefers_the_carried_identity_over_the_reported_label() -> Non
 		),
 		elapsed=1.5,
 	)
-	assert timings.leaves_of(result, 0) == [(key, 1.5)]
+	assert timings.leaves_of(result, 0) == [timings.Observation(key, 1.5, True)]
 
 
 def test_leaves_of_without_identity_keys_by_the_reported_label() -> None:
@@ -279,7 +295,7 @@ def test_leaves_of_without_identity_keys_by_the_reported_label() -> None:
 		TaskResult("mypy .", Finished(0, 1.5, ())),
 		elapsed=1.5,
 	)
-	assert timings.leaves_of(result, 2) == [(cache_key("mypy .", 2), 1.5)]
+	assert timings.leaves_of(result, 2) == [timings.Observation(cache_key("mypy .", 2), 1.5, True)]
 
 
 def test_a_linked_worktree_shares_the_main_worktrees_timings(
@@ -288,11 +304,150 @@ def test_a_linked_worktree_shares_the_main_worktrees_timings(
 	main = repository / "project" / ".camas"
 	main.mkdir()
 	linked = add_worktree(repository, tmp_path / "linked") / "project" / ".camas"
-	timings.record(main, [(cache_key("a"), 1.0)])
-	assert timings.load(linked) == {cache_key("a"): timings.TaskTiming(1.0, 1)}
-	timings.record_observed(linked, [(cache_key("a"), 3.0)])
+	timings.record(main, [timings.Observation(cache_key("a"), 3.0, True)])
+	assert timings.load(linked) == {cache_key("a"): timings.TaskTiming(3.0, 1)}
+	timings.record_observed(linked, [timings.Observation(cache_key("a"), 1.0, True)])
 	assert timings.load(main) == {cache_key("a"): timings.TaskTiming(2.0, 2)}
 	assert not linked.exists()
+
+
+def test_a_slow_run_in_a_linked_worktree_never_raises_a_shared_estimate(
+	repository: Path, tmp_path: Path
+) -> None:
+	main = repository / ".camas"
+	main.mkdir()
+	linked = add_worktree(repository, tmp_path / "linked") / ".camas"
+	timings.record(main, [timings.Observation(cache_key("mypy"), 1.0, True)] * 10)
+	timings.record_observed(
+		linked,
+		[
+			timings.Observation(cache_key("mypy"), 90.0, True),
+			timings.Observation(cache_key("new"), 90.0, True),
+		],
+	)
+	assert timings.load(main) == {
+		cache_key("mypy"): timings.TaskTiming(1.0, 10),
+		cache_key("new"): timings.TaskTiming(90.0, 1),
+	}
+	timings.record_observed(main, [timings.Observation(cache_key("mypy"), 12.0, True)])
+	assert timings.load(main)[cache_key("mypy")] == timings.TaskTiming(2.0, 11)
+
+
+@pytest.mark.skipif(sys.platform == "win32", reason="Windows restricts symbolic links")
+def test_a_linked_worktree_whose_camas_dir_is_a_link_to_the_main_one_is_still_linked(
+	repository: Path, tmp_path: Path
+) -> None:
+	main = repository / ".camas"
+	main.mkdir()
+	linked = add_worktree(repository, tmp_path / "linked") / ".camas"
+	linked.symlink_to(main)
+	timings.record(main, [timings.Observation(cache_key("mypy"), 1.0, True)])
+	timings.record_observed(linked, [timings.Observation(cache_key("mypy"), 90.0, True)])
+	assert timings.load(linked) == {cache_key("mypy"): timings.TaskTiming(1.0, 1)}
+
+
+@pytest.mark.parametrize("ended", [Finished(1, 0.3, ()), Stopped(130, 0.3, ())])
+@pytest.mark.parametrize("known", [(), (timings.Observation(cache_key("pytest"), 60.0, True),)])
+def test_a_fast_failure_in_a_linked_worktree_changes_no_shared_estimate(
+	repository: Path,
+	tmp_path: Path,
+	ended: Finished | Stopped,
+	known: tuple[timings.Observation, ...],
+) -> None:
+	main = repository / ".camas"
+	main.mkdir()
+	timings.record(main, known)
+	before = timings.load(main)
+	failure = _result(TaskResult("pytest", ended), elapsed=0.3)
+	linked = add_worktree(repository, tmp_path / "linked") / ".camas"
+	timings.Observed(linked, 0).record(failure)
+	assert timings.load(main) == before
+	timings.Observed(main, 0).record(failure)
+	assert timings.load(main) != before
+
+
+def test_a_linked_worktree_folds_every_run_into_a_cache_of_its_own(
+	repository: Path, tmp_path: Path
+) -> None:
+	linked = add_worktree(repository, tmp_path / "linked") / ".camas"
+	linked.mkdir()
+	timings.record_observed(linked, [timings.Observation(cache_key("a"), 1.0, True)])
+	timings.record_observed(linked, [timings.Observation(cache_key("a"), 3.0, True)])
+	assert timings.load(linked) == {cache_key("a"): timings.TaskTiming(2.0, 2)}
+
+
+RECORD = """
+import sys
+from pathlib import Path
+from camas.core import timings
+print("ready", flush=True)
+sys.stdin.readline()
+for label in sys.argv[2:]:
+	timings.record_observed(Path(sys.argv[1]), [timings.Observation(timings.CacheKey(label, 0), 1.0, True)])
+"""
+
+
+def test_processes_recording_at_the_same_moment_keep_every_label(tmp_path: Path) -> None:
+	labels = [[f"task-{process}-{run}" for run in range(20)] for process in range(4)]
+	recorders = [
+		subprocess.Popen(
+			[sys.executable, "-c", RECORD, str(tmp_path), *own],
+			stdin=subprocess.PIPE,
+			stdout=subprocess.PIPE,
+			text=True,
+		)
+		for own in labels
+	]
+	for recorder in recorders:
+		assert recorder.stdout is not None
+		assert recorder.stdout.readline() == "ready\n"
+	for recorder in recorders:
+		assert recorder.stdin is not None
+		recorder.stdin.write("go\n")
+		recorder.stdin.flush()
+	for recorder in recorders:
+		recorder.communicate(timeout=60)
+	assert [recorder.returncode for recorder in recorders] == [0] * len(recorders)
+	assert set(timings.load(tmp_path)) == {cache_key(label) for own in labels for label in own}
+
+
+def test_a_lock_held_too_long_loses_the_samples_and_leaves_the_file_as_it_was(
+	tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+	timings.record(tmp_path, [timings.Observation(cache_key("a"), 1.0, True)])
+	monkeypatch.setattr("camas.core.file_lock.WRITER_WAIT_S", 0.05)
+	monkeypatch.setattr("camas.core.file_lock.READER_WAIT_S", 0.05)
+	with (tmp_path / timings.CACHE_NAME).open("r+", encoding="utf-8") as holder:
+		lock(holder, exclusive=True)
+		timings.record_observed(tmp_path, [timings.Observation(cache_key("a"), 3.0, True)])
+		assert timings.load(tmp_path) == {cache_key("a"): timings.TaskTiming(1.0, 1)}
+	timings.record_observed(tmp_path, [timings.Observation(cache_key("a"), 3.0, True)])
+	assert timings.load(tmp_path) == {cache_key("a"): timings.TaskTiming(2.0, 2)}
+
+
+@pytest.mark.skipif(sys.platform == "win32", reason="flock is POSIX")
+def test_a_network_drive_that_denies_a_held_lock_is_waited_for(
+	tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+	def held(*args: object) -> None:
+		raise PermissionError(errno.EACCES, "Permission denied")
+
+	monkeypatch.setattr("camas.core.file_lock.WRITER_WAIT_S", 0.05)
+	monkeypatch.setattr("fcntl.flock", held)
+	timings.record_observed(tmp_path, [timings.Observation(cache_key("a"), 1.0, True)])
+	assert timings.load(tmp_path) == {}
+
+
+def test_a_filesystem_without_locks_still_records(
+	tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+	def unsupported(*args: object) -> None:
+		raise OSError(errno.EINVAL, "Invalid argument")
+
+	monkeypatch.setattr("msvcrt.locking" if sys.platform == "win32" else "fcntl.flock", unsupported)
+	timings.record_observed(tmp_path, [timings.Observation(cache_key("a"), 1.0, True)])
+	timings.record_observed(tmp_path, [timings.Observation(cache_key("a"), 3.0, True)])
+	assert timings.load(tmp_path) == {cache_key("a"): timings.TaskTiming(2.0, 2)}
 
 
 def test_a_linked_worktree_prefers_the_main_worktrees_timings_to_its_own(
@@ -302,7 +457,7 @@ def test_a_linked_worktree_prefers_the_main_worktrees_timings_to_its_own(
 	main.mkdir()
 	linked = add_worktree(repository, tmp_path / "linked") / ".camas"
 	linked.mkdir()
-	timings.record_observed(linked, [(cache_key("a"), 1.0)])
+	timings.record_observed(linked, [timings.Observation(cache_key("a"), 1.0, True)])
 	assert list(linked.iterdir()) == []
 	assert timings.shared_camas_dir(linked) == main
 
@@ -311,10 +466,10 @@ def test_a_linked_worktree_keeps_its_own_timings_until_the_main_one_has_a_camas_
 	repository: Path, tmp_path: Path
 ) -> None:
 	linked = add_worktree(repository, tmp_path / "linked") / ".camas"
-	timings.record_observed(linked, [(cache_key("a"), 1.0)])
+	timings.record_observed(linked, [timings.Observation(cache_key("a"), 1.0, True)])
 	assert not linked.exists()
 	linked.mkdir()
-	timings.record_observed(linked, [(cache_key("a"), 1.0)])
+	timings.record_observed(linked, [timings.Observation(cache_key("a"), 1.0, True)])
 	assert (linked / timings.CACHE_NAME).is_file()
 	assert not (repository / ".camas").exists()
 	(repository / ".camas").mkdir()
