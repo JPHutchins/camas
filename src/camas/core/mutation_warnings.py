@@ -16,7 +16,8 @@ else:  # pragma: no cover
 	from typing_extensions import assert_never
 
 from ..v0.task import Group, Sequential, Task
-from .changed import Folder, files_in, files_within, folders_narrowed_to, names_of, within
+from .changed import Folder, files_in, files_within, folders_narrowed_to, names_of, real, within
+from .folder_scope import project_cwd
 from .matrix import node_bindings, substitute_cwd, substitute_in_str
 from .scope import takes_paths
 from .task import task_label
@@ -32,7 +33,9 @@ if TYPE_CHECKING:
 def mutation_warnings(nodes: Iterable[TaskNode], root: Path | None) -> tuple[str, ...]:
 	found: Final = combined(scopes_of(node, None, None) for node in nodes)
 	any_file: Final = (
-		any_file_message(task) for task in found.tasks if task.mutates and takes_any_file(task)
+		any_file_message(task)
+		for task in found.tasks
+		if task.mutates and takes_any_file(located(task, root))
 	)
 	return (*dict.fromkeys(any_file), *overlap_messages(found.concurrent, root))
 
@@ -53,7 +56,7 @@ def overlap_messages(
 		return ()
 	project: Final = Folder(".", files_in(root, "."))
 	files: Final = {
-		key: files_of(scoped, project)
+		key: files_of(located(scoped, root), project)
 		for key, scoped in {
 			scoped.scope_key: scoped for scoped in chain.from_iterable(concurrent)
 		}.items()
@@ -92,6 +95,10 @@ class ScopedTask(NamedTuple):
 			else self.paths,
 			cwd=substitute_cwd(self.cwd, binding),
 		)
+
+
+def located(scoped: ScopedTask, root: Path | None) -> ScopedTask:
+	return scoped if root is None else scoped._replace(cwd=project_cwd(scoped.cwd, real(root)))
 
 
 def takes_any_file(scoped: ScopedTask) -> bool:

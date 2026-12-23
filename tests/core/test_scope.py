@@ -9,7 +9,7 @@ from typing import TYPE_CHECKING
 import pytest
 
 from camas import Parallel, Sequential, Task, by_glob, by_suffix
-from camas.core.changed import to_changed
+from camas.core.changed import File, to_changed
 from camas.core.matrix import expand_matrix
 from camas.core.scope import scope_to_changed, scope_warnings, with_default_paths
 
@@ -158,12 +158,15 @@ def test_to_changed_drops_blank_entries(tmp_path: Path) -> None:
 	rather than resolving to ``.`` and widening a scoped run to the whole tree."""
 	write_files(tmp_path, "a.py")
 	assert to_changed(["", "  "], tmp_path) is None
-	assert to_changed(["", "a.py"], tmp_path) == ("a.py",)
+	assert to_changed(["", "a.py"], tmp_path) == (File("a.py", tmp_path.resolve()),)
 
 
 def test_to_changed_takes_each_path_as_it_is(tmp_path: Path) -> None:
 	write_files(tmp_path, "a.py,b.py", " c.py")
-	assert to_changed(["a.py,b.py", " c.py"], tmp_path) == ("a.py,b.py", " c.py")
+	assert to_changed(["a.py,b.py", " c.py"], tmp_path) == (
+		File("a.py,b.py", tmp_path.resolve()),
+		File(" c.py", tmp_path.resolve()),
+	)
 
 
 def test_when_prefix_gates_tokenless_command() -> None:
