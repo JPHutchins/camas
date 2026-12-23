@@ -16,6 +16,7 @@ from camas.core import unwind as unwind_module
 from camas.core.unwind import (
 	ASYNCIO_LOST_RC,
 	KILL_DEATH_RC,
+	KILL_SIGNAL,
 	Settled,
 	settle,
 	unwind,
@@ -25,18 +26,18 @@ from camas.core.unwind import (
 from camas.v0.completion import Finished, Stopped
 from camas.v0.leaf_state import Interrupting, Running
 
+from ..children import FakeChild
+
 if TYPE_CHECKING:
 	from collections.abc import Iterable
 
+pytestmark = pytest.mark.usefixtures("fakes_get_their_signals")
 
-class Wedged:
+
+class Wedged(FakeChild):
 	"""A killed child whose reap never completes — uninterruptible sleep after SIGKILL."""
 
-	@property
-	def returncode(self) -> int | None:
-		return None
-
-	def kill(self) -> None:
+	def send_signal(self, sig: int, /) -> None:
 		raise ProcessLookupError
 
 	async def wait(self) -> int:
@@ -44,32 +45,11 @@ class Wedged:
 		raise AssertionError("unreachable")
 
 
-class FaultedReap:
+class FaultedReap(FakeChild):
 	"""A killed child whose wait raises — the reap proves nothing about the child."""
-
-	@property
-	def returncode(self) -> int | None:
-		return None
-
-	def kill(self) -> None:
-		pass
 
 	async def wait(self) -> int:
 		raise RuntimeError("the wait faulted")
-
-
-class Exited:
-	"""A child already reaped — signalling it again could reach a recycled pid."""
-
-	@property
-	def returncode(self) -> int | None:
-		return 0
-
-	def kill(self) -> None:
-		raise AssertionError("an exited child must not be signalled")
-
-	async def wait(self) -> int:
-		return 0
 
 
 class Halt(BaseException):
@@ -170,15 +150,18 @@ async def test_unwind_bounds_every_wedged_child_by_one_shared_deadline(
 
 
 async def test_unwind_leaves_an_exited_child_unsignalled() -> None:
-	assert await unwind({0: Exited()}, ()) == frozenset()
+	"""Signalling a reaped child again could reach a recycled pid."""
+	exited = FakeChild(returncode=0)
+	assert await unwind({0: exited}, ()) == frozenset()
+	assert exited.signals == []
 
 
 async def test_unwind_reports_the_kill_before_it_waits_for_any_child() -> None:
 	steps: list[str] = []
 
-	class Recording(Wedged):
-		def kill(self) -> None:
-			steps.append("kill")
+	class Recording(FakeChild):
+		def send_signal(self, sig: int, /) -> None:
+			steps.append("kill" if sig == KILL_SIGNAL else "another signal")
 
 		async def wait(self) -> int:
 			steps.append("wait")

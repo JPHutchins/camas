@@ -6,12 +6,14 @@
 from __future__ import annotations
 
 import asyncio
+import os
 import shutil
 import subprocess
 from typing import TYPE_CHECKING, Any
 
 import pytest
 
+from .children import fakes_by_pid
 from .repositories import create_repository
 
 if TYPE_CHECKING:
@@ -82,6 +84,19 @@ def forked(monkeypatch: pytest.MonkeyPatch) -> list[subprocess.Popen[bytes]]:
 
 	monkeypatch.setattr(subprocess, "Popen", Recording)
 	return popens
+
+
+@pytest.fixture
+def fakes_get_their_signals(monkeypatch: pytest.MonkeyPatch) -> None:
+	real_kill = os.kill
+
+	def kill(pid: int, sig: int) -> None:
+		if pid in fakes_by_pid:
+			fakes_by_pid[pid].send_signal(sig)
+		else:
+			real_kill(pid, sig)
+
+	monkeypatch.setattr(os, "kill", kill)
 
 
 @pytest.fixture
