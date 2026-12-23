@@ -467,8 +467,6 @@ The task argument is an expression as well: `camas '(lint, test)'` runs the name
 
 Task nodes that provide `{paths}` interpolation, scoped by their `paths=` argument (default `.`), can override the value of `{paths}` at runtime using the `--paths` argument. While a programmer can utilize this, it is a sophisticated feature more intended for agents, particularly the "fixer" Claude Code agents included with the camas MCP. Agents use this option to speed up their static analysis iteration loops by only checking the file trees that they are working on rather than the entire tree.
 
-`camas <task> --paths` starts at the current folder. A folder also reaches a `paths=` or `when=` string that lies inside it: `--paths web` runs a task with `paths="web/app"` on `web/app`, and the folder of the tasks file runs everything. A path that doesn't exist is an error, unless it was deleted since the last commit.
-
 For shell commands that cannot take file arguments, a broader `when=` alternative may be utilized. When `--paths` is provided, these nodes will only run when the files with the `when` argument have been changed. A `{paths}` leaf that none of the changed paths fall under is skipped, and a leaf with no scope at all, like `nix flake check` below, always runs.
 
 ```python
@@ -671,43 +669,7 @@ camas provides git-centric defaults -- using git porcelain for the working tree 
 echo 'exec camas check' > .git/hooks/pre-push && chmod +x .git/hooks/pre-push
 ```
 
-Or let a git-hook runner such as [pre-commit](https://pre-commit.com) or [prek](https://github.com/j178/prek) call `camas hook TASK`, to which it appends the changed files:
-
-```yaml
-# .pre-commit-config.yaml
-minimum_pre_commit_version: 4.4.0
-default_install_hook_types:
-  - pre-commit
-  - pre-push
-repos:
-  - repo: local
-    hooks:
-      - id: lint
-        name: camas lint
-        entry: camas hook lint --
-        language: unsupported
-        require_serial: true
-        stages: [pre-commit]
-      - id: check
-        name: camas check
-        entry: camas hook check
-        language: unsupported
-        pass_filenames: false
-        always_run: true
-        stages: [pre-push]
-```
-
-<details><summary>Reference</summary>
-
-- `require_serial: true` is needed wherever files are passed: without it, pre-commit splits a long list of files across several camas processes at once.
-- [`Clean`](#clean) fails in a pre-commit stage, because its default check counts the staged change as drift. Give it `check="git diff --exit-code"` there, which doesn't see new files.
-- After `--`, everything is a path, so a file named like an option can't become one. Elsewhere, `--` passes arguments on to the tool.
-- Paths are relative to the current directory. Without any, the task runs whole.
-- [Path scoping](#path-scoping): what the paths do to a task
-- [Time budget](#time-budget): `entry: camas hook lint --under=5s --`. camas's options go there, before the `--`, and not in pre-commit's `args`.
-- [Environment variables](#environment-variables): `PRE_COMMIT`
-
-</details>
+<!-- TODO: https://github.com/JPHutchins/camas/issues/357 -->
 
 > An LLM agent needs no hook: when a `github_task` is declared, `camas_list` reports it as `github_default`, so the agent runs `camas_run` with that name before pushing. The field is `null` when no `github_task` is set; camas never infers it from your CI workflow files.
 
@@ -739,7 +701,7 @@ Your agent's defaults can differ from your own by configuring them: `_ = Config(
 
 <details><summary>Reference</summary>
 
-- [Fix and gate hooks](#fix-and-gate-hooks) and [Subagents and worktrees](#subagents-and-worktrees): what the hooks do
+- [Fix and gate hooks](#fix-and-gate-hooks): what the hooks do
 - [Standalone `tasks.py` (PEP 723)](#standalone-taskspy-pep-723): the header the pin follows
 - The files init writes: the [`gate` skill](https://github.com/JPHutchins/camas/blob/main/src/camas/main/claude_gate_skill.md) and the camas-fixer subagents ([lint, Haiku](https://github.com/JPHutchins/camas/blob/main/src/camas/main/claude_agent_lint_haiku.md); [lint, Sonnet](https://github.com/JPHutchins/camas/blob/main/src/camas/main/claude_agent_lint_sonnet.md); [tests](https://github.com/JPHutchins/camas/blob/main/src/camas/main/claude_agent_test_fixer.md))
 - Claude Code: [hooks](https://code.claude.com/docs/en/hooks), [subagents](https://code.claude.com/docs/en/sub-agents), [skills](https://code.claude.com/docs/en/skills)
@@ -761,24 +723,6 @@ In this way, the agent is supercharged by a tight static analysis loop as it wor
 - [Time budget](#time-budget): the `--under` behind the nudge
 - [MCP tools](#mcp-tools): `camas_gate` and `camas_fix`
 - [Claude Code: hooks](https://code.claude.com/docs/en/hooks): `Stop`, `async`, and `asyncRewake`
-
-</details>
-
-### Subagents and worktrees
-
-A subagent that works in its own git worktree gets its own gate when it stops. If a check is red, it is sent back once with the diagnostics. Checks known to take longer than 5 seconds are skipped. A missing command doesn't hold it back, but a tool missing under a launcher such as `uv run` counts as red.
-
-Its MCP calls run in that worktree. camas starts there the way your `.mcp.json` starts it, with the absolute paths into your checkout, in its arguments and environment variables, replaced by the same paths in the worktree. Only a single path or a list like `PATH` is replaced: a comma-separated list, for example, still points into your checkout. If that worktree has no camas to start, the call is an error that asks for its environment to be created.
-
-A subagent that shares your checkout, or works in a project without git, is gated on the files that it edited. Before that gate, only fix commands that take `{paths}` run, and no pipe that has another stage marked `mutates=True`. A check that takes no paths still covers the whole tree.
-
-Every MCP tool except `camas_docs` also takes a `root`, the path of any worktree of the repository.
-
-<details><summary>Reference</summary>
-
-- [Fix and gate hooks](#fix-and-gate-hooks): the same loop for the main agent
-- [MCP tools](#mcp-tools): `root` and `camas_gate`
-- Claude Code: [worktrees](https://code.claude.com/docs/en/worktrees) and [`SubagentStop`](https://code.claude.com/docs/en/hooks#subagentstop)
 
 </details>
 
@@ -1389,7 +1333,6 @@ Record each leaf's duration in `.camas/`, so that [`--under`](#time-budget) can 
 |---|---|
 | `CLAUDECODE` | `1` marks the caller as an agent: camas prints line-oriented [`Status`](#status) output instead of the live [`Termtree`](#termtree). |
 | `CAMAS_AGENT` | Any non-empty value marks the caller as an agent, the same as `CLAUDECODE=1`. |
-| `PRE_COMMIT` | `1`, as pre-commit and prek set it, selects the same line-oriented output. |
 | `CAMAS_NO_MCP_HINT` | Any non-empty value silences the banner that points an agent on the CLI to [the MCP server](#the-mcp-server). |
 | `CAMAS_JOBS` | A positive integer, the default for `--jobs`. |
 | `GITHUB_ACTIONS` | `true` selects `Status(output_mode="github")` and [`Config.github_task`](#github-actions). |
