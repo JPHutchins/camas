@@ -53,7 +53,9 @@ class FakeChild:
 			raise self.looked_up
 
 	async def wait(self) -> int:
-		return self.returncode or 0
+		if self.returncode is None:
+			raise AssertionError("this child never exits: give it a returncode or its own wait")
+		return self.returncode
 
 
 class LeafConnection(NamedTuple):

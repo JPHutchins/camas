@@ -157,18 +157,18 @@ async def test_unwind_leaves_an_exited_child_unsignalled() -> None:
 
 
 async def test_unwind_reports_the_kill_before_it_waits_for_any_child() -> None:
-	steps: list[str] = []
+	steps: list[int | str] = []
 
 	class Recording(FakeChild):
 		def send_signal(self, sig: int, /) -> None:
-			steps.append("kill" if sig == KILL_SIGNAL else "another signal")
+			steps.append(sig)
 
 		async def wait(self) -> int:
 			steps.append("wait")
 			return KILL_DEATH_RC
 
 	await unwind({0: Recording(), 1: Recording()}, (), on_killed=lambda: steps.append("killed"))
-	assert steps == ["kill", "kill", "killed", "wait", "wait"]
+	assert steps == [KILL_SIGNAL, KILL_SIGNAL, "killed", "wait", "wait"]
 
 
 async def test_unwind_counts_a_faulted_reap_as_unreaped(capsys: pytest.CaptureFixture[str]) -> None:

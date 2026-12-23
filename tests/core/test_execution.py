@@ -799,7 +799,7 @@ signalling_may_raise: Final = pytest.mark.parametrize(
 	"error",
 	[
 		pytest.param(ProcessLookupError, id="child-gone"),
-		pytest.param(ValueError, id="windows-rejects-sigint"),
+		pytest.param(ValueError, id="refuses-every-signal"),
 	],
 )
 
