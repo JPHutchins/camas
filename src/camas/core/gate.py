@@ -21,7 +21,7 @@ from .leaf_log import write_failure_logs
 from .matrix import expand_matrix
 from .scope import coverage_message, only_scoped
 from .task import task_label
-from .timings import observed, scope_of
+from .timings import observed
 
 if sys.version_info >= (3, 11):
 	from typing import assert_never
@@ -299,7 +299,7 @@ async def run_gate(
 			return GateOutcome("green", None, None, None, coverage_message(changed))
 	else:
 		outcome: Final = resolve_budget(
-			plan_under(expanded, under, timings or {}, scope_of(changed)), None, changed
+			plan_under(expanded, under, timings or {}, changed), None, changed
 		)
 		match outcome:
 			case NothingToRun(summary=census, cause=cause):

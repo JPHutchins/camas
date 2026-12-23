@@ -6,6 +6,7 @@ from __future__ import annotations
 import argparse
 import asyncio
 import hashlib
+import json
 import os
 import shlex
 import sys
@@ -19,7 +20,7 @@ from functools import partial
 from importlib.metadata import version
 from math import inf
 from pathlib import Path
-from typing import TYPE_CHECKING, Any, Final, NamedTuple
+from typing import TYPE_CHECKING, Any, Final, NamedTuple, TypeVar, cast
 
 from mcp import types
 from mcp.server.lowlevel import Server
@@ -369,12 +370,15 @@ def build_server(session: Session, launch: Launch | None = None) -> Server[objec
 
 	async def hook_or_tool_call(request: types.CallToolRequest) -> types.ServerResult:
 		"""The SDK lists the tools to look up a call it doesn't know, and camas_hook is unlisted."""
-		return (
-			types.ServerResult(
-				await answer_hook(base, request.params.arguments or {}, callers, gate_checkout)
-			)
+		answered: Final = (
+			await answer_hook(base, request.params.arguments or {}, callers, gate_checkout)
 			if request.params.name == HOOK_TOOL
-			else await answer_tool_call(request)
+			else (await answer_tool_call(request)).root
+		)
+		return types.ServerResult(
+			type(answered).model_validate(
+				encodable(answered.model_dump(mode="json", by_alias=True))
+			)
 		)
 
 	server.request_handlers[types.CallToolRequest] = hook_or_tool_call
@@ -899,7 +903,7 @@ async def run_budget(
 		expand_matrix(source),
 		budget_s,
 		timings.load(session.camas_dir),
-		timings.scope_of(changed),
+		changed,
 	)
 	outcome: Final = resolve_budget(plan, session.camas_dir, changed)
 	match outcome:
@@ -1230,6 +1234,17 @@ def success(
 		structuredContent=model.model_dump(mode="json") if compat.emit_structured else None,
 		isError=False,
 	)
+
+
+T = TypeVar("T")
+
+
+def encodable(value: T) -> T:
+	r"""
+	>>> encodable({"command": "cat caf\udce9.py"})
+	{'command': 'cat caf?.py'}
+	"""
+	return cast("T", json.loads(json.dumps(value, ensure_ascii=False).encode("utf-8", "replace")))
 
 
 def error_result(text: str) -> types.CallToolResult:
@@ -1733,7 +1748,7 @@ def gate_dry_run_text(
 		scoped = named_as_written(timings.observed(None, expanded, changed))
 		return coverage_message(changed) if scoped is None else path_scoped_plan_text(scoped)
 	outcome: Final = resolve_budget(
-		plan_under(expanded, under, timings.load(camas_dir), timings.scope_of(changed)),
+		plan_under(expanded, under, timings.load(camas_dir), changed),
 		camas_dir,
 		changed,
 	)
@@ -1811,7 +1826,7 @@ def run_gate_cli(
 		record_nudge(event)
 		print(nudge_text(resp), file=sys.stderr)
 		return args.nudge_exit
-	print(resp.model_dump_json(indent=2))
+	print(json.dumps(encodable(resp.model_dump(mode="json")), indent=2, ensure_ascii=False))
 	if resp.decision == "block":
 		print(gate_text(resp), file=sys.stderr)
 		return 2

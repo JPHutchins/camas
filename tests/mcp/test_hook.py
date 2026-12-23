@@ -45,6 +45,19 @@ async def test_a_red_worktree_blocks_its_subagent_once(project: Path, tmp_path: 
 	assert (linked / "a.txt").read_text() == "BAD pretty"
 
 
+async def test_a_red_check_with_a_name_that_is_not_text_blocks(tmp_path: Path) -> None:
+	(tmp_path / "tasks.py").write_text(
+		"from camas import Config, Parallel, Task\n"
+		"_ = Config(default_task=Parallel(Task(('python', '-c', 'raise SystemExit(1)', 'caf\\udce9.py'))))\n",
+		encoding="utf-8",
+	)
+	edits = write_transcript(tmp_path / "t.jsonl", tmp_path / "tasks.py")
+	async with serving(tmp_path) as agent:
+		stopped = await agent.stop(tmp_path, transcript=edits)
+	assert stopped["decision"] == "block"
+	assert "caf?" in stopped["reason"]
+
+
 async def test_a_blocked_subagent_learns_that_the_fix_failed(project: Path, tmp_path: Path) -> None:
 	linked = add_worktree(project, tmp_path / "agent-a1")
 	(linked / "a.txt").write_text("BAD")

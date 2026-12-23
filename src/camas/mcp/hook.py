@@ -4,6 +4,7 @@
 from __future__ import annotations
 
 import asyncio
+import json
 import sys
 from collections.abc import Awaitable, Callable
 from pathlib import Path
@@ -73,7 +74,10 @@ async def answer_hook(
 	return types.CallToolResult(
 		content=[
 			types.TextContent(
-				type="text", text=output.model_dump_json() if output is not None else "{}"
+				type="text",
+				text=json.dumps(output.model_dump(), ensure_ascii=False)
+				if output is not None
+				else "{}",
 			)
 		]
 	)

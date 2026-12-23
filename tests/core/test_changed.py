@@ -10,10 +10,10 @@ from typing import TYPE_CHECKING
 import pytest
 
 from camas import Parallel, Task, by_suffix
-from camas.core.changed import Deleted, to_changed
+from camas.core.changed import Deleted, files_in, to_changed
 from camas.core.matrix import expand_matrix
-from camas.core.scope import scoped_leaves
-from camas.core.timings import observed
+from camas.core.scope import files_kept, scoped_leaves
+from camas.core.timings import TaskTiming, estimate, observed
 from camas.main.compose.rebase import rebase_tree
 
 from ..repositories import git, track_files, write_files
@@ -86,12 +86,189 @@ _PYTHON = Task("ruff {paths}", paths=by_suffix((".py",)))
 			["t src"],
 			id="folder-for-a-prefix-outside-the-cwd",
 		),
+		pytest.param(_PYTHON, ["src"], ["ruff src"], id="folder-for-a-function"),
+		pytest.param(_PYTHON, ["web"], [], id="folder-without-a-file-of-the-function"),
+		pytest.param(
+			Task("t {paths}", paths=by_suffix((".ts", ".md"), default=("web/app", "web/d.md"))),
+			["web"],
+			["t web/app web/d.md"],
+			id="parts-of-the-full-run-in-the-folder",
+		),
+		pytest.param(
+			Task("t {paths}", paths=by_suffix((".ts", ".md"), default=("web/app",))),
+			["web"],
+			["t web/app/c.ts web/d.md"],
+			id="files-where-the-full-run-covers-only-some",
+		),
+		pytest.param(
+			Task("t {paths}", paths=lambda c: c or ("web/app/c.ts", "web/d.md")),
+			["web"],
+			["t web/app/c.ts web/d.md"],
+			id="files-where-the-full-run-gets-files",
+		),
+		pytest.param(
+			Task("t {paths}", paths=lambda c: ("--only", *c) if c else (".",)),
+			["src"],
+			["t --only src/a.py"],
+			id="files-beside-an-option",
+		),
+		pytest.param(
+			_PYTHON, ["src", "src/a.py", "gone.py"], ["ruff src gone.py"], id="folder-and-files"
+		),
+		pytest.param(
+			Task("t {paths}", cwd="web", paths=by_suffix((".ts",))),
+			["web/app", "src"],
+			["t app"],
+			id="folder-in-the-cwd-for-a-function",
+		),
+		pytest.param(
+			Task("t {paths}", cwd="web/app", paths=by_suffix((".ts", ".md"))),
+			["web"],
+			["t ."],
+			id="folder-that-holds-the-cwd-for-a-function",
+		),
+		pytest.param(
+			Task("t {paths}", cwd="web", paths=by_suffix((".py",), default=("src",)), when="src"),
+			["src"],
+			["t src/a.py"],
+			id="files-of-a-folder-outside-the-cwd",
+		),
+		pytest.param(
+			Task("t {paths}", cwd="web", paths=by_suffix((".ts",), default=("app",))),
+			["web/app"],
+			["t app"],
+			id="folder-for-a-default-in-the-cwd",
+		),
+		pytest.param(
+			Task("t", when=lambda c: "web/d.md" in c), ["web"], ["t"], id="when-function-gets-files"
+		),
+		pytest.param(
+			Task("t", when=lambda c: "web/d.md" in c), ["src"], [], id="when-function-says-no"
+		),
 	],
 )
 def test_a_folder_reaches_the_scopes_in_it_and_around_it(
 	project: Path, task: TaskNode, paths: list[str], commands: list[str]
 ) -> None:
 	assert _commands(project, task, *paths) == commands
+
+
+@pytest.mark.parametrize("absolute", [False, True])
+@pytest.mark.parametrize(
+	("folder", "when", "commands"),
+	[
+		("src", "src", ["ruff src/a.py"]),
+		("src", None, []),
+		("web", "src", []),
+		("web", None, ["ruff ."]),
+		("web/src", None, ["ruff src"]),
+	],
+)
+def test_a_cwd_that_has_a_folder_of_the_same_name(
+	project: Path, absolute: bool, folder: str, when: str | None, commands: list[str]
+) -> None:
+	write_files(project, "web/src/b.py")
+	cwd = project / "web" if absolute else "web"
+	task = Task("ruff {paths}", cwd=cwd, paths=by_suffix((".py",)), when=when)
+	assert _commands(project, task, folder) == commands
+
+
+def test_a_folder_of_a_subproject_without_files_is_no_full_run(project: Path) -> None:
+	(project / "web/empty").mkdir()
+	check = rebase_tree(
+		Task("t {paths}", paths=lambda c: c or (".",), when="empty"),
+		PurePosixPath("web"),
+		"web",
+		is_root=True,
+	)
+	assert _commands(project, check, "web/empty", "src/a.py") == []
+
+
+@pytest.mark.parametrize("task", [_PYTHON, Task("t {paths}", paths="many/py")])
+def test_a_folder_is_timed_by_the_files_that_the_scope_keeps(project: Path, task: Task) -> None:
+	write_files(project, *(f"many/py/{n}.py" for n in range(5)), "many/a.ts", "many/b.ts")
+	identities = observed(None, task, to_changed(["many"], project) or ()).identities
+	assert identities is not None
+	assert [key.scope for key in identities] == [8]
+	assert estimate(task, {identities[0]: TaskTiming(1.0, 1)}, to_changed(["many"], project) or ())
+
+
+@pytest.mark.parametrize("absolute", [False, True])
+def test_a_folder_is_timed_by_the_files_in_the_cwd(project: Path, absolute: bool) -> None:
+	task = Task("t {paths}", cwd=project / "web/app" if absolute else "web/app")
+	assert files_kept(task, to_changed(["web"], project) or ()) == {"web/app/c.ts"}
+
+
+def test_a_folder_has_the_files_that_git_tracks_or_would_add(repository: Path) -> None:
+	write_files(repository, "src/new.py", "src/build/x.py", "src/sub/s.py", "src/sub/out.py")
+	(repository / ".gitignore").write_text("build/\n", encoding="utf-8")
+	(repository / "src/sub/.gitignore").write_text("out.py\n", encoding="utf-8")
+	track_files(repository / "src/sub", "s.py")
+	git(repository, "worktree", "add", "--detach", str(repository / "src/linked"))
+	(repository / "src/a.py").unlink()
+	assert files_in(repository, "src") == (
+		"src/new.py",
+		"src/sub/.gitignore",
+		"src/sub/s.py",
+	)
+	assert files_in(repository, "src/build") == ()
+
+
+def test_a_folder_has_the_files_of_a_submodule(
+	repository: Path, tmp_path_factory: pytest.TempPathFactory
+) -> None:
+	library = tmp_path_factory.mktemp("library")
+	write_files(library, "lib.py")
+	track_files(library, ".")
+	git(library, "commit", "-m", "init")
+	git(
+		repository,
+		"-c",
+		"protocol.file.allow=always",
+		"submodule",
+		"add",
+		str(library),
+		"src/module",
+	)
+	git(repository, "commit", "-m", "submodule")
+	write_files(repository, "src/module/new.py")
+	assert files_in(repository, "src") == (
+		"src/a.py",
+		"src/module/lib.py",
+		"src/module/new.py",
+	)
+	git(repository, "submodule", "deinit", "--force", "src/module")
+	assert files_in(repository, "src") == ("src/a.py",)
+
+
+def test_a_folder_outside_git_leaves_out_what_is_vendored(
+	project: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+	monkeypatch.setenv("PATH", "")
+	write_files(project, "src/.venv/v.py", "src/node_modules/m.js", "src/z/b.py")
+	assert files_in(project, "src") == ("src/a.py", "src/z/b.py")
+
+
+def test_a_project_that_an_outer_repository_ignores_has_files(project: Path) -> None:
+	track_files(project, "gone.py")
+	(project / ".gitignore").write_text("web\n", encoding="utf-8")
+	assert files_in(project / "web", "app") == ("app/c.ts",)
+
+
+@pytest.mark.skipif(sys.platform == "win32", reason="needs a privilege on Windows")
+def test_a_link_into_a_private_folder_is_left_out(project: Path) -> None:
+	write_files(project, "private/x/a.py")
+	(project / "src/link").symlink_to(project / "private/x")
+	(project / "private").chmod(0)
+	try:
+		assert files_in(project, "src") == ("src/a.py",)
+	finally:
+		(project / "private").chmod(0o700)
+
+
+def test_the_project_folder_is_not_listed(project: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+	monkeypatch.setattr("camas.core.changed.files_in", None)
+	assert to_changed([".", "src/a.py"], project) == ()
 
 
 def test_the_project_folder_is_timed_as_a_full_run(project: Path) -> None:
@@ -166,6 +343,12 @@ def test_a_path_that_is_too_long_is_missing(tmp_path: Path) -> None:
 def test_a_link_without_a_target_counts_as_changed(project: Path) -> None:
 	(project / "link").symlink_to("nowhere")
 	assert repr(to_changed(["link", "src/a.py"], project)) == repr((Deleted("link"), "src/a.py"))
+
+
+@pytest.mark.skipif(sys.platform == "win32", reason="needs a privilege on Windows")
+def test_a_link_to_itself_counts_as_changed(project: Path) -> None:
+	(project / "loop").symlink_to("loop")
+	assert repr(to_changed(["loop"], project)) == repr((Deleted("loop"),))
 
 
 def test_a_folder_in_a_hook_event_is_no_edit(project: Path) -> None:

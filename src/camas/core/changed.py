@@ -4,13 +4,14 @@
 from __future__ import annotations
 
 import os
+import posixpath
 import sys
-from itertools import chain
+from itertools import accumulate, chain, islice
 from pathlib import Path, PurePosixPath
 from typing import TYPE_CHECKING, Final, Literal, NamedTuple, TypeAlias
 
 from .checkout import git_output
-from .project import exists
+from .project import exists, is_nested_worktree
 
 if sys.version_info >= (3, 11):
 	from typing import assert_never
@@ -18,11 +19,13 @@ else:  # pragma: no cover
 	from typing_extensions import assert_never
 
 if TYPE_CHECKING:
-	from collections.abc import Iterable
+	from collections.abc import Iterable, Iterator
 
 
 class Folder(NamedTuple):
 	path: str
+	files: tuple[str, ...]
+	root: Path | None = None
 
 
 class Deleted(NamedTuple):
@@ -50,8 +53,8 @@ def to_changed(
 	>>> _ = (d / "src" / "a.py").write_text(""); _ = (d / "b.py").write_text("")
 	>>> to_changed([str(d / "src" / "a.py"), "b.py", tempfile.mkdtemp()], d)
 	('src/a.py', 'b.py')
-	>>> to_changed(["src"], d)
-	(Folder(path='src'),)
+	>>> to_changed(["src"], d) == (Folder("src", ("src/a.py",), d.resolve()),)
+	True
 	>>> to_changed([], d), to_changed(["b.py", "."], d), to_changed([".."], d)
 	((), (), ())
 	>>> to_changed(["", "  "], d), to_changed([tempfile.mkdtemp()], d)
@@ -83,8 +86,12 @@ def to_changed(
 
 def located(path: Path) -> Path:
 	"""A link without a target is its own location."""
-	resolved: Final = path.resolve()
-	return resolved if exists(resolved) else path.parent.resolve() / path.name
+	resolved: Final = real(path)
+	return resolved if exists(resolved) else real(path.parent) / path.name
+
+
+def real(path: Path) -> Path:
+	return Path(os.path.realpath(path))
 
 
 def changed_at(
@@ -92,10 +99,10 @@ def changed_at(
 ) -> tuple[ChangedPath, ...] | None:
 	"""`None` for a refused path."""
 	if exists(path):
-		if not path.is_relative_to(root) or (source == "event" and path.is_dir()):
+		if path == root or not path.is_relative_to(root) or (source == "event" and path.is_dir()):
 			return ()
 		inside: Final = path.relative_to(root).as_posix()
-		return (Folder(inside) if path.is_dir() else inside,)
+		return (Folder(inside, files_in(root, inside), root) if path.is_dir() else inside,)
 	gone: Final = (path,) if source == "event" or os.path.lexists(path) else deleted_files(path)
 	return (
 		tuple(
@@ -128,6 +135,70 @@ def listed(directory: Path, *args: str) -> tuple[str, ...]:
 	)
 
 
+def files_in(root: Path, folder: str) -> tuple[str, ...]:
+	"""
+	>>> import tempfile
+	>>> d = Path(tempfile.mkdtemp()); (d / "src").mkdir()
+	>>> _ = (d / "src" / "a.py").write_text("")
+	>>> files_in(d, "src"), files_in(d, ".")
+	(('src/a.py',), ('src/a.py',))
+	"""
+	printed: Final = git_output(
+		root / folder, "ls-files", "-z", "--cached", "--others", "--exclude-standard"
+	)
+	return tuple(
+		sorted(
+			set(
+				walked(root, folder)
+				if printed is None or (not printed and is_ignored(root))
+				else chain.from_iterable(
+					files_at(root, posixpath.normpath(f"{folder}/{name}"), folder)
+					for name in printed.split("\0")
+					if name
+				)
+			)
+		)
+	)
+
+
+def is_ignored(root: Path) -> bool:
+	return git_output(root, "check-ignore", ".") is not None
+
+
+def files_at(root: Path, path: str, listed_from: str) -> tuple[str, ...]:
+	entry: Final = f"{root}/{path}"
+	if os.path.isfile(entry):  # noqa: PTH113  # a folder can hold many thousand files
+		return (path,)
+	return (
+		files_in(root, path)
+		if path != listed_from
+		and os.path.isdir(entry)  # noqa: PTH112  # Path.is_dir raises for a link into a private folder before 3.14
+		and not Path(entry).is_symlink()
+		and not is_nested_worktree(Path(entry))
+		else ()
+	)
+
+
+def walked(root: Path, folder: str) -> Iterator[str]:
+	for directory, folders, files in islice(os.walk(root / folder), 1):
+		yield from (
+			posixpath.normpath(f"{folder}/{name}")
+			for name in files
+			if os.path.isfile(f"{directory}/{name}")  # noqa: PTH113  # like files_at
+		)
+		for name in folders:
+			if not_vendored(name) and not (Path(directory) / name).is_symlink():
+				yield from walked(root, posixpath.normpath(f"{folder}/{name}"))
+
+
+def not_vendored(folder: str) -> bool:
+	"""
+	>>> [not_vendored(name) for name in ("src", ".venv", "node_modules", "__pycache__")]
+	[True, False, False, False]
+	"""
+	return not folder.startswith(".") and folder not in {"node_modules", "__pycache__"}
+
+
 def path_of(changed: ChangedPath) -> str:
 	match changed:
 		case str():
@@ -138,6 +209,20 @@ def path_of(changed: ChangedPath) -> str:
 			assert_never(changed)
 
 
+def names_of(changed: Iterable[ChangedPath]) -> tuple[str, ...]:
+	"""
+	>>> names_of(("a", Folder("b", ("b/c", "b/d")), "b/c", Deleted("e")))
+	('a', 'b/c', 'b/d', 'e')
+	"""
+	return tuple(
+		dict.fromkeys(
+			chain.from_iterable(
+				entry.files if isinstance(entry, Folder) else (path_of(entry),) for entry in changed
+			)
+		)
+	)
+
+
 def label_of(changed: ChangedPath) -> str:
 	return f"{changed.path} (deleted)" if isinstance(changed, Deleted) else path_of(changed)
 
@@ -146,10 +231,10 @@ def folders_narrowed_to(
 	cwd: Path | None, changed: tuple[ChangedPath, ...]
 ) -> tuple[ChangedPath, ...]:
 	"""
-	>>> folders_narrowed_to(Path("web"), (Folder("api"), Folder("web/b")))
-	(Folder(path='web/b'),)
-	>>> folders_narrowed_to(Path("a/b"), (Folder("a"), "z"))
-	(Folder(path='a/b'), 'z')
+	>>> folders_narrowed_to(Path("web"), (Folder("api", ("api/a",)), Folder("web/b", ("web/b/c",))))
+	(Folder(path='web/b', files=('web/b/c',), root=None),)
+	>>> folders_narrowed_to(Path("a/b"), (Folder("a", ("a/x", "a/b/y")), "z"))
+	(Folder(path='a/b', files=('a/b/y',), root=None), 'z')
 	"""
 	if cwd is None or cwd.is_absolute():
 		return changed
@@ -159,14 +244,39 @@ def folders_narrowed_to(
 		match entry:
 			case Folder(path=path) if within(path, inside):
 				return (entry,)
-			case Folder(path=path):
-				return (Folder(inside),) if within(inside, path) else ()
+			case Folder(path=path, files=files, root=root):
+				return (
+					(Folder(inside, files_within(files, inside), root),)
+					if within(inside, path)
+					else ()
+				)
 			case str() | Deleted():
 				return (entry,)
 			case _:
 				assert_never(entry)
 
 	return tuple(chain.from_iterable(map(narrowed, changed)))
+
+
+def ancestors(path: str) -> Iterator[str]:
+	"""
+	>>> list(ancestors("a/b/c"))
+	['.', 'a', 'a/b', 'a/b/c']
+	"""
+	return chain((".",), accumulate(path.split("/"), "{}/{}".format))
+
+
+def files_within(files: tuple[str, ...], prefix: str) -> tuple[str, ...]:
+	"""
+	>>> files_within(("web/a", "webx/b", "web"), "./web/"), files_within(("a", "b/c"), ".")
+	(('web/a', 'web'), ('a', 'b/c'))
+	"""
+	base: Final = PurePosixPath(prefix).as_posix()
+	return (
+		files
+		if base == "."
+		else tuple(file for file in files if file == base or file.startswith(f"{base}/"))
+	)
 
 
 def within(path: str, prefix: str) -> bool:

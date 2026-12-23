@@ -15,7 +15,14 @@ else:  # pragma: no cover
 	from typing_extensions import assert_never
 
 from ..v0.task import Group, Pipe, Task, rebuilt
-from .changed import Deleted, Folder, folders_narrowed_to, label_of, path_of, within
+from .changed import Deleted, Folder, folders_narrowed_to, label_of, names_of, path_of, within
+from .folder_scope import (
+	as_in_a_full_run,
+	files_in_scope,
+	in_the_project,
+	narrowed_where_kept,
+	outermost,
+)
 from .task import task_label
 from .traversal import flatten_leaves
 
@@ -52,8 +59,12 @@ def _when_matches(
 	True
 	>>> _when_matches(lambda c: "x" in c, (Deleted("x"),))
 	True
-	>>> _when_matches("web/app", (Folder("web"),))
+	>>> _when_matches("web/app", (Folder("web", ()),))
 	True
+	>>> _when_matches(lambda c: "web/x" in c, (Folder("web", ("web/x",)),))
+	True
+	>>> _when_matches(lambda c: True, (Folder("empty", ()),))
+	False
 	"""
 	match when:
 		case str():
@@ -65,7 +76,8 @@ def _when_matches(
 				for prefix in when
 			)
 		case _:
-			return when(tuple(map(path_of, changed)))
+			names: Final = names_of(changed)
+			return bool(names) and when(names)
 
 
 def _touches(changed: ChangedPath, prefix: str) -> bool:
@@ -74,17 +86,21 @@ def _touches(changed: ChangedPath, prefix: str) -> bool:
 	)
 
 
-def _parts(paths: str | PathScope, changed: tuple[ChangedPath, ...]) -> tuple[str, ...]:
+def _parts(
+	paths: str | PathScope, changed: tuple[ChangedPath, ...], cwd: Path | None = None
+) -> tuple[str, ...]:
 	"""
 	>>> _parts(".", ())
 	('.',)
 	>>> _parts("src", ("src/app.py", "docs/readme.md", Deleted("src/gone.py")))
 	('src/app.py',)
-	>>> _parts("web/app", (Folder("web"),)), _parts("web", (Folder("web/app"),))
+	>>> _parts("web/app", (Folder("web", ()),)), _parts("web", (Folder("web/app", ()),))
 	(('web/app',), ('web/app',))
-	>>> _parts("web/app", ("web/app/a", "web/b", Folder("web")))
+	>>> _parts("web/app", ("web/app/a", "web/b", Folder("web", ("web/app/a", "web/b"))))
 	('web/app',)
-	>>> _parts(".", (Folder("web/app"), "a", Folder("web")))
+	>>> _parts("./web/app/", ("web/app/a", Folder("web", ("web/app/a",))))
+	('web/app',)
+	>>> _parts(".", (Folder("web/app", ()), "a", Folder("web", ())))
 	('a', 'web')
 	>>> python = lambda c: tuple(p for p in c if p.endswith(".py")) if c else (".",)
 	>>> _parts(python, ("a.py", "b.rs", Deleted("gone.py"))), _parts(python, (Deleted("gone.py"),))
@@ -93,20 +109,19 @@ def _parts(paths: str | PathScope, changed: tuple[ChangedPath, ...]) -> tuple[st
 	('tests',)
 	"""
 	if not isinstance(paths, str):
-		deleted: Final = frozenset(c.path for c in changed if isinstance(c, Deleted))
-		return tuple(part for part in paths(tuple(map(path_of, changed))) if part not in deleted)
+		return as_in_a_full_run(paths, changed, cwd)
 	if not changed:
 		return (paths,)
+	scope: Final = PurePosixPath(paths).as_posix()
 	touched: Final = tuple(
-		(path_of(c) if within(path_of(c), paths) else paths, isinstance(c, Folder))
+		(path_of(c) if within(path_of(c), scope) else scope, isinstance(c, Folder))
 		for c in changed
-		if not isinstance(c, Deleted) and _touches(c, paths)
+		if not isinstance(c, Deleted) and _touches(c, scope)
 	)
-	folders: Final = frozenset(part for part, is_folder in touched if is_folder)
-	return tuple(
-		part
-		for part in dict.fromkeys(part for part, _ in touched)
-		if not any(part != folder and within(part, folder) for folder in folders)
+	return outermost(
+		(part for part, _ in touched),
+		frozenset(part for part, is_folder in touched if is_folder),
+		changed,
 	)
 
 
@@ -150,14 +165,19 @@ def _rebase_to_cwd(parts: tuple[str, ...], cwd: Path | None) -> tuple[str, ...]:
 
 
 def _as_operands(
-	rebased: tuple[str, ...], parts: tuple[str, ...], changed: frozenset[str]
+	rebased: tuple[str, ...], parts: tuple[str, ...], changed: tuple[ChangedPath, ...]
 ) -> tuple[str, ...]:
 	"""
-	>>> _as_operands(("--files", "-a.py", "b.py"), ("--files", "sub/-a.py", "b.py"), frozenset({"sub/-a.py"}))
+	>>> _as_operands(("--files", "-a.py", "b.py"), ("--files", "sub/-a.py", "b.py"), ("sub/-a.py",))
 	('--files', './-a.py', 'b.py')
 	"""
+	named: Final = (
+		frozenset((*map(path_of, changed), *names_of(changed)))
+		if any(path.startswith("-") for path in rebased)
+		else frozenset[str]()
+	)
 	return tuple(
-		f"./{path}" if path.startswith("-") and part in changed else path
+		f"./{path}" if path.startswith("-") and part in named else path
 		for path, part in zip(rebased, parts, strict=True)
 	)
 
@@ -180,15 +200,34 @@ def _cwd_around_the_scope(task: Task) -> Path | None:
 	)
 
 
+def _reachable(task: Task, changed: tuple[ChangedPath, ...]) -> tuple[ChangedPath, ...]:
+	return (
+		folders_narrowed_to(_cwd_around_the_scope(task), changed)
+		if task.cwd is None
+		or task.paths is None
+		or isinstance(task.paths, str)
+		or task.when in (None, task.cwd.as_posix())
+		else narrowed_where_kept(task.paths, task.cwd, changed)
+	)
+
+
+def files_kept(task: Task, changed: tuple[ChangedPath, ...]) -> frozenset[str]:
+	return files_in_scope(
+		task.paths if task.paths is not None else ".",
+		_reachable(in_the_project(task, changed), changed),
+	)
+
+
 def _resolve_leaf(task: Task, changed: tuple[ChangedPath, ...]) -> Task | None:
 	posix = tuple(c.replace("\\", "/") if isinstance(c, str) else c for c in changed)
 	if posix and task.when is not None and not _when_matches(task.when, posix):
 		return None
 	if not takes_paths(task):
 		return task
-	reachable: Final = folders_narrowed_to(_cwd_around_the_scope(task), posix)
+	located: Final = in_the_project(task, posix)
+	reachable: Final = _reachable(located, posix)
 	parts = (
-		_parts(task.paths if task.paths is not None else ".", reachable)
+		_parts(task.paths if task.paths is not None else ".", reachable, located.cwd)
 		if reachable or not changed
 		else ()
 	)
@@ -198,7 +237,9 @@ def _resolve_leaf(task: Task, changed: tuple[ChangedPath, ...]) -> Task | None:
 		cmd=_inject(
 			task.cmd,
 			_as_operands(
-				_rebase_to_cwd(parts, task.cwd), parts, frozenset(map(path_of, reachable))
+				_rebase_to_cwd(parts, located.cwd),
+				parts,
+				reachable,
 			),
 		),
 		name=task.name,

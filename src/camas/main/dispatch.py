@@ -131,7 +131,7 @@ def run_under(
 			source,
 			budget_s,
 			timings.load(camas_dir) if camas_dir is not None else {},
-			timings.scope_of(changed),
+			changed,
 		),
 		camas_dir,
 		changed,

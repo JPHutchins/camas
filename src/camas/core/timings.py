@@ -14,8 +14,9 @@ from typing import IO, TYPE_CHECKING, Final, NamedTuple, NoReturn, TypeAlias, ca
 
 from ..v0.completion import Errored, Finished, Skipped, Stopped
 from ..v0.task import Parallel, Pipe, Sequential, Task
+from .changed import Folder, path_of
 from .file_lock import lock
-from .scope import PATHS_TOKEN, resolve_default_leaf
+from .scope import PATHS_TOKEN, files_kept, resolve_default_leaf
 from .task import task_label
 from .traversal import flatten_leaves
 
@@ -51,12 +52,23 @@ class CacheKey(NamedTuple):
 	scope: int
 
 
-def leaf_scope(task: Task, scope: int) -> int:
+def leaf_scope(task: Task, changed: Sequence[ChangedPath]) -> int:
 	"""
-	>>> leaf_scope(Task("mypy src"), 4), leaf_scope(Task("pylint {paths}", paths="."), 4)
+	>>> leaf_scope(Task("mypy src"), "abc"), leaf_scope(Task("pylint {paths}", paths="."), "abc")
 	(0, 4)
+	>>> web = Folder("web", ("web/a", "web/b", "web/app/c"))
+	>>> leaf_scope(Task("t {paths}"), (web,)), leaf_scope(Task("t {paths}", paths="web/app"), (web,))
+	(4, 1)
+	>>> leaf_scope(Task("t {paths}", paths="web"), (Folder("web", ()), Folder("src", ("src/a",))))
+	1
 	"""
-	return scope if PATHS_TOKEN in task.cmd else 0
+	if PATHS_TOKEN not in task.cmd:
+		return 0
+	folders: Final = tuple(c for c in changed if isinstance(c, Folder))
+	named: Final = frozenset(path_of(c) for c in changed if not isinstance(c, Folder))
+	return (
+		size_class(max(1, len(named | files_kept(task, folders)))) if folders else scope_of(changed)
+	)
 
 
 def scope_of(changed: Sequence[ChangedPath]) -> int:
@@ -66,7 +78,11 @@ def scope_of(changed: Sequence[ChangedPath]) -> int:
 	>>> scope_of(tuple("abcde")), scope_of(tuple("abcdefghi"))
 	(8, 16)
 	"""
-	return 0 if not changed else 1 << (len(changed) - 1).bit_length()
+	return size_class(len(changed))
+
+
+def size_class(count: int) -> int:
+	return 0 if count == 0 else 1 << (count - 1).bit_length()
 
 
 class TaskTiming(NamedTuple):
@@ -103,20 +119,20 @@ def load(camas_dir: Path) -> dict[CacheKey, TaskTiming]:
 
 
 def estimate(
-	node: TaskNode, timings: Mapping[CacheKey, TaskTiming], scope: int = 0
+	node: TaskNode, timings: Mapping[CacheKey, TaskTiming], changed: Sequence[ChangedPath] = ()
 ) -> Estimate | None:
 	match node:
 		case Task():
-			key = leaf_key(node, scope)
+			key = leaf_key(node, changed)
 			timing = timings.get(key)
 			if timing is None:
 				return None
 			return Estimate(timing.elapsed_s, timing.samples, key.label, timing.elapsed_s)
 		case Sequential(tasks=children):
-			parts = child_estimates(children, timings, scope)
+			parts = child_estimates(children, timings, changed)
 			return rolled_up(parts, sum(p.elapsed_s for p in parts)) if parts else None
 		case Parallel(tasks=children) | Pipe(tasks=children):
-			parts = child_estimates(children, timings, scope)
+			parts = child_estimates(children, timings, changed)
 			return rolled_up(parts, max(p.elapsed_s for p in parts)) if parts else None
 		case _:
 			assert_never(node)
@@ -242,12 +258,12 @@ def pairs_index(pairs: Iterable[tuple[Task, Task]]) -> dict[int, Task]:
 	return {id(scoped): original for original, scoped in pairs}
 
 
-def leaf_key(task: Task, scope: int) -> CacheKey:
+def leaf_key(task: Task, changed: Sequence[ChangedPath]) -> CacheKey:
 	"""
-	>>> leaf_key(Task("ruff check {paths}", paths="."), 0)
+	>>> leaf_key(Task("ruff check {paths}", paths="."), ())
 	CacheKey(label='ruff check .', scope=0)
 	"""
-	return CacheKey(task_label(resolve_default_leaf(task)), leaf_scope(task, scope))
+	return CacheKey(task_label(resolve_default_leaf(task)), leaf_scope(task, changed))
 
 
 def raise_identities_mismatch(identities_count: int, leaves_count: int) -> NoReturn:
@@ -277,14 +293,13 @@ def observed(
 
 	changed_t = tuple(changed)
 	path_scoped: Final = bool(changed_t)
-	scope = scope_of(changed)
 
 	def keyed(original: Task, scoped: Task) -> CacheKey:
-		return leaf_key(original, scope) if path_scoped else CacheKey(task_label(scoped), 0)
+		return leaf_key(original, changed) if path_scoped else CacheKey(task_label(scoped), 0)
 
 	walk = scoped_walk(expanded, changed_t)
 	identities = tuple(keyed(original, scoped) for original, scoped in walk.pairs)
-	return Observed(camas_dir, scope, identities, walk.node, walk.pairs, walk.pipe_cut)
+	return Observed(camas_dir, scope_of(changed), identities, walk.node, walk.pairs, walk.pipe_cut)
 
 
 def narrowed(keying: Observed, dropped: Pruned) -> Observed:
@@ -372,9 +387,11 @@ def parse(text: str) -> dict[CacheKey, TaskTiming]:
 
 
 def child_estimates(
-	children: Sequence[TaskNode], timings: Mapping[CacheKey, TaskTiming], scope: int
+	children: Sequence[TaskNode],
+	timings: Mapping[CacheKey, TaskTiming],
+	changed: Sequence[ChangedPath],
 ) -> list[Estimate] | None:
-	parts = [e for child in children if (e := estimate(child, timings, scope)) is not None]
+	parts = [e for child in children if (e := estimate(child, timings, changed)) is not None]
 	return parts if len(parts) == len(children) else None
 
 

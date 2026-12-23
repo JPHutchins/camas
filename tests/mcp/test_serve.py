@@ -5,6 +5,7 @@ from __future__ import annotations
 
 import asyncio
 import os
+import sys
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
@@ -2542,9 +2543,9 @@ async def test_run_call_that_covers_nothing_has_the_diagnostics_of_its_mode(
 	mode: dict[str, object],
 	expected: tuple[wire.AgentEnvelope, ...] | None,
 ) -> None:
-	write_files(tmp_path, "b.txt", "../b.txt")
+	write_files(tmp_path, "b.txt", "project/b.txt")
 	leaf = Task("python -c pass {paths}", paths=lambda _: ())
-	session = _session({"t": leaf}, None, tmp_path, rich=True)
+	session = _session({"t": leaf}, None, tmp_path / "project", rich=True)
 	result = await serve.run_call(session, {"task": "t", **scope, **budget, **mode})
 	resp = wire.RunResponse.model_validate(result.structuredContent)
 	assert (resp.leaves, resp.diagnostics) == ((), expected)
@@ -2648,3 +2649,30 @@ async def test_run_call_says_that_an_uncovered_path_is_deleted(tmp_path: Path) -
 	session = _session({"lint": Task("ruff {paths}")}, None, tmp_path)
 	result = await serve.run_call(session, {"task": "lint", "paths": ["gone.py"]})
 	assert "No task leaf covers gone.py (deleted)" in _text(result)
+
+
+@pytest.mark.skipif(sys.platform != "linux", reason="other systems refuse the name")
+@pytest.mark.parametrize(
+	("tool", "arguments", "failed"),
+	[
+		("camas_run", {"task": "t"}, False),
+		("camas_run", {"task": "t", "paths": ["missing.py"]}, True),
+		("camas_run", {"task": "t", "root": "/missing"}, True),
+		("camas_gate", {"task": "t", "paths": ["missing.py"]}, True),
+	],
+)
+async def test_a_reply_that_names_a_folder_that_is_not_text(
+	tool: str, arguments: dict[str, Any], failed: bool, tmp_path: Path
+) -> None:
+	project = tmp_path / "caf\udce9"
+	project.mkdir()
+	(project / "tasks.py").write_text(
+		"from camas import Task\n"
+		"t = Task(('python', '-c', 'pass', __file__, '{paths}'), paths='.')\n",
+		encoding="utf-8",
+	)
+	server = serve.build_server(_resolved_session(project, rich=True))
+	async with create_connected_server_and_client_session(server) as client:
+		result = await client.call_tool(tool, arguments)
+	assert result.isError is failed
+	assert "caf?" in result.model_dump_json()
