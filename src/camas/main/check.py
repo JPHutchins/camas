@@ -23,6 +23,7 @@ else:  # pragma: no cover
 if TYPE_CHECKING:
 	from collections.abc import Collection, Mapping
 
+	from ..v0.config import Config
 	from ..v0.task import TaskNode
 
 
@@ -97,6 +98,22 @@ def pep723_run_cli_warning(source: Path | None) -> tuple[str, ...]:
 		"passes; add:\n"
 		'    if __name__ == "__main__":\n'
 		"        run_cli(globals())",
+	)
+
+
+def scoping_warnings(
+	tasks: Mapping[str, TaskNode], config: Config | None, source: Path | None
+) -> tuple[str, ...]:
+	from ..core.mutation_warnings import mutation_warnings
+	from ..core.scope import scope_warning_messages
+
+	configured: Final = (
+		() if config is None else (config.default_task, config.github_task, *(config.agent or ()))
+	)
+	nodes: Final = (*tasks.values(), *(node for node in configured if node is not None))
+	return (
+		*scope_warning_messages(nodes),
+		*mutation_warnings(nodes, None if source is None else source.parent),
 	)
 
 

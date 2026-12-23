@@ -698,7 +698,8 @@ def test_check_call_server_version_degrades_when_missing(
 
 def test_check_call_reports_scope_warnings(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
 	(tmp_path / "tasks.py").write_text(
-		"from camas import Task\ncargo = Task('cargo build', paths='.')\n"
+		"from camas import Config, Task\ncargo = Task('cargo build', paths='.')\n"
+		"_ = Config(default_task=Task('fmt {paths}', mutates=True))\n"
 	)
 	monkeypatch.setattr("camas.mcp.result.run_typecheck", _fixed_checker(CheckerOk("ty")))
 	result = serve.check_call(_resolved_session(tmp_path, rich=True))
@@ -709,7 +710,10 @@ def test_check_call_reports_scope_warnings(tmp_path: Path, monkeypatch: pytest.M
 	assert "cargo" in text
 	assert result.structuredContent is not None
 	assert result.structuredContent["status"] == "ok"
-	assert len(result.structuredContent["warnings"]) == 1
+	assert [w.split("'")[1] for w in result.structuredContent["warnings"]] == [
+		"cargo",
+		"fmt {paths}",
+	]
 
 
 def test_check_text_renders_warnings_block_and_keeps_ok_status() -> None:

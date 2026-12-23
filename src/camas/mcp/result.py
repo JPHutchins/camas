@@ -15,7 +15,6 @@ else:  # pragma: no cover
 from ..core.completion import failed
 from ..core.gate import decision_of
 from ..core.matrix import expand_matrix
-from ..core.scope import scope_warning_messages
 from ..core.traversal import flatten_leaves
 from ..main.check import (
 	INSTALL_HINT,
@@ -26,6 +25,7 @@ from ..main.check import (
 	format_minimal_trace,
 	pep723_run_cli_warning,
 	run_typecheck,
+	scoping_warnings,
 	unresolved_dispatch_warnings,
 	unsatisfiable_declaration_warnings,
 )
@@ -178,9 +178,15 @@ def to_check_response(state: TasksState) -> wire.CheckResponse:
 			return wire.CheckResponse(
 				status="load_error", source=str(source), diagnostics=trace + checker
 			)
-		case LoadOk(tasks=tasks, source=source, naming_warnings=naming_warnings, commands=commands):
+		case LoadOk(
+			tasks=tasks,
+			source=source,
+			config=config,
+			naming_warnings=naming_warnings,
+			commands=commands,
+		):
 			warnings = (
-				scope_warning_messages(tasks.values())
+				scoping_warnings(tasks, config, source)
 				+ unresolved_dispatch_warnings(tasks, commands)
 				+ unsatisfiable_declaration_warnings(tasks)
 				+ naming_warnings
