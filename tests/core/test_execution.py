@@ -13,7 +13,7 @@ from contextlib import nullcontext
 from datetime import datetime
 from pathlib import Path
 from subprocess import DEVNULL
-from typing import TYPE_CHECKING
+from typing import TYPE_CHECKING, Final
 
 import pytest
 
@@ -22,7 +22,6 @@ from camas.core.execution import (
 	SIGINT_DEATH_SIGNATURES,
 	Interrupts,
 	RunContext,
-	Signalable,
 	await_run,
 	recovered_results,
 	resolve_program,
@@ -38,19 +37,24 @@ from camas.core.execution import (
 )
 from camas.core.leaf_state import KILL_PRESSES
 from camas.core.timings import CacheKey
-from camas.core.unwind import KILL_DEATH_RC
+from camas.core.unwind import KILL_DEATH_RC, KILL_SIGNAL
 from camas.v0.completion import INTERRUPT_RC, NOT_FOUND_RC, Errored, Finished, Skipped, Stopped
 from camas.v0.leaf_state import Completed, Interrupting, LeafState, Running, Waiting
 from camas.v0.task_event import CompletedEvent, OutputEvent, StartedEvent
 
+from ..children import FakeChild
+
 if TYPE_CHECKING:
 	import subprocess
 	from collections.abc import Sequence
-	from typing import Any, Final
+	from typing import Any
 
 	from camas.core.completion import RunResult, TaskResult
+	from camas.core.unwind import Signalable
 	from camas.v0.task import TaskNode
 	from camas.v0.task_event import TaskEvent
+
+pytestmark = pytest.mark.usefixtures("fakes_get_their_signals")
 
 
 def test_force_color_injected_in_subprocess(unforced_color: None) -> None:
@@ -781,45 +785,23 @@ def test_run_base_none_preserves_process_cwd() -> None:
 	assert _printed_cwd(result).resolve() == Path.cwd().resolve()
 
 
-class FakeProc:
-	"""Records the signals an interrupt escalation would send to a leaf subprocess."""
-
-	def __init__(self, returncode: int | None = None) -> None:
-		self.returncode = returncode
-		self.signals: list[int] = []
-		self.killed = False
+class RaisingProc(FakeChild):
+	def __init__(self, error: type[Exception]) -> None:
+		super().__init__()
+		self.error = error
 
 	def send_signal(self, sig: int, /) -> None:
-		self.signals.append(sig)
-
-	def kill(self) -> None:
-		self.killed = True
+		super().send_signal(sig)
+		raise self.error
 
 
-class RaisingProc(FakeProc):
-	"""A proc whose transport is already gone — ``send_signal`` raises ``ValueError`` (the
-	Windows SIGINT rejection) and ``kill`` raises ``ProcessLookupError``; the
-	OSError-on-``send_signal`` branch is pinned by ``RecordingRaisingProc``."""
-
-	def send_signal(self, sig: int, /) -> None:
-		raise ValueError
-
-	def kill(self) -> None:
-		raise ProcessLookupError
-
-
-class RecordingRaisingProc(FakeProc):
-	"""A proc whose transport is already gone but whose record shows what was attempted —
-	each call records first, then raises ``ProcessLookupError``, the production raise for a
-	reaped child, so the pins prove both the suppress and the skip."""
-
-	def send_signal(self, sig: int, /) -> None:
-		self.signals.append(sig)
-		raise ProcessLookupError
-
-	def kill(self) -> None:
-		self.killed = True
-		raise ProcessLookupError
+signalling_may_raise: Final = pytest.mark.parametrize(
+	"error",
+	[
+		pytest.param(ProcessLookupError, id="child-gone"),
+		pytest.param(ValueError, id="windows-rejects-sigint"),
+	],
+)
 
 
 async def _forever() -> tuple[TaskResult, ...]:
@@ -830,7 +812,7 @@ async def _forever() -> tuple[TaskResult, ...]:
 def test_step_interrupt_forwards_twice_then_kills() -> None:
 	a, b = Task("a"), Task("b")
 	t0 = datetime(2026, 1, 1)
-	p0, p1 = FakeProc(), FakeProc()
+	p0, p1 = FakeChild(), FakeChild()
 	procs: dict[int, Signalable] = {0: p0, 1: p1}
 	interrupts = Interrupts(procs=procs)
 	states: list[LeafState] = [Running(a, t0, b""), Running(b, t0, b"")]
@@ -844,7 +826,7 @@ def test_step_interrupt_forwards_twice_then_kills() -> None:
 	assert states == [Interrupting(a, t0, b"", 2), Interrupting(b, t0, b"", 2)]
 
 	step_interrupt(interrupts, states)
-	assert (p0.killed, p1.killed) == (True, True)
+	assert (p0.signals[2:], p1.signals[2:]) == ([KILL_SIGNAL], [KILL_SIGNAL])
 	assert states == [
 		Interrupting(a, t0, b"", KILL_PRESSES),
 		Interrupting(b, t0, b"", KILL_PRESSES),
@@ -852,29 +834,26 @@ def test_step_interrupt_forwards_twice_then_kills() -> None:
 
 
 @pytest.mark.parametrize(
-	("count", "signals", "killed", "presses"),
+	("count", "signals", "presses"),
 	[
-		(1, [signal.SIGINT], False, 1),
-		(2, [signal.SIGINT, signal.SIGINT], False, 2),
-		(4, [signal.SIGINT, signal.SIGINT], True, KILL_PRESSES),
+		(1, [signal.SIGINT], 1),
+		(2, [signal.SIGINT, signal.SIGINT], 2),
+		(4, [signal.SIGINT, signal.SIGINT, KILL_SIGNAL], KILL_PRESSES),
 	],
 )
-def test_register_replays_the_missed_presses(
-	count: int, signals: list[int], killed: bool, presses: int
-) -> None:
+def test_register_replays_the_missed_presses(count: int, signals: list[int], presses: int) -> None:
 	"""A landed interrupt that missed registration replays the missed presses now — one
 	SIGINT per press, a kill from the kill press on, and the leaf marked at the replayed
 	count."""
 	a = Task("a")
 	t0 = datetime(2026, 1, 1)
-	proc = FakeProc()
+	proc = FakeChild()
 	interrupts = Interrupts(procs={}, count=count)
 	states: list[LeafState] = [Running(a, t0, b"")]
 
 	interrupts.register(states, 0, proc)
 	assert interrupts.procs[0] is proc
 	assert proc.signals == signals
-	assert proc.killed is killed
 	assert states == [Interrupting(a, t0, b"", presses)]
 
 
@@ -887,13 +866,12 @@ def test_register_marks_interrupting_but_skips_signals_for_a_group_killed_child(
 	stands."""
 	a = Task("a")
 	t0 = datetime(2026, 1, 1)
-	proc = FakeProc(returncode=returncode)
+	proc = FakeChild(returncode=returncode)
 	interrupts = Interrupts(procs={}, count=1)
 	states: list[LeafState] = [Running(a, t0, b"")]
 
 	interrupts.register(states, 0, proc)
 	assert proc.signals == []
-	assert proc.killed is False
 	assert states == [Interrupting(a, t0, b"", 1)]
 
 
@@ -905,23 +883,25 @@ def test_register_leaves_a_reaped_child_without_the_signature_to_its_own_attribu
 	SIGTERM), keeps its own attribution: the replay neither signals nor marks it."""
 	a = Task("a")
 	t0 = datetime(2026, 1, 1)
-	proc = FakeProc(returncode=returncode)
+	proc = FakeChild(returncode=returncode)
 	interrupts = Interrupts(procs={}, count=1)
 	states: list[LeafState] = [Running(a, t0, b"")]
 
 	interrupts.register(states, 0, proc)
 	assert proc.signals == []
-	assert proc.killed is False
 	assert states == [Running(a, t0, b"")]
 
 
-def test_register_suppresses_the_transport_raises() -> None:
+@signalling_may_raise
+def test_register_suppresses_an_error_of_the_signal(error: type[Exception]) -> None:
 	a = Task("a")
 	t0 = datetime(2026, 1, 1)
+	proc = RaisingProc(error)
 	interrupts = Interrupts(procs={}, count=KILL_PRESSES)
 	states: list[LeafState] = [Running(a, t0, b"")]
 
-	interrupts.register(states, 0, RaisingProc())
+	interrupts.register(states, 0, proc)
+	assert proc.signals == [signal.SIGINT, signal.SIGINT, KILL_SIGNAL]
 	assert states == [Interrupting(a, t0, b"", KILL_PRESSES)]
 
 
@@ -930,7 +910,7 @@ def test_step_interrupt_skips_a_reaped_child() -> None:
 	exited before it could be touched."""
 	a = Task("a")
 	t0 = datetime(2026, 1, 1)
-	proc = FakeProc(returncode=0)
+	proc = FakeChild(returncode=0)
 	interrupts = Interrupts(procs={0: proc}, count=0)
 	states: list[LeafState] = [Running(a, t0, b"")]
 
@@ -947,41 +927,27 @@ def test_step_interrupt_marks_a_group_killed_reaped_child(returncode: int) -> No
 	makes the attempt a production no-op, the same mark-only split register uses."""
 	a = Task("a")
 	t0 = datetime(2026, 1, 1)
-	proc = RecordingRaisingProc(returncode=returncode)
+	proc = FakeChild(returncode=returncode)
 	interrupts = Interrupts(procs={0: proc}, count=0)
 	states: list[LeafState] = [Running(a, t0, b"")]
 
 	step_interrupt(interrupts, states)
 	assert proc.signals == []
-	assert proc.killed is False
 	assert states == [Interrupting(a, t0, b"", 1)]
 
 
-def test_step_interrupt_records_the_kill_attempt_of_a_gone_transport() -> None:
-	"""Escalating to the kill press on a gone transport records each attempted call — two
-	SIGINT sends and the kill — before each raises, and the mark still lands."""
+@signalling_may_raise
+def test_step_interrupt_escalates_past_the_errors_of_its_signals(error: type[Exception]) -> None:
 	a = Task("a")
 	t0 = datetime(2026, 1, 1)
-	proc = RecordingRaisingProc()
+	proc = RaisingProc(error)
 	interrupts = Interrupts(procs={0: proc}, count=0)
 	states: list[LeafState] = [Running(a, t0, b"")]
 
 	for _ in range(KILL_PRESSES):
 		step_interrupt(interrupts, states)
-	assert proc.signals == [signal.SIGINT, signal.SIGINT]
-	assert proc.killed is True
-	assert states == [Interrupting(a, t0, b"", KILL_PRESSES)]
-
-
-def test_step_interrupt_suppresses_the_transport_raises() -> None:
-	a = Task("a")
-	t0 = datetime(2026, 1, 1)
-	interrupts = Interrupts(procs={0: RaisingProc()})
-	states: list[LeafState] = [Running(a, t0, b"")]
-
-	for _ in range(KILL_PRESSES):
-		step_interrupt(interrupts, states)
 	assert interrupts.count == KILL_PRESSES
+	assert proc.signals == [signal.SIGINT, signal.SIGINT, KILL_SIGNAL]
 	assert states == [Interrupting(a, t0, b"", KILL_PRESSES)]
 
 
@@ -992,7 +958,7 @@ def test_fourth_press_cancels_run_and_await_run_returns_the_rebuild_sentinel() -
 	async def scenario() -> tuple[bool, tuple[TaskResult, ...] | None]:
 		main = asyncio.ensure_future(_forever())
 		await asyncio.sleep(0)
-		procs: dict[int, Signalable] = {0: FakeProc()}
+		procs: dict[int, Signalable] = {0: FakeChild()}
 		interrupts = Interrupts(procs=procs, main_task=main)
 		states: list[LeafState] = [Running(Task("x"), datetime(2026, 1, 1), b"")]
 		for _ in range(4):
@@ -1098,20 +1064,20 @@ def test_await_run_re_raises_an_external_cancellation(count: int) -> None:
 	KILL_PRESSES first — must not be swallowed: the tracked leaves are killed, the run is
 	cancelled, and the cancellation re-raised, at every count on the boundary's client side."""
 
-	async def scenario() -> tuple[bool, bool]:
+	async def scenario() -> tuple[bool, list[int]]:
 		main = asyncio.ensure_future(_forever())
-		proc = FakeProc()
+		proc = FakeChild()
 		interrupts = Interrupts(procs={0: proc}, count=count, main_task=main)
 		await_task = asyncio.ensure_future(await_run(main, interrupts, []))
 		await asyncio.sleep(0)
 		await_task.cancel()
 		with pytest.raises(asyncio.CancelledError):
 			await await_task
-		return main.cancelled(), proc.killed
+		return main.cancelled(), proc.signals
 
-	cancelled, killed = asyncio.run(scenario())
+	cancelled, signals = asyncio.run(scenario())
 	assert cancelled is True
-	assert killed is True
+	assert signals == [KILL_SIGNAL]
 
 
 class _SignalAfterOutputs:
@@ -1239,6 +1205,32 @@ def test_ctrl_c_during_the_spawn_window_reaches_the_child() -> None:
 	stopped = result.results[0].completion
 	assert isinstance(stopped, Stopped)
 	assert stopped.returncode != 0
+
+
+if sys.platform == "linux":  # pragma: no branch
+	from ..children import exit_unseen_by_the_loop, exits_when_told
+
+	@pytest.mark.parametrize("returncode", [0, 3])
+	async def test_ctrl_c_keeps_the_exit_code_of_a_child_whose_exit_the_loop_had_not_seen(
+		monkeypatch: pytest.MonkeyPatch, tmp_path: Path, returncode: int
+	) -> None:
+		from camas.core import execution as execution_module
+
+		may_exit = tmp_path / "may_exit"
+		original_spawn = execution_module._spawn_stage  # noqa: SLF001  # pyright: ignore[reportPrivateUsage]  # the monkeypatched seam, kept for pass-through
+
+		async def spawn_then_exit(task: Task, **kwargs: Any) -> asyncio.subprocess.Process:
+			proc = await original_spawn(task, **kwargs)
+			exit_unseen_by_the_loop(proc, may_exit)
+			return proc
+
+		monkeypatch.setattr(execution_module, "_spawn_stage", spawn_then_exit)
+		result = await run(
+			Task(exits_when_told(may_exit, returncode)), effects=(_SignalAfterStarted(),)
+		)
+		stopped = result.results[0].completion
+		assert isinstance(stopped, Stopped)
+		assert stopped.returncode == returncode
 
 
 @pytest.mark.skipif(sys.platform == "win32", reason="POSIX signal handling only")

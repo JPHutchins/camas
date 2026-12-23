@@ -16,7 +16,7 @@ from datetime import datetime
 from functools import partial
 from pathlib import Path
 from subprocess import DEVNULL, STDOUT
-from typing import TYPE_CHECKING, Any, Final, NamedTuple, Protocol, TypeAlias, cast
+from typing import TYPE_CHECKING, Any, Final, NamedTuple, TypeAlias, cast
 
 if sys.version_info >= (3, 11):
 	from asyncio import TaskGroup
@@ -51,7 +51,9 @@ from .timings import (
 from .traversal import flatten_leaves, subtree_leaf_indices
 from .unwind import (
 	KILL_DEATH_RC,
+	KILL_SIGNAL,
 	exit_completion,
+	signal_child,
 	unwind,
 	unwind_failure,
 	unwound_completion,
@@ -63,17 +65,10 @@ if TYPE_CHECKING:
 
 	from ..v0.effect import Effect
 	from .effect import EventSink
+	from .unwind import Signalable
 
 
 Limiter: TypeAlias = "asyncio.Semaphore | nullcontext[None]"
-
-
-class Signalable(Protocol):
-	@property
-	def returncode(self) -> int | None: ...
-
-	def send_signal(self, sig: int, /) -> None: ...
-	def kill(self) -> None: ...
 
 
 @dataclass
@@ -89,13 +84,11 @@ class Interrupts:
 		self.procs[leaf_index] = proc
 		if not self.landed():
 			return
-		returncode = proc.returncode
 		presses = min(self.count, KILL_PRESSES)
-		if not owns_mark(returncode):
+		if not owns_mark(proc.returncode):
 			return
-		if returncode is None:
-			for press in range(1, presses + 1):
-				signal_press(proc, press)
+		for press in range(1, presses + 1):
+			signal_press(proc, press)
 		states[leaf_index] = to_interrupting(states[leaf_index], presses)
 
 
@@ -139,11 +132,7 @@ else:  # pragma: no cover
 
 
 def signal_press(proc: Signalable, presses: int) -> None:
-	with suppress(OSError, ValueError):
-		if presses >= KILL_PRESSES:
-			proc.kill()
-		else:
-			proc.send_signal(signal.SIGINT)
+	signal_child(proc, KILL_SIGNAL if presses >= KILL_PRESSES else signal.SIGINT)
 
 
 WINDOWS_CTRL_C_EXIT: Final = 0xC000013A
@@ -168,11 +157,9 @@ def step_interrupt(interrupts: Interrupts, states: list[LeafState]) -> None:
 			interrupts.main_task.cancel()
 		return
 	for leaf_index, proc in tuple(interrupts.procs.items()):
-		returncode = proc.returncode
-		if not owns_mark(returncode):
+		if not owns_mark(proc.returncode):
 			continue
-		if returncode is None:
-			signal_press(proc, interrupts.count)
+		signal_press(proc, interrupts.count)
 		states[leaf_index] = to_interrupting(states[leaf_index], interrupts.count)
 
 
@@ -193,11 +180,9 @@ async def await_run(
 	except KeyboardInterrupt:  # pragma: no cover
 		interrupts.count += 1
 		for leaf_index, proc in tuple(interrupts.procs.items()):
-			returncode = proc.returncode
-			if not owns_mark(returncode):
+			if not owns_mark(proc.returncode):
 				continue
-			if returncode is None:
-				signal_press(proc, KILL_PRESSES)
+			signal_press(proc, KILL_PRESSES)
 			states[leaf_index] = to_interrupting(states[leaf_index], interrupts.count)
 		main_task.cancel()
 		await asyncio.gather(main_task, return_exceptions=True)

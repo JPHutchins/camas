@@ -899,40 +899,24 @@ async def test_pipe_spawn_failure_leaves_the_unwind_out_of_a_stages_elapsed_time
 
 
 if sys.platform == "linux":  # pragma: no branch
+	from .children import exit_unseen_by_the_loop, exits_when_told
 
-	def wait_for_exit_unless_a_watcher_thread_reaped(pid: int) -> None:
-		import os
-		from contextlib import suppress
-
-		with suppress(ChildProcessError):
-			os.waitid(os.P_PID, pid, os.WEXITED | os.WNOWAIT)
-
-	@pytest.mark.skipif(
-		sys.version_info[:2] == (3, 12),
-		reason="asyncio on 3.12 loses the exit code of a child killed after an exit it had not seen",
-	)
 	@pytest.mark.parametrize("returncode", [0, 3])
 	async def test_pipe_spawn_failure_reports_an_exit_the_loop_had_not_seen_as_finished(
 		monkeypatch: pytest.MonkeyPatch, tmp_path: Path, returncode: int
 	) -> None:
 		may_exit = tmp_path / "may_exit"
-		exits_when_told = (
-			"import pathlib, sys, time\n"
-			"while not pathlib.Path(sys.argv[1]).exists(): time.sleep(0.01)\n"
-			f"raise SystemExit({returncode})"
-		)
 		returncodes_at_failure: list[int | None] = []
 
 		def record_returncodes(children: Mapping[int, Reapable]) -> None:
 			returncodes_at_failure.extend(child.returncode for child in children.values())
 
 		async def unseen(proc: asyncio.subprocess.Process) -> None:
-			may_exit.touch()
-			wait_for_exit_unless_a_watcher_thread_reaped(proc.pid)
+			exit_unseen_by_the_loop(proc, may_exit)
 
 		before_the_unwind(monkeypatch, record_returncodes)
 		ended, _ = await spawn_failure_after(
-			monkeypatch, Task(("python", "-c", exits_when_told, str(may_exit))), unseen
+			monkeypatch, Task(exits_when_told(may_exit, returncode)), unseen
 		)
 		assert returncodes_at_failure == [None]
 		assert isinstance(ended.completion, Finished)

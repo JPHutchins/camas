@@ -4,6 +4,8 @@
 from __future__ import annotations
 
 import asyncio
+import os
+import signal
 import sys
 from contextlib import suppress
 from typing import TYPE_CHECKING, Final, NamedTuple, NoReturn, Protocol, TypeVar
@@ -19,6 +21,11 @@ if TYPE_CHECKING:
 
 UNWIND_TIMEOUT_S: Final = 5.0
 
+if sys.platform == "win32":  # pragma: no cover
+	KILL_SIGNAL: Final = signal.SIGTERM
+else:
+	KILL_SIGNAL: Final = signal.SIGKILL
+
 KILL_DEATH_RC: Final = -9 if sys.platform != "win32" else 1
 
 ASYNCIO_LOST_RC: Final = 255
@@ -26,12 +33,17 @@ ASYNCIO_LOST_RC: Final = 255
 _T = TypeVar("_T")
 
 
-class Reapable(Protocol):
+class Signalable(Protocol):
+	@property
+	def pid(self) -> int: ...
+
 	@property
 	def returncode(self) -> int | None: ...
 
-	def kill(self) -> None: ...
+	def send_signal(self, sig: int, /) -> None: ...
 
+
+class Reapable(Signalable, Protocol):
 	async def wait(self) -> int: ...
 
 
@@ -79,9 +91,7 @@ async def _teardown(
 ) -> _TornDown:
 	deadline: Final = asyncio.get_running_loop().time() + timeout_s
 	for child in children.values():
-		if child.returncode is None:
-			with suppress(ProcessLookupError, OSError):
-				child.kill()
+		signal_child(child, KILL_SIGNAL)
 	on_killed()
 	reaps: Final = {key: asyncio.ensure_future(child.wait()) for key, child in children.items()}
 	reap_outcomes: Final = await _settle_each(tuple(reaps.values()), deadline)
@@ -109,6 +119,16 @@ async def _teardown(
 	return _TornDown(
 		unreaped, any(outcome.cancelled for outcome in (*reap_outcomes, *task_outcomes))
 	)
+
+
+def signal_child(child: Signalable, sig: signal.Signals) -> None:
+	if child.returncode is not None:
+		return
+	with suppress(OSError, ValueError):
+		if sys.platform == "win32":  # pragma: no cover
+			child.send_signal(sig)
+		else:
+			os.kill(child.pid, sig)
 
 
 async def unwind(
