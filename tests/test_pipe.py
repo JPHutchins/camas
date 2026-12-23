@@ -29,7 +29,7 @@ if TYPE_CHECKING:
 	from pathlib import Path
 
 	from camas.core.completion import TaskResult
-	from camas.core.unwind import Reapable
+	from camas.core.unwind import Child, Reapable
 	from camas.v0.leaf_state import LeafState
 	from camas.v0.task import TaskNode
 	from camas.v0.task_event import TaskEvent
@@ -707,14 +707,8 @@ def test_pipe_spawn_failure_reports_a_stage_it_killed_as_stopped(
 			pass
 
 	async def failing_spawn(
-		task: Task,
-		*,
-		stdin: int | None,
-		stdout: int,
-		stderr: int,
-		base: Path | None,
-		leaf_color: bool,
-	) -> asyncio.subprocess.Process:
+		task: Task, ctx: RunContext, *, stdin: int | None, stdout: int, stderr: int
+	) -> Child:
 		if task.cmd == "no-such-cmd-xyz":
 			await asyncio.wait_for(wrote.wait(), timeout=10)
 			raise execution_module.UnstartableCommandError(
@@ -722,9 +716,7 @@ def test_pipe_spawn_failure_reports_a_stage_it_killed_as_stopped(
 					FileNotFoundError(2, "No such file or directory"), "no-such-cmd-xyz", None
 				)
 			)
-		return await original_spawn(
-			task, stdin=stdin, stdout=stdout, stderr=stderr, base=base, leaf_color=leaf_color
-		)
+		return await original_spawn(task, ctx, stdin=stdin, stdout=stdout, stderr=stderr)
 
 	monkeypatch.setattr(execution_module, "_spawn_stage", failing_spawn)
 	pipe = Pipe(
@@ -748,40 +740,32 @@ def test_pipe_spawn_failure_reports_a_stage_it_killed_as_stopped(
 async def spawn_failure_after(
 	monkeypatch: pytest.MonkeyPatch,
 	first: Task,
-	exited: Callable[[asyncio.subprocess.Process], Awaitable[None]],
+	exited: Callable[[Child], Awaitable[None]],
+	*,
+	interactive: bool = False,
 ) -> tuple[TaskResult, ...]:
 	from camas.core import execution as execution_module
 
 	original_spawn = execution_module._spawn_stage  # noqa: SLF001  # pyright: ignore[reportPrivateUsage]  # the monkeypatched seam, kept for pass-through
-	spawned: list[asyncio.subprocess.Process] = []
+	spawned: list[Child] = []
 
 	async def spawn_once_earlier_stages_exited(
-		task: Task,
-		*,
-		stdin: int | None,
-		stdout: int,
-		stderr: int,
-		base: Path | None,
-		leaf_color: bool,
-	) -> asyncio.subprocess.Process:
+		task: Task, ctx: RunContext, *, stdin: int | None, stdout: int, stderr: int
+	) -> Child:
 		for proc in spawned:
 			await exited(proc)
-		spawned.append(
-			await original_spawn(
-				task, stdin=stdin, stdout=stdout, stderr=stderr, base=base, leaf_color=leaf_color
-			)
-		)
+		spawned.append(await original_spawn(task, ctx, stdin=stdin, stdout=stdout, stderr=stderr))
 		return spawned[-1]
 
 	monkeypatch.setattr(execution_module, "_spawn_stage", spawn_once_earlier_stages_exited)
-	return (await run(Pipe(first, Task("no-such-cmd-xyz")), interactive=False)).results
+	return (await run(Pipe(first, Task("no-such-cmd-xyz")), interactive=interactive)).results
 
 
 @pytest.mark.parametrize("returncode", [0, 3, 255])
 async def test_pipe_spawn_failure_reports_a_stage_that_exited_by_itself_as_finished(
 	monkeypatch: pytest.MonkeyPatch, returncode: int
 ) -> None:
-	async def seen(proc: asyncio.subprocess.Process) -> None:
+	async def seen(proc: Child) -> None:
 		await proc.wait()
 
 	ended, failed = await spawn_failure_after(
@@ -856,18 +840,10 @@ async def test_pipe_spawn_failure_closes_the_read_end_its_failed_stage_would_hav
 	stdins: list[int | None] = []
 
 	async def recording_spawn(
-		task: Task,
-		*,
-		stdin: int | None,
-		stdout: int,
-		stderr: int,
-		base: Path | None,
-		leaf_color: bool,
-	) -> asyncio.subprocess.Process:
+		task: Task, ctx: RunContext, *, stdin: int | None, stdout: int, stderr: int
+	) -> Child:
 		stdins.append(stdin)
-		return await original_spawn(
-			task, stdin=stdin, stdout=stdout, stderr=stderr, base=base, leaf_color=leaf_color
-		)
+		return await original_spawn(task, ctx, stdin=stdin, stdout=stdout, stderr=stderr)
 
 	monkeypatch.setattr(execution_module, "_spawn_stage", recording_spawn)
 	await run(Pipe(Task(("python", "-c", "pass")), Task("no-such-cmd-xyz")), interactive=False)
@@ -882,7 +858,7 @@ async def test_pipe_spawn_failure_leaves_the_unwind_out_of_a_stages_elapsed_time
 ) -> None:
 	import time
 
-	async def seen(proc: asyncio.subprocess.Process) -> None:
+	async def seen(proc: Child) -> None:
 		await proc.wait()
 
 	entered: list[float] = []
@@ -901,24 +877,27 @@ async def test_pipe_spawn_failure_leaves_the_unwind_out_of_a_stages_elapsed_time
 if sys.platform == "linux":  # pragma: no branch
 	from .children import exit_unseen_by_the_loop, exits_when_told
 
+	@pytest.mark.parametrize("interactive", [True, False])
 	@pytest.mark.parametrize("returncode", [0, 3])
 	async def test_pipe_spawn_failure_reports_an_exit_the_loop_had_not_seen_as_finished(
-		monkeypatch: pytest.MonkeyPatch, tmp_path: Path, returncode: int
+		monkeypatch: pytest.MonkeyPatch, tmp_path: Path, returncode: int, interactive: bool
 	) -> None:
 		may_exit = tmp_path / "may_exit"
-		returncodes_at_failure: list[int | None] = []
 
-		def record_returncodes(children: Mapping[int, Reapable]) -> None:
-			returncodes_at_failure.extend(child.returncode for child in children.values())
+		def exit_unseen(children: Mapping[int, Reapable]) -> None:
+			(child,) = children.values()
+			exit_unseen_by_the_loop(child, may_exit)
 
-		async def unseen(proc: asyncio.subprocess.Process) -> None:
-			exit_unseen_by_the_loop(proc, may_exit)
+		async def still_running(proc: Child) -> None:
+			assert proc.returncode is None
 
-		before_the_unwind(monkeypatch, record_returncodes)
+		before_the_unwind(monkeypatch, exit_unseen)
 		ended, _ = await spawn_failure_after(
-			monkeypatch, Task(exits_when_told(may_exit, returncode)), unseen
+			monkeypatch,
+			Task(exits_when_told(may_exit, returncode)),
+			still_running,
+			interactive=interactive,
 		)
-		assert returncodes_at_failure == [None]
 		assert isinstance(ended.completion, Finished)
 		assert ended.completion.returncode == returncode
 
@@ -1040,20 +1019,12 @@ def test_pipe_interrupt_unwind_reports_an_unowned_finished_stage_finished(
 	from camas.v0.task_event import CompletedEvent, StartedEvent
 
 	original_spawn = execution_module._spawn_stage  # noqa: SLF001  # pyright: ignore[reportPrivateUsage]  # the monkeypatched seam, kept for pass-through
-	a_proc: list[asyncio.subprocess.Process] = []
+	a_proc: list[Child] = []
 
 	async def delayed_spawn(
-		task: Task,
-		*,
-		stdin: int | None,
-		stdout: int,
-		stderr: int,
-		base: Path | None,
-		leaf_color: bool,
-	) -> asyncio.subprocess.Process:
-		proc = await original_spawn(
-			task, stdin=stdin, stdout=stdout, stderr=stderr, base=base, leaf_color=leaf_color
-		)
+		task: Task, ctx: RunContext, *, stdin: int | None, stdout: int, stderr: int
+	) -> Child:
+		proc = await original_spawn(task, ctx, stdin=stdin, stdout=stdout, stderr=stderr)
 		if task.cmd == ("python", "-c", "pass"):
 			a_proc.append(proc)
 		if task.cmd == ("python", "-c", "import time; time.sleep(60)"):
@@ -1165,14 +1136,8 @@ def test_pipe_cancel_inside_spawn_closes_the_fresh_pipe_fds(
 	release = asyncio.Event()
 
 	async def slow_spawn(
-		task: Task,
-		*,
-		stdin: int | None,
-		stdout: int,
-		stderr: int,
-		base: Path | None,
-		leaf_color: bool,
-	) -> asyncio.subprocess.Process:
+		task: Task, ctx: RunContext, *, stdin: int | None, stdout: int, stderr: int
+	) -> Child:
 		fds.extend(fd for fd in (stdin, stdout, stderr) if isinstance(fd, int) and fd >= 0)
 		fds_recorded.set()
 		await release.wait()
@@ -1342,12 +1307,13 @@ async def test_the_interrupt_path_rethrows_a_cancel_its_unwind_absorbed(
 
 @pytest.mark.skipif(sys.platform == "win32", reason="the grandchild handoff is POSIX-only")
 async def test_a_grandchild_holding_a_stage_pipe_cannot_wedge_the_unwind(
+	monkeypatch: pytest.MonkeyPatch,
 	tmp_path: Path,
 	capsys: pytest.CaptureFixture[str],
 	forked: list[subprocess.Popen[bytes]],
 	wait_until: Callable[[Callable[[], bool], float], Awaitable[None]],
 ) -> None:
-	"""A stage's grandchild inherits its stderr and outlives the kill, so that reader never sees
+	"""A stage's grandchild in a session of its own inherits its stderr and outlives the kill, so that reader never sees
 	EOF. The unwind drains it only until its one deadline, then drops the tail and lets the
 	cancel propagate — before, the drain waited on it forever."""
 	import os
@@ -1355,7 +1321,10 @@ async def test_a_grandchild_holding_a_stage_pipe_cannot_wedge_the_unwind(
 	import time
 	from contextlib import suppress
 
+	from camas.core import unwind as unwind_module
 	from camas.core.unwind import UNWIND_TIMEOUT_S
+
+	monkeypatch.setattr(unwind_module, "OWN_SESSION_UNWIND_TIMEOUT_S", UNWIND_TIMEOUT_S)
 
 	pid_file = tmp_path / "grandchild.pid"
 	pid_tmp = tmp_path / "grandchild.pid.tmp"
@@ -1364,7 +1333,7 @@ async def test_a_grandchild_holding_a_stage_pipe_cannot_wedge_the_unwind(
 		f"os.replace({str(pid_tmp)!r}, {str(pid_file)!r}); time.sleep(60)"
 	)
 	stage = (
-		f"import subprocess, sys, time; subprocess.Popen([sys.executable, '-c', {grandchild!r}]); "
+		f"import subprocess, sys, time; subprocess.Popen([sys.executable, '-c', {grandchild!r}], start_new_session=True); "
 		"time.sleep(60)"
 	)
 	running = asyncio.ensure_future(

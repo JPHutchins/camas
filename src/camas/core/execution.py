@@ -53,7 +53,10 @@ from .unwind import (
 	KILL_DEATH_RC,
 	KILL_SIGNAL,
 	exit_completion,
+	in_own_session,
+	killed_by_a_signal,
 	signal_child,
+	unended,
 	unwind,
 	unwind_failure,
 	unwound_completion,
@@ -65,7 +68,7 @@ if TYPE_CHECKING:
 
 	from ..v0.effect import Effect
 	from .effect import EventSink
-	from .unwind import Signalable
+	from .unwind import Child, Signalable
 
 
 Limiter: TypeAlias = "asyncio.Semaphore | nullcontext[None]"
@@ -103,6 +106,7 @@ class RunContext(NamedTuple):
 	child_stdin: int | None
 	leaf_color: bool
 	identities: tuple[CacheKey, ...] | None
+	own_sessions: bool = False
 
 
 if sys.platform != "win32":
@@ -172,7 +176,7 @@ async def await_run(
 		return await main_task
 	except asyncio.CancelledError:
 		if interrupts.count <= KILL_PRESSES:
-			for proc in tuple(interrupts.procs.values()):
+			for proc in unended(interrupts.procs).values():
 				signal_press(proc, KILL_PRESSES)
 			main_task.cancel()
 			raise
@@ -404,26 +408,22 @@ def leaf_result(ctx: RunContext, leaf_index: int, completion: Completion) -> Tas
 
 
 async def _spawn_stage(
-	task: Task,
-	*,
-	stdin: int | None,
-	stdout: int,
-	stderr: int,
-	base: Path | None,
-	leaf_color: bool,
-) -> asyncio.subprocess.Process:
+	task: Task, ctx: RunContext, *, stdin: int | None, stdout: int, stderr: int
+) -> Child:
 	argv: Final = command_argv(task.cmd)
-	cwd: Final = spawn_cwd(base, task.cwd)
+	cwd: Final = spawn_cwd(ctx.base, task.cwd)
 	try:
-		env: Final = subprocess_env(inherited_env(task.env), color=leaf_color)
-		return await asyncio.create_subprocess_exec(
+		env: Final = subprocess_env(inherited_env(task.env), color=ctx.leaf_color)
+		spawning: Final = asyncio.create_subprocess_exec(
 			*spawn_argv(argv, env),
 			stdin=stdin,
 			stdout=stdout,
 			stderr=stderr,
 			env=env,
 			cwd=cwd,
+			start_new_session=ctx.own_sessions,
 		)
+		return await (in_own_session(spawning) if ctx.own_sessions else spawning)
 	except (OSError, ValueError) as exc:
 		raise UnstartableCommandError(start_error_message(exc, argv, cwd)) from exc
 
@@ -454,17 +454,16 @@ async def run_cmd(task: Task, leaf_index: int, ctx: RunContext) -> TaskResult:
 			return leaf_result(ctx, leaf_index, stopped)
 		start_pc: Final = time.perf_counter()
 		await ctx.dispatch(leaf_index, StartedEvent(task, leaf_index, datetime.now()))
-		proc: asyncio.subprocess.Process | None = None
+		proc: Child | None = None
 		output: Final[list[bytes]] = []
 		try:
 			try:
 				proc = await _spawn_stage(
 					task,
+					ctx,
 					stdin=ctx.child_stdin,
 					stdout=asyncio.subprocess.PIPE,
 					stderr=STDOUT,
-					base=ctx.base,
-					leaf_color=ctx.leaf_color,
 				)
 			except UnstartableCommandError as exc:
 				errored: Final = Errored(NOT_FOUND_RC, str(exc))
@@ -490,7 +489,8 @@ async def run_cmd(task: Task, leaf_index: int, ctx: RunContext) -> TaskResult:
 			)
 			return leaf_result(ctx, leaf_index, completion)
 		except BaseException as exc:
-			await unwind_failure(exc, {} if proc is None else {leaf_index: proc}, ())
+			started: Final = {} if proc is None else {leaf_index: proc}
+			await unwind_failure(exc, started, ())
 		finally:
 			if proc is not None:
 				ctx.interrupts.procs.pop(leaf_index, None)
@@ -503,7 +503,7 @@ async def run_pipe(stages: tuple[TaskNode, ...], ctx: RunContext) -> tuple[TaskR
 
 async def _run_pipe_stages(stages: tuple[TaskNode, ...], ctx: RunContext) -> tuple[TaskResult, ...]:
 	leaves: Final = cast("tuple[Task, ...]", stages)
-	procs: Final[dict[int, asyncio.subprocess.Process]] = {}
+	procs: Final[dict[int, Child]] = {}
 	readers: Final[list[asyncio.Task[None]]] = []
 	waiters: Final[list[asyncio.Task[None]]] = []
 	stage_readers: Final[dict[int, tuple[asyncio.Task[None], ...]]] = {}
@@ -537,9 +537,7 @@ async def _run_pipe_stages(stages: tuple[TaskNode, ...], ctx: RunContext) -> tup
 			ctx.interrupts.procs.pop(leaf_index, None)
 		return (*readers, *waiters)
 
-	async def wait_and_complete(
-		stage: Task, leaf_index: int, proc: asyncio.subprocess.Process
-	) -> None:
+	async def wait_and_complete(stage: Task, leaf_index: int, proc: Child) -> None:
 		await proc.wait()
 		for reader in stage_readers[leaf_index]:
 			await asyncio.shield(reader)
@@ -575,11 +573,10 @@ async def _run_pipe_stages(stages: tuple[TaskNode, ...], ctx: RunContext) -> tup
 			try:
 				proc = await _spawn_stage(
 					stage,
+					ctx,
 					stdin=prev_read,
 					stdout=stdout,
 					stderr=STDOUT if is_last else asyncio.subprocess.PIPE,
-					base=ctx.base,
-					leaf_color=ctx.leaf_color,
 				)
 			except UnstartableCommandError as exc:
 				if read_fd is not None:
@@ -861,6 +858,7 @@ async def run(
 		stdin if stdin is not None else (None if interactive else DEVNULL),
 		leaf_color,
 		identities,
+		own_sessions=not interactive and sys.platform != "win32",
 	)
 	loop: Final = asyncio.get_running_loop()
 
@@ -882,7 +880,8 @@ async def run(
 			raise BaseExceptionGroup("setup errors", setup_errors)
 		main_task: Final = loop.create_task(execute(expanded, ctx))
 		interrupts.main_task = main_task
-		results = await await_run(main_task, interrupts, states)
+		with killed_by_a_signal(lambda: unended(interrupts.procs).values()):
+			results = await await_run(main_task, interrupts, states)
 		if results is None:
 			results = await recovered_results(ctx, states)
 	finally:

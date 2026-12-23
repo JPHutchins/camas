@@ -36,7 +36,7 @@ if TYPE_CHECKING:
 	from collections.abc import AsyncGenerator
 	from typing import IO
 
-	from .conftest import LeafLine
+	from ..children import LeafLine
 
 
 @pytest.fixture
