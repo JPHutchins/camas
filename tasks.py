@@ -2,12 +2,14 @@
 
 from pathlib import Path
 
-from camas import Claude, Command, Config, Param, Sequential, Task
+from camas import Claude, Command, Config, Param, Sequential, Task, by_suffix
 
-format = Task("uv run ruff format {paths}", mutates=True, paths=".")
-format_check = Task("uv run ruff format --check {paths}", paths=".")
-lint = Task("uv run ruff check {paths}", paths=".")
-lint_fix = Task("uv run ruff check --fix {paths}", mutates=True, paths=".")
+python = by_suffix((".py", ".pyi"))
+python_and_config = by_suffix((".py", ".pyi", "pyproject.toml"))
+format = Task("uv run ruff format {paths}", mutates=True, paths=python)
+format_check = Task("uv run ruff format --check {paths}", paths=python)
+lint = Task("uv run ruff check {paths}", paths=python_and_config)
+lint_fix = Task("uv run ruff check --fix {paths}", mutates=True, paths=python_and_config)
 readme_inputs = ("docs", "src/camas", "tests/fixtures", "pyproject.toml", "README.md")
 readme = Task("uv run python -m docs.readme", mutates=True, when=readme_inputs)
 readme_check = Task("uv run python -m docs.readme --check", when=readme_inputs)

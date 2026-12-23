@@ -114,6 +114,7 @@ asyncio_mode = "auto"
 [tool.ruff]
 line-length = 100
 exclude = ["tests/fixtures/"]
+force-exclude = true
 
 [tool.ruff.lint]
 # preview is on solely to reach the DOC rules; explicit-preview-rules keeps

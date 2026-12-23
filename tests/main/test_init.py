@@ -15,7 +15,7 @@ import pytest
 
 from camas import Sequential, Task, v0
 from camas.main import starter_verbose
-from camas.main.check import CheckerOk, find_typechecker, run_typecheck
+from camas.main.check import CheckerOk, find_typechecker, run_typecheck, scoping_warnings
 from camas.main.dispatch import dispatch
 from camas.main.init import starter_text, write_starter_tasks_py
 from camas.main.state import EMPTY_STATE, LoadErr
@@ -95,6 +95,13 @@ def test_starter_loads_with_config_default(tmp_path: Path) -> None:
 	assert isinstance(loaded.config.default_task, Sequential)
 	assert loaded.config.agent is not None
 	assert loaded.config.agent.fix == loaded.tasks["fix"]
+
+
+@pytest.mark.parametrize("verbose", [False, True])
+def test_starters_give_no_scope_warning(tmp_path: Path, verbose: bool) -> None:
+	assert write_starter_tasks_py(tmp_path, verbose=verbose) == 0
+	loaded = load_tasks_from_py(tmp_path / "tasks.py")
+	assert scoping_warnings(loaded.tasks, loaded.config, loaded.source) == ()
 
 
 def test_starter_runs_to_completion(tmp_path: Path) -> None:

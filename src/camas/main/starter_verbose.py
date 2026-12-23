@@ -100,10 +100,11 @@ def web_paths(changed: tuple[str, ...]) -> tuple[str, ...]:
 # mutates=True marks a leaf that writes the workspace (a formatter, an auto-fixer). It has two
 # jobs: `camas --under=<duration>` serializes mutating subtrees ahead of a Parallel's pure
 # read-only siblings, so a mutator never runs concurrently with a checker over the same files;
-# and it's the natural node to register as Config(agent=Claude(fix=...)) below. paths="." plus
+# and it's the natural node to register as Config(agent=Claude(fix=...)) below. paths= plus
 # the {paths} token in the command is what makes it narrowable: `camas fmt --paths a.py` rewrites
 # the command to touch only a.py; with no --paths (a full run) {paths} becomes ".".
-fmt = Task('python -c "" {paths}', mutates=True, paths=".")
+# A fixer that takes files of any type says so with by_glob(("**/*",)).
+fmt = Task('python -c "" {paths}', mutates=True, paths=by_suffix((".py", ".pyi")))
 
 # Clean(mutator=..., check=..., before=...) is the committed-generated-code drift gate: it runs
 # the mutating generator between two runs of the check command — clean-before first (a tree
@@ -154,13 +155,15 @@ greet_interactively = Command(
 # extension on a scoped run, and returns default on a full run (never empty, for the reason
 # above). A command with no {paths} token can't be narrowed at all — its paths= is then a
 # no-op and it always runs, which is why paths= always pairs with a {paths} placeholder.
-lint = Task('python -c "" {paths}', paths=by_suffix((".py",), default=(".",)))
+lint = Task('python -c "" {paths}', paths=by_suffix((".py", ".pyi"), default=(".",)))
 
 # by_glob(patterns, default=...) is by_suffix's prefix-aware sibling: it keeps the changed files
 # matching any shell-glob pattern (** spans any directory depth, * stays within a segment), so a
 # pre-commit files: filter that is a directory prefix plus a suffix ports to one scope instead of
 # a hand-written callable.
-typed_lint = Task('python -c "" {paths}', paths=by_glob(("src/**/*.py",), default=("src",)))
+typed_lint = Task(
+	'python -c "" {paths}', paths=by_glob(("src/**/*.py", "src/**/*.pyi"), default=("src",))
+)
 
 # The hand-written callable from above, wired to a leaf the same way.
 web_lint = Task('python -c "" {paths}', paths=web_paths)
@@ -230,7 +233,7 @@ frontend = Sequential(
 	Task('python -c "" {paths}'),
 	cwd=Path(),
 	env={"NODE_ENV": "production"},
-	paths=".",
+	paths=by_suffix((".ts", ".tsx")),
 	help="cwd=/env=/paths= here are inherited by both children, which set none of their own",
 )
 
