@@ -64,7 +64,6 @@ from .format import (
 	format_empty_variants_error,
 	format_load_error_hint,
 	format_required_axes_error,
-	format_scope_warnings,
 	print_available_effects,
 	print_task_help,
 	print_task_summary_listing,
@@ -403,6 +402,7 @@ def dispatch(state: TasksState, argv: list[str] | None = None) -> None:
 				from .check import (
 					pep723_run_cli_warning,
 					run_typecheck_only,
+					scoping_warnings,
 					unresolved_dispatch_warnings,
 					unsatisfiable_declaration_warnings,
 				)
@@ -410,7 +410,7 @@ def dispatch(state: TasksState, argv: list[str] | None = None) -> None:
 				warnings = "\n".join(
 					w
 					for w in (
-						format_scope_warnings(tasks),
+						*scoping_warnings(tasks, config, source),
 						*unresolved_dispatch_warnings(tasks, commands),
 						*unsatisfiable_declaration_warnings(tasks),
 						*naming_warnings,

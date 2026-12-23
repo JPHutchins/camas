@@ -17,7 +17,6 @@ from ..core import timings
 from ..core.color import BOLD_CYAN, CAMAS_LIGHT_PINK, CAMAS_VIOLET, GREY, RESET
 from ..core.matrix import overridable_axes
 from ..core.render import color_on, print_tree
-from ..core.scope import scope_warning_messages
 from ..v0.task import Parallel, Pipe, Sequential, Task, TaskNode
 from .color import maybe_color, wrap_ansi
 from .effects import available_effects, flatten_annotation, signature_fields
@@ -195,16 +194,6 @@ def format_version_skew_hint(running: str, spec: str) -> str:
 		"Run the task directly with `uv run tasks.py <task>` in the meantime: it resolves the "
 		"pinned camas version fresh per invocation, so it works while the server is stale."
 	)
-
-
-def format_scope_warnings(tasks: Mapping[str, TaskNode]) -> str:
-	"""
-	>>> format_scope_warnings({"cargo": Task("cargo build", name="cargo", paths=".")})
-	"task 'cargo' sets paths= but its command has no {paths} token, so it is never narrowed or pruned; add {paths} to the command, or use when= to gate it on the changed set"
-	>>> format_scope_warnings({"cargo": Task("cargo build", name="cargo")})
-	''
-	"""
-	return "\n".join(scope_warning_messages(tasks.values()))
 
 
 def format_task_summary_listing(

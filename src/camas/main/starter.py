@@ -20,7 +20,7 @@ Both are inert under plain `camas`; delete them if you don't want the
 standalone path.
 """
 
-from camas import Claude, Config, Parallel, Task, run_cli
+from camas import Claude, Config, Parallel, Task, by_suffix, run_cli
 
 # A leaf is any shell command, shlex-split (so quote the -c payload). A bare
 # string inside Sequential/Parallel coerces to an anonymous Task; tuple form
@@ -49,9 +49,9 @@ ci = hello + (greet | "python --version")
 # changed files. Register the node (named anything) to Config.agent.fix below; the camas_gate
 # tool settles it over the changed files before checking, and the Claude Code Stop hook runs it at
 # every turn end, for free. Replace the placeholder with your real fixers, e.g.:
-#   fix = Task("ruff check --fix {paths}", mutates=True, paths=".")
-#   fix = Sequential(Task("ruff check --fix {paths}", mutates=True), Task("ruff format {paths}", mutates=True), paths=".")
-fix = Task('python -c "" {paths}', mutates=True, paths=".")
+#   fix = Task("ruff check --fix {paths}", mutates=True, paths=by_suffix((".py", ".pyi")))
+#   fix = Sequential(Task("ruff check --fix {paths}", mutates=True), Task("ruff format {paths}", mutates=True), paths=by_suffix((".py", ".pyi")))
+fix = Task('python -c "" {paths}', mutates=True, paths=by_suffix((".py", ".pyi")))
 
 # Config is discovered by type, under any binding name (here `_`): bare `camas` runs
 # default_task — or github_task under GitHub Actions, falling back to default_task when unset.

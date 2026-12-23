@@ -16,7 +16,7 @@ import pytest
 if TYPE_CHECKING:
 	from collections.abc import Callable, Mapping, Sequence
 
-from camas import Config, Parallel, Sequential, Task
+from camas import Claude, Config, Parallel, Sequential, Task
 from camas.main import check as check_mod
 from camas.main.check import (
 	CHECKER_PRIORITY,
@@ -972,11 +972,21 @@ def test_dispatch_check_prints_scope_warnings(
 	scope: dict[str, object] = {
 		"__file__": str(tmp_path / "tasks.py"),
 		"lint": Task("ruff check .", paths="."),
+		"_": Config(
+			agent=Claude(
+				fix=Task("fmt {paths}", name="fmt", mutates=True)
+				| Task("sort {paths}", name="sort")
+				| Task("cargo build", name="cargo", paths=".")
+			)
+		),
 	}
 	monkeypatch.setattr(check_mod, "run_typecheck", _stub_ok)
 	with pytest.raises(SystemExit, match="0"), patch("sys.argv", ["tasks.py", "--check"]):
 		run_cli(scope)
-	assert "when=" in capsys.readouterr().err
+	err = capsys.readouterr().err
+	assert "task 'lint' sets paths=" in err
+	assert "task 'cargo' sets paths=" in err
+	assert "tasks 'fmt' and 'sort' can run at the same time" in err
 
 
 def test_dispatch_check_prints_redundant_name_warning(

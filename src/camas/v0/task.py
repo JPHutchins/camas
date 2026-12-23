@@ -243,8 +243,8 @@ class Task:
 	'Lint all sources'
 	>>> Task("ruff format .", mutates=True)
 	Task(cmd='ruff format .', name=None, env={}, cwd=None, mutates=True)
-	>>> Task("ruff format {paths}", mutates=True, paths=".")
-	Task(cmd='ruff format {paths}', name=None, env={}, cwd=None, mutates=True, paths='.')
+	>>> Task("ruff format {paths}", mutates=True, paths=by_suffix((".py", ".pyi"))).mutates
+	True
 	>>> Task("ruff format {paths}", paths=PurePath("src", "sub")).paths
 	'src/sub'
 	>>> Task("cargo build", when=("src", "include"))
