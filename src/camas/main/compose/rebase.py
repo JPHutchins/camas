@@ -69,17 +69,22 @@ def rebase_str_prefix(value: str, rel: PurePosixPath) -> str:
 	return (rel / value).as_posix()
 
 
-def _strip_rel(path: str, rel: PurePosixPath) -> str | None:
+def _inside(changed: tuple[str, ...], rel: PurePosixPath) -> dict[str, str]:
 	"""
-	>>> _strip_rel("services/api/src/a.py", PurePosixPath("services/api"))
-	'src/a.py'
-	>>> _strip_rel("services/other/x", PurePosixPath("services/api")) is None
-	True
+	>>> _inside(("services/api/src/a.py", "services/apix/b", "services/api"), PurePosixPath("services/api"))
+	{'src/a.py': 'services/api/src/a.py', '.': 'services/api'}
+	>>> _inside(("a.py",), PurePosixPath("."))
+	{'a.py': 'a.py'}
 	"""
+	base: Final = rel.as_posix()
 	return (
-		PurePosixPath(path).relative_to(rel).as_posix()
-		if PurePosixPath(path).is_relative_to(rel)
-		else None
+		{path: path for path in changed}
+		if base == "."
+		else {
+			"." if path == base else path.removeprefix(f"{base}/"): path
+			for path in changed
+			if path == base or path.startswith(f"{base}/")
+		}
 	)
 
 
@@ -110,13 +115,21 @@ def wrap_pathscope(inner: PathScope, rel: PurePosixPath) -> PathScope:
 	('api',)
 	>>> scoped(("api/src/a.py", "other/b.py"))
 	('api/src/a.py',)
+	>>> scoped(("other/b.py",))
+	()
+	>>> wrap_pathscope(lambda c: ("./x/", "../y", "/z", *c), PurePosixPath("api"))(("api/a",))
+	('api/x', 'api/../y', '/z', 'api/a')
 	"""
 
 	def scoped(changed: tuple[str, ...]) -> tuple[str, ...]:
 		if not changed:
 			return tuple(rebase_str_prefix(target, rel) for target in inner(()))
-		under = tuple(stripped for c in changed if (stripped := _strip_rel(c, rel)) is not None)
-		return tuple(rebase_str_prefix(part, rel) for part in inner(under))
+		inside: Final = _inside(changed, rel)
+		return (
+			tuple(inside.get(part) or rebase_str_prefix(part, rel) for part in inner(tuple(inside)))
+			if inside
+			else ()
+		)
 
 	return scoped
 
@@ -158,8 +171,7 @@ def wrap_when(inner: WhenPredicate, rel: PurePosixPath) -> WhenPredicate:
 	"""
 
 	def predicate(changed: tuple[str, ...]) -> bool:
-		under = tuple(stripped for c in changed if (stripped := _strip_rel(c, rel)) is not None)
-		return inner(under)
+		return inner(tuple(_inside(changed, rel)))
 
 	return predicate
 

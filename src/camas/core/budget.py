@@ -58,7 +58,10 @@ class BudgetPlan(NamedTuple):
 
 
 def classify(
-	task: Task, budget_s: float, timings: Mapping[CacheKey, TaskTiming], scope: int = 0
+	task: Task,
+	budget_s: float,
+	timings: Mapping[CacheKey, TaskTiming],
+	changed: Sequence[ChangedPath] = (),
 ) -> Disposition:
 	"""
 	>>> from camas.core.timings import CacheKey, TaskTiming
@@ -69,12 +72,12 @@ def classify(
 	>>> classify(Task("a"), 1.0, {})
 	Untimed(task=Task(cmd='a', name=None, env={}, cwd=None))
 	>>> scoped = Task("a {paths}", paths=".")
-	>>> classify(scoped, 1.0, {CacheKey("a .", 0): TaskTiming(0.5, 1)}, scope=1).task.name is None
+	>>> classify(scoped, 1.0, {CacheKey("a .", 0): TaskTiming(0.5, 1)}, changed=("a.py",)).task.name is None
 	True
-	>>> isinstance(classify(scoped, 1.0, {CacheKey("a .", 0): TaskTiming(0.5, 1)}, scope=1), Untimed)
+	>>> isinstance(classify(scoped, 1.0, {CacheKey("a .", 0): TaskTiming(0.5, 1)}, changed=("a.py",)), Untimed)
 	True
 	"""
-	est = estimate(task, timings, scope)
+	est = estimate(task, timings, changed)
 	if est is None:
 		return Untimed(task)
 	if est.elapsed_s <= budget_s:
@@ -90,9 +93,12 @@ class _Planned(NamedTuple):
 
 
 def plan_under(
-	node: TaskNode, budget_s: float, timings: Mapping[CacheKey, TaskTiming], scope: int = 0
+	node: TaskNode,
+	budget_s: float,
+	timings: Mapping[CacheKey, TaskTiming],
+	changed: Sequence[ChangedPath] = (),
 ) -> BudgetPlan:
-	planned = _plan_under(expand_matrix(node), budget_s, timings, scope)
+	planned = _plan_under(expand_matrix(node), budget_s, timings, changed)
 	dispositions: Final = tuple(planned.dispositions)
 	runnable: Final = (
 		tuple(info.task for info in flatten_leaves(planned.node))
@@ -305,15 +311,18 @@ def drop_unjustified_running(
 
 
 def _plan_under(
-	node: TaskNode, budget_s: float, timings: Mapping[CacheKey, TaskTiming], scope: int
+	node: TaskNode,
+	budget_s: float,
+	timings: Mapping[CacheKey, TaskTiming],
+	changed: Sequence[ChangedPath],
 ) -> _Planned:
 	match node:
 		case Task():
-			disposition: Final = classify(node, budget_s, timings, scope)
+			disposition: Final = classify(node, budget_s, timings, changed)
 			kept: Final = not isinstance(disposition, OverBudget)
 			return _Planned(None if not kept else node, (disposition,), kept and node.mutates, ())
 		case Sequential(tasks=children):
-			planned = tuple(_plan_under(child, budget_s, timings, scope) for child in children)
+			planned = tuple(_plan_under(child, budget_s, timings, changed) for child in children)
 			kept_children = tuple(child.node for child in planned if child.node is not None)
 			return _Planned(
 				None if not kept_children else _collapse(rebuilt(node, *kept_children)),
@@ -323,7 +332,7 @@ def _plan_under(
 			)
 		case Pipe(tasks=children):
 			stages: Final = cast("tuple[Task, ...]", children)
-			dispositions = tuple(classify(t, budget_s, timings, scope) for t in stages)
+			dispositions = tuple(classify(t, budget_s, timings, changed) for t in stages)
 			over_budget_ids = frozenset(
 				id(d.task) for d in dispositions if isinstance(d, OverBudget)
 			)
@@ -341,7 +350,7 @@ def _plan_under(
 				pruned.pipe_cut,
 			)
 		case Parallel(tasks=children):
-			planned = tuple(_plan_under(child, budget_s, timings, scope) for child in children)
+			planned = tuple(_plan_under(child, budget_s, timings, changed) for child in children)
 			mutating = tuple(
 				child.node for child in planned if child.node is not None and child.has_mutating
 			)

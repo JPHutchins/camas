@@ -10,6 +10,7 @@ import io
 import json
 import os
 import shlex
+import sys
 import time
 from typing import TYPE_CHECKING
 
@@ -811,3 +812,15 @@ def test_the_rerun_does_not_ask_git_again_about_typed_paths(
 	monkeypatch.setattr(serve, "deleted_files", None)
 	assert serve.gate_cli(["--paths", "gone.py"]) == 2
 	assert json.loads(capsys.readouterr().out)["rerun"]["paths"] == ["gone.py"]
+
+
+@pytest.mark.skipif(sys.platform != "linux", reason="other systems refuse the name")
+def test_the_gate_reports_a_name_that_is_not_text(
+	tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+	_chdir_project(tmp_path, monkeypatch, "FIXME")
+	write_files(tmp_path, "caf\udce9.py")
+	(tmp_path / "sample.py").write_text("FIXME")
+	monkeypatch.setattr("sys.stderr", io.StringIO())
+	assert serve.gate_cli(["--paths", "caf\udce9.py"]) == 2
+	assert json.loads(capsys.readouterr().out)["rerun"]["paths"] == ["caf?.py"]
