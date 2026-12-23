@@ -19,8 +19,7 @@ else:  # pragma: no cover
 from pydantic import ValidationError
 
 from ..core.project import search_path
-from ..core.timings import ensure_camas_dir
-from ..v0.config import DEFAULT_CAMAS_DIR
+from .camas_dirs import create_camas_dirs
 from .environment import local_camas, local_environment
 from .extra import launches_without_extra, missing_extra_error
 from .gitignore import warn_uncommittable
@@ -141,21 +140,12 @@ def write_mcp_json(argv: list[str], *, launcher: Launcher | None = None) -> int:
 		print(missing_extra_error(claude=False), file=sys.stderr)
 		return 2
 	servers[SERVER_NAME] = {"type": "stdio", "command": command, "args": args}
-	camas_dir: Final = Path.cwd() / DEFAULT_CAMAS_DIR
-	camas_dir_note: Final = (
-		f"  created {camas_dir} for run logs and timing estimates; delete it to opt out.\n"
-		if not camas_dir.exists()
-		else ""
-	)
-	try:
-		ensure_camas_dir(camas_dir)
-	except OSError as exc:
-		print(f"warning: cannot create {camas_dir}: {exc}", file=sys.stderr)
+	camas_dirs_note: Final = create_camas_dirs(Path.cwd())
 	mcp_json_path.write_text(dumps_prettier(existing) + "\n", encoding="utf-8")
 	print(
 		f"Wrote the {SERVER_NAME!r} MCP server to {mcp_json_path}\n"
 		f"  command: {command} {' '.join(args)}\n"
-		f"{camas_dir_note}"
+		f"{camas_dirs_note}"
 		f"\n{portability_note(command)} Reload Claude Code, approve the server, "
 		"then ask it to call camas_list."
 	)
