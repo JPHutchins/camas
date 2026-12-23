@@ -467,6 +467,8 @@ The task argument is an expression as well: `camas '(lint, test)'` runs the name
 
 Task nodes that provide `{paths}` interpolation, scoped by their `paths=` argument (default `.`), can override the value of `{paths}` at runtime using the `--paths` argument. While a programmer can utilize this, it is a sophisticated feature more intended for agents, particularly the "fixer" Claude Code agents included with the camas MCP. Agents use this option to speed up their static analysis iteration loops by only checking the file trees that they are working on rather than the entire tree.
 
+`camas <task> --paths` starts at the current folder. A folder also reaches a `paths=` or `when=` string that lies inside it: `--paths web` runs a task with `paths="web/app"` on `web/app`, and the folder of the tasks file runs everything. A path that doesn't exist is an error, unless it was deleted since the last commit.
+
 For shell commands that cannot take file arguments, a broader `when=` alternative may be utilized. When `--paths` is provided, these nodes will only run when the files with the `when` argument have been changed. A `{paths}` leaf that none of the changed paths fall under is skipped, and a leaf with no scope at all, like `nix flake check` below, always runs.
 
 ```python

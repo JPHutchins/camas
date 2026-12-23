@@ -21,6 +21,8 @@ from camas.core.hook_event import HookEvent, event_from_stdin
 from camas.core.timings import CacheKey, Observation
 from camas.mcp import serve, wire
 
+from ..repositories import track_files, write_files
+
 if TYPE_CHECKING:
 	from pathlib import Path
 
@@ -141,6 +143,7 @@ def test_gate_cli_anchors_leaf_cwd_to_tasks_dir_from_subdir(
 	"""Invoked from a child cwd, the leaf spawns in the resolved tasks.py directory (the rebasing
 	frame), not the process cwd — matching the MCP server's ``base_for``.
 	"""
+	write_files(tmp_path, "x.py")
 	root = tmp_path.resolve()
 	script = (
 		"import pathlib, sys; "
@@ -578,6 +581,7 @@ def test_gate_cli_dry_run_shows_plan(
 def test_gate_cli_dry_run_no_match(
 	tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
 ) -> None:
+	write_files(tmp_path, "unrelated.txt")
 	monkeypatch.chdir(tmp_path)
 	(tmp_path / "tasks.py").write_text(
 		"from camas import Config, Task\n"
@@ -600,6 +604,7 @@ _BUDGET_TASKS = (
 def test_gate_cli_dry_run_under_excludes_over_budget_leaf(
 	tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
 ) -> None:
+	write_files(tmp_path, "sample.py")
 	monkeypatch.chdir(tmp_path)
 	(tmp_path / "tasks.py").write_text(_BUDGET_TASKS)
 	camas_dir = tmp_path / ".camas"
@@ -623,6 +628,7 @@ def test_gate_cli_under_ignores_a_whole_tree_estimate(
 	over the tree must not exclude it from a scoped run, where it is cheap — it is unmeasured *at
 	this scope*, so it runs and gets measured.
 	"""
+	write_files(tmp_path, "sample.py")
 	monkeypatch.chdir(tmp_path)
 	(tmp_path / "tasks.py").write_text(
 		"from camas import Config, Task\n"
@@ -641,6 +647,7 @@ def test_gate_cli_under_ignores_a_whole_tree_estimate(
 def test_gate_cli_dry_run_under_all_over_budget(
 	tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
 ) -> None:
+	write_files(tmp_path, "sample.py")
 	monkeypatch.chdir(tmp_path)
 	(tmp_path / "tasks.py").write_text(
 		"from camas import Config, Task\n"
@@ -662,6 +669,7 @@ def test_gate_cli_dry_run_under_coverage_emptied_blames_the_paths_not_the_budget
 ) -> None:
 	"""Scoping is what emptied the planned tree — the preview says no leaf covers the paths,
 	not that the budget dropped the last runnable leaf, and the census agrees."""
+	write_files(tmp_path, "docs/x.md")
 	monkeypatch.chdir(tmp_path)
 	(tmp_path / "tasks.py").write_text(
 		"from camas import Config, Task\n"
@@ -678,6 +686,7 @@ def test_gate_cli_dry_run_under_coverage_emptied_blames_the_paths_not_the_budget
 def test_gate_cli_dry_run_under_previews_the_dropped_plan(
 	tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
 ) -> None:
+	write_files(tmp_path, "sample.py")
 	monkeypatch.chdir(tmp_path)
 	(tmp_path / "tasks.py").write_text(
 		"from camas import Config, Pipe, Task\n"
@@ -713,6 +722,7 @@ def test_gate_cli_records_so_a_persistent_failure_becomes_budgetable(
 	measures it and the second can budget it out — the gate goes from blocking to green with no
 	change to the tree.
 	"""
+	write_files(tmp_path, "sample.py")
 	monkeypatch.chdir(tmp_path)
 	(tmp_path / "tasks.py").write_text(_ALWAYS_FAILS_TASKS)
 	timings.ensure_camas_dir(tmp_path / ".camas")
@@ -724,6 +734,7 @@ def test_gate_cli_records_so_a_persistent_failure_becomes_budgetable(
 def test_gate_cli_records_nothing_when_no_leaf_ran(
 	tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
+	write_files(tmp_path, "unrelated.txt")
 	monkeypatch.chdir(tmp_path)
 	(tmp_path / "tasks.py").write_text(
 		"from camas import Config, Task\n"
@@ -745,6 +756,58 @@ def test_gate_cli_paths_all_outside_the_repo_run_nothing(
 	monkeypatch.chdir(tmp_path)
 	(tmp_path / "tasks.py").write_text(_BUDGET_TASKS)
 	timings.ensure_camas_dir(tmp_path / ".camas")
-	assert serve.gate_cli(["--paths", "/etc/passwd"]) == 0
-	assert "No task leaf covers /etc/passwd — nothing to run." in capsys.readouterr().out
+	assert serve.gate_cli(["--paths", __file__]) == 0
+	assert f"No task leaf covers {__file__} — nothing to run." in capsys.readouterr().out
 	assert timings.load(tmp_path / ".camas") == {}
+
+
+def test_gate_cli_missing_path_is_an_error_but_never_a_nudge(
+	tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+	_chdir_project(tmp_path, monkeypatch, "FIXME")
+	assert serve.gate_cli(["--paths", "typo"]) == 2
+	assert "camas mcp gate: --paths: no such file or folder" in capsys.readouterr().err
+	assert serve.gate_cli(["--paths", "typo", "--nudge"]) == 0
+
+
+def test_a_file_that_an_agent_edited_and_deleted_does_not_block(
+	tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+	monkeypatch.chdir(tmp_path)
+	(tmp_path / "tasks.py").write_text(
+		"from camas import Config, Task\n"
+		'check = Task(("python", "-c", "raise SystemExit(1)", "{paths}"))\n'
+		"_ = Config(default_task=check)\n"
+	)
+	outside = str(tmp_path.parent / "gone.py")
+	event = {"tool_calls": [{"tool_input": {"file_path": path}} for path in ("gone.py", outside)]}
+	monkeypatch.setattr("sys.stdin", io.StringIO(json.dumps(event)))
+	assert serve.gate_cli([]) == 0
+	assert "No task leaf covers gone.py" in json.loads(capsys.readouterr().out)["nothing_ran"]
+
+
+def test_the_rerun_of_a_hook_event_names_only_what_the_rerun_accepts(
+	tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+	_chdir_project(tmp_path, monkeypatch, "FIXME")
+	(tmp_path / "sample.py").write_text("FIXME")
+	write_files(tmp_path, "known.py")
+	track_files(tmp_path, "known.py")
+	(tmp_path / "known.py").unlink()
+	event = {"tool_calls": [{"tool_input": {"file_path": path}} for path in ("a.py", "known.py")]}
+	monkeypatch.setattr("sys.stdin", io.StringIO(json.dumps(event)))
+	assert serve.gate_cli([]) == 2
+	assert json.loads(capsys.readouterr().out)["rerun"]["paths"] == ["known.py"]
+
+
+def test_the_rerun_does_not_ask_git_again_about_typed_paths(
+	tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+	_chdir_project(tmp_path, monkeypatch, "FIXME")
+	(tmp_path / "sample.py").write_text("FIXME")
+	write_files(tmp_path, "gone.py")
+	track_files(tmp_path, "gone.py")
+	(tmp_path / "gone.py").unlink()
+	monkeypatch.setattr(serve, "deleted_files", None)
+	assert serve.gate_cli(["--paths", "gone.py"]) == 2
+	assert json.loads(capsys.readouterr().out)["rerun"]["paths"] == ["gone.py"]

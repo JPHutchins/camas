@@ -18,6 +18,7 @@ else:  # pragma: no cover
 
 from ..core import timings
 from ..core.budget import BudgetRun, NothingToRun, outcome_lines, plan_under, resolve_budget
+from ..core.changed import to_changed
 from ..core.execution import run
 from ..core.gate import strip_agent_only_pipes
 from ..core.hook_event import NO_EVENT, event_from_stdin, record_settled, record_settling
@@ -29,7 +30,7 @@ from ..core.matrix import (
 )
 from ..core.project import event_base, occupied, project_base, search_path
 from ..core.render import color_on, print_tree, render_tree_lines
-from ..core.scope import coverage_message, requested_but_unusable, to_changed, with_default_paths
+from ..core.scope import coverage_message, with_default_paths
 from ..core.task import did_you_mean
 from ..v0.command import NEVER_COMPOSES, surfaced_params
 from ..v0.config import Config
@@ -70,7 +71,7 @@ from .format import (
 	print_task_trees,
 )
 from .github_matrix import emit as emit_github_matrix
-from .hook import HookArgv, from_cwd, refuse_command, split_hook
+from .hook import HookArgv, refuse_command, split_hook
 from .init import write_starter_tasks_py
 from .params import reject_unknown_flags
 from .parser import build_parser, normalize_github_matrix, resolve_jobs
@@ -81,6 +82,7 @@ if TYPE_CHECKING:
 	import io
 	from collections.abc import Mapping, Sequence
 
+	from ..core.changed import ChangedPath
 	from ..core.completion import RunResult
 	from ..v0.command import Command
 	from ..v0.effect import Effect
@@ -112,7 +114,7 @@ def run_under(
 	source: TaskNode,
 	budget_s: float,
 	*,
-	changed: tuple[str, ...],
+	changed: tuple[ChangedPath, ...],
 	camas_dir: Path | None,
 	effects: Sequence[Effect[Any]],
 	jobs: int | None,
@@ -216,8 +218,12 @@ def _fix(
 	if not paths and stdin is not None and not stdin:
 		return 0
 	requested = paths or (stdin or ())
-	changed = to_changed(requested, base)
-	if requested_but_unusable(requested, changed):
+	try:
+		changed = to_changed(requested, base, source="typed" if paths else "event")
+	except ValueError as e:
+		print(f"camas mcp fix: --paths: {e}", file=sys.stderr)
+		return 2
+	if changed is None:
 		if dry_run:
 			print(coverage_message(requested))
 		return 0
@@ -507,12 +513,20 @@ def dispatch(state: TasksState, argv: list[str] | None = None) -> None:
 
 			passthrough: Final = () if isinstance(split, HookArgv) else split.passthrough
 			hook_paths: Final = (*extras, *split.paths) if isinstance(split, HookArgv) else ()
-			cli_changed: Final = to_changed(
-				(*(args.paths or ()), *from_cwd(hook_paths)),
-				source.parent if source is not None else Path.cwd(),
-			)
 			cli_expanded: Final = expand_matrix(resolved)
 			cli_requested: Final[tuple[str, ...]] = (*(args.paths or ()), *hook_paths)
+			try:
+				cli_changed: Final = to_changed(
+					cli_requested,
+					source.parent if source is not None else Path.cwd(),
+					start=Path.cwd(),
+				)
+			except ValueError as e:
+				print(
+					f"error: {'camas hook' if isinstance(split, HookArgv) else '--paths'}: {e}",
+					file=sys.stderr,
+				)
+				sys.exit(2)
 			try:
 				effects = resolve_effects(
 					args.effects,
@@ -526,7 +540,7 @@ def dispatch(state: TasksState, argv: list[str] | None = None) -> None:
 				print(f"error: --effects: {e}", file=sys.stderr)
 				sys.exit(2)
 
-			if requested_but_unusable(cli_requested, cli_changed):
+			if cli_changed is None:
 				print(coverage_message(cli_requested))
 				sys.exit(0)
 

@@ -37,6 +37,7 @@ from ..core.budget import (
 	resolve_budget,
 	summary_lines,
 )
+from ..core.changed import Deleted, deleted_files, path_of, to_changed
 from ..core.exclusive import exclusive
 from ..core.gate import GateOutcome, named_as_written, run_gate, settle, strip_agent_only_pipes
 from ..core.hook_event import (
@@ -56,7 +57,7 @@ from ..core.matrix import (
 )
 from ..core.project import event_base, occupied, project_base, search_path
 from ..core.render import render_tree_lines
-from ..core.scope import coverage_message, requested_but_unusable, to_changed
+from ..core.scope import coverage_message
 from ..core.task import did_you_mean, task_label
 from ..main.argv import parse_paths
 from ..main.command import command_name
@@ -122,6 +123,7 @@ if TYPE_CHECKING:
 	from collections.abc import Iterable, Mapping
 
 	from ..core.budget import BudgetSummary, OverBudget
+	from ..core.changed import ChangedPath
 	from ..v0.task import TaskNode
 	from .forward import Launch
 	from .route import Destination
@@ -499,7 +501,7 @@ def tools(
 				whose recorded estimate fits — mutating leaves (formatters) first, then the
 				read-only rest in parallel (a pipe kept whole for its untimed siblings runs its
 				over-budget stages too); omit task to budget the project default. For an ad-hoc
-				scoped run of any task, pass paths=[…] (changed files, like the CLI --paths): each
+				scoped run of any task, pass paths=[…] (changed files, from the project's folder): each
 				{paths} command is narrowed to the files it covers, and it combines with under
 				(scope first, then budget). Compact failures-first summary by default; dry_run=true
 				previews the fully-resolved plan without executing. Omit task entirely to run the
@@ -721,6 +723,19 @@ def leaf_color_of(config: Config | None) -> bool:
 	return (config if config is not None else Config()).leaf_color
 
 
+def changed_in(
+	session: Session, tool: ToolName, paths: Iterable[str]
+) -> tuple[ChangedPath, ...] | None:
+	"""
+	Raises:
+		ValueError: for a path that neither exists nor is known to git as deleted.
+	"""
+	try:
+		return to_changed(paths, base_for(session))
+	except ValueError as e:
+		raise ValueError(f"{tool.value}: paths: {e}") from e
+
+
 async def run_for(
 	session: Session,
 	tasks: Mapping[str, TaskNode],
@@ -735,16 +750,16 @@ async def run_for(
 		return await run_budget(session, tasks, config, req, req.under)
 	try:
 		name, node = resolve_run_node(tasks, req, config)
+		changed = changed_in(session, ToolName.RUN, req.paths)
 	except ValueError as e:
 		return error_result(str(e))
-	changed = to_changed(req.paths, base_for(session))
 	expanded = expand_matrix(node)
-	if requested_but_unusable(req.paths, changed):
+	if changed is None:
 		return nothing_covered_result(session, req.paths, reports_failures=req.reports_failures)
 	observed = timings.observed(session.camas_dir, expanded, changed)
 	scoped = named_as_written(observed)
 	if scoped is None:
-		return nothing_covered_result(session, req.paths, reports_failures=req.reports_failures)
+		return nothing_covered_result(session, changed, reports_failures=req.reports_failures)
 	args = tuple(req.args)
 	if req.dry_run:
 		plan = planned_for_agent(scoped, args)
@@ -801,7 +816,7 @@ def empty_run_response(*, reports_failures: bool = True) -> wire.RunResponse:
 
 
 def nothing_covered_result(
-	session: Session, paths: list[str], *, reports_failures: bool = True
+	session: Session, paths: Iterable[ChangedPath], *, reports_failures: bool = True
 ) -> types.CallToolResult:
 	return success(
 		with_warning(session, coverage_message(paths)),
@@ -875,10 +890,10 @@ async def run_budget(
 		if req.matrix_overrides:
 			source = override_matrix(source, {k: tuple(v) for k, v in req.matrix_overrides.items()})
 		require_filled_axes(source)
+		changed = changed_in(session, ToolName.RUN, req.paths)
 	except ValueError as e:
 		return error_result(str(e))
-	changed = to_changed(req.paths, base_for(session))
-	if requested_but_unusable(req.paths, changed):
+	if changed is None:
 		return nothing_covered_result(session, req.paths, reports_failures=req.reports_failures)
 	plan = plan_under(
 		expand_matrix(source),
@@ -1303,17 +1318,17 @@ async def gate_for(
 	try:
 		node = gate_source(tasks, config, req.task)
 		require_filled_axes(node)
+		changed = changed_in(session, ToolName.GATE, req.paths)
 	except ValueError as e:
 		return error_result(str(e))
-	changed = to_changed(req.paths, base_for(session))
 	rerun = wire.GateRerun(
 		root=str(base_for(session).resolve()),
 		task=req.task,
-		paths=changed,
+		paths=tuple(map(path_of, changed or ())),
 		under=req.under,
 		only_scoped_fixes=req.only_scoped_fixes,
 	)
-	if requested_but_unusable(req.paths, changed):
+	if changed is None:
 		nothing: Final = GateOutcome("green", None, None, None, coverage_message(req.paths))
 		resp = to_gate_response(nothing, None, rerun)
 		return success(with_warning(session, gate_text(resp)), resp, session.compat)
@@ -1378,14 +1393,14 @@ async def fix_for(
 			if config is not None
 			else None
 		)
+		changed = changed_in(session, ToolName.FIX, req.paths)
 	except ValueError as e:
 		return error_result(str(e))
 	prepared: timings.Observed | None = None
 	blocked = unsatisfiable_message(fix_node) if fix_node is not None else None
 	if fix_node is not None and blocked is None:
-		changed = to_changed(req.paths, base_for(session))
 		expanded = expand_matrix(strip_agent_only_pipes(fix_node))
-		if not requested_but_unusable(req.paths, changed):
+		if changed is not None:
 			keying = timings.observed(session.camas_dir, expanded, changed)
 			if keying.node is not None:
 				prepared = keying
@@ -1711,7 +1726,7 @@ def gate_project(args: GateArgs, event: HookEvent, base: Path) -> int:
 
 
 def gate_dry_run_text(
-	node: TaskNode, changed: tuple[str, ...], under: float | None, camas_dir: Path
+	node: TaskNode, changed: tuple[ChangedPath, ...], under: float | None, camas_dir: Path
 ) -> str:
 	expanded: Final = expand_matrix(node)
 	if under is None:
@@ -1752,8 +1767,12 @@ def run_gate_cli(
 		print(f"camas mcp gate: {e}", file=sys.stderr)
 		return 0 if args.nudge else 2
 	requested = args.paths or (event.changed or ())
-	changed = to_changed(requested, base)
-	if requested_but_unusable(requested, changed):
+	try:
+		changed = to_changed(requested, base, source="typed" if args.paths else "event")
+	except ValueError as e:
+		print(f"camas mcp gate: --paths: {e}", file=sys.stderr)
+		return 0 if args.nudge else 2
+	if changed is None:
 		print(coverage_message(requested))
 		return 0
 	camas_dir = (config if config is not None else Config()).camas_path(base)
@@ -1776,7 +1795,14 @@ def run_gate_cli(
 	record_gate(camas_dir, outcome)
 	budget = to_budget_report(outcome.budget) if outcome.budget is not None else None
 	rerun = wire.GateRerun(
-		root=str(base.resolve()), task=args.task, paths=changed, under=args.under
+		root=str(base.resolve()),
+		task=args.task,
+		paths=tuple(
+			path_of(c)
+			for c in changed
+			if args.paths or not isinstance(c, Deleted) or deleted_files(base.resolve() / c.path)
+		),
+		under=args.under,
 	)
 	resp = to_gate_response(outcome, budget, rerun)
 	if args.nudge:

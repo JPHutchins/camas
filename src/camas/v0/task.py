@@ -33,7 +33,8 @@ if TYPE_CHECKING:
 
 
 PathScope: TypeAlias = "Callable[[tuple[str, ...]], tuple[str, ...]]"
-"""Maps the changed paths to the arguments at `{paths}`; called with `()` on a full run,
+"""Maps the changed paths, deleted ones included, to the arguments at `{paths}`, which leave
+the deleted ones out; called with `()` on a full run,
 and returning `()` on a scoped run skips the leaf."""
 
 

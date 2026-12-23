@@ -4,13 +4,12 @@
 from __future__ import annotations
 
 import sys
-from pathlib import Path
 from typing import TYPE_CHECKING, NamedTuple, NoReturn
 
 from .argv import SplitArgv, split_passthrough
 
 if TYPE_CHECKING:
-	from collections.abc import Iterable, Sequence
+	from collections.abc import Sequence
 
 
 class HookArgv(NamedTuple):
@@ -35,11 +34,3 @@ def split_hook(argv: Sequence[str]) -> HookArgv | SplitArgv:
 def refuse_command(name: str) -> NoReturn:
 	print(f"error: {name!r} is a Command: camas hook runs only tasks", file=sys.stderr)
 	sys.exit(2)
-
-
-def from_cwd(paths: Iterable[str]) -> tuple[str, ...]:
-	"""
-	>>> from_cwd(["a.py", " "]) == (str(Path.cwd() / "a.py"),)
-	True
-	"""
-	return tuple(str(Path.cwd() / path) for path in paths if path.strip())
