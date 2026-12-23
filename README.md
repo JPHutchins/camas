@@ -2523,14 +2523,16 @@ recursively. Two tasks are flagged: the default (what the developer runs while
 working) and the github default — the exact task this project's CI runs,
 declared via Config(github_task=...) (camas is the single definition shared by
 local and CI), so running it locally before you commit or push reproduces
-CI; github_default is null when the project declares no github_task (camas
-never infers it from CI workflow files). run_default names the task a no-task
-camas_run resolves (agent default, else check, else the github or default
-task). Tasks whose leaves have been timed also
-carry an estimated duration and their slowest leaf, so you can pick a quick task
-for the inner loop and the thorough one before committing. Use this first to
-discover valid task names for camas_run; it is the source of truth. Read-only;
-runs nothing.
+CI. A nested project in a task can run other tasks here than in CI or in a no-task
+camas_run; `warnings` tells when the CI task isn't exactly what CI runs.
+github_default is null when the project declares no github_task (camas never infers
+it from CI workflow files). run_default names the task a no-task camas_run resolves
+(agent default, else check, else the github or default task). Any of the three is
+null when no variable holds its task. Tasks whose leaves have been timed also carry
+an estimated duration and their slowest leaf, so you can pick a quick task for the
+inner loop and the thorough one before committing.
+Use this first to discover valid task names for camas_run; it is the source of
+truth. Read-only; runs nothing.
 
 #### `camas_run`
 
@@ -2553,8 +2555,9 @@ scoped run of any task, pass paths=[…] (changed files, from the project's fold
 {paths} command is narrowed to the files it covers, and it combines with under
 (scope first, then budget). Compact failures-first summary by default; dry_run=true
 previews the fully-resolved plan without executing. Omit task entirely to run the
-project's configured default. A non-zero result means a task failed — a normal
-result, not a tool error.
+project's configured default, or pass as_github=true to run what a bare `camas`
+runs in CI, nested projects included. A non-zero result means a task failed — a
+normal result, not a tool error.
 
 #### `camas_check`
 

@@ -226,7 +226,7 @@ def test_an_outer_command_takes_an_inner_version_by_the_collision_path(
 
 async def test_camas_list_and_camas_command_use_the_surfaced_params(tmp_path: Path) -> None:
 	state = _loaded({"ship": SHIP})
-	listed = to_list_response({}, None, commands=state.commands)
+	listed = to_list_response({}, commands=state.commands)
 	assert [p.name for p in listed.commands[0].params] == ["chip"]
 	session = Session(state._replace(source=tmp_path / "tasks.py"), tmp_path, Compat(False))
 	result = await serve.call(session, "camas_command", {"name": "ship", "params": {"bogus": "1"}})
@@ -390,8 +390,8 @@ def test_a_missing_value_leaves_a_declared_placeholder_literal() -> None:
 def test_camas_list_previews_a_nested_command_like_a_flat_one() -> None:
 	nested = _loaded({"ship": Command(Command("probe-rs run", cwd="fw"))})
 	flat = _loaded({"ship": Command("probe-rs run", cwd="fw")})
-	assert to_list_response({}, None, commands=nested.commands) == to_list_response(
-		{}, None, commands=flat.commands
+	assert to_list_response({}, commands=nested.commands) == to_list_response(
+		{}, commands=flat.commands
 	)
 	assert format_command_listing(nested.commands, color=False) == format_command_listing(
 		flat.commands, color=False

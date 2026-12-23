@@ -135,8 +135,8 @@ def anonymous_config_field_warnings(scope: Mapping[str, object]) -> tuple[str, .
 	)
 	fields = base_fields + agent_fields
 	return tuple(
-		f"Config.{field} is an anonymous {type(node).__name__} — bind it to a variable (or pass "
-		"name=) so camas_list can name it; an unnamed inline composite reports as null, and "
+		f"Config.{field} is an anonymous {type(node).__name__} — bind it to a variable so "
+		"camas_list can name it; an unnamed inline composite reports as null, and "
 		"camas_run and the pre-push hook resolve tasks by name"
 		for field, node in fields
 		if isinstance(node, Group) and node.name is None and id(node) not in bound_ids

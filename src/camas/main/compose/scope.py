@@ -44,6 +44,7 @@ from ..tasks import (
 )
 from .errors import ProjectLoadError
 from .modules import evict_project_modules
+from .names import config_names
 from .rebase import rebase_command, rebase_tree
 
 if TYPE_CHECKING:
@@ -275,7 +276,11 @@ def _compose_scope(
 	merged_commands: Final = {**own.commands, **command_namespaces}
 	reject_reserved_names({**merged, **merged_commands})
 	reject_reserved_params(merged_commands)
-	return own._replace(tasks=merged, commands=merged_commands)
+	return own._replace(
+		tasks=merged,
+		commands=merged_commands,
+		config_names=config_names(scope, merged, lambda marker: child_view(marker)[1].config_names),
+	)
 
 
 def load_scope(path: Path, *, seen: frozenset[Path] = frozenset()) -> LoadOk:

@@ -397,7 +397,7 @@ def dispatch(state: TasksState, argv: list[str] | None = None) -> None:
 				print_task_summary_listing(
 					tasks,
 					source,
-					default_task_name=default_node.name if default_node is not None else None,
+					default_task_name=state.config_names.bare(github=in_github),
 					camas_dir=camas_dir,
 				)
 				if commands:

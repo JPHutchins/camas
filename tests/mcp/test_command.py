@@ -257,7 +257,7 @@ async def test_camas_command_param_refusals_name_the_param(tmp_path: Path) -> No
 def test_camas_list_reports_command_params(tmp_path: Path) -> None:
 	session = _params_session(tmp_path)
 	assert isinstance(session.project, LoadOk)
-	listed = to_list_response({}, None, {}, expand=False, commands=session.project.commands)
+	listed = to_list_response({}, expand=False, commands=session.project.commands)
 	assert [info.model_dump() for info in listed.commands[0].params] == [
 		{
 			"name": "chip",
