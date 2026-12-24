@@ -129,11 +129,18 @@ def test_list_response_markers() -> None:
 def test_list_response_github_default_schema_description() -> None:
 	description = ListResponse.model_json_schema()["properties"]["github_default"]["description"]
 	assert "Config(github_task" in description
+	assert "nested project" in description
+
+
+def test_list_response_warnings_schema_description() -> None:
+	description = ListResponse.model_json_schema()["properties"]["warnings"]["description"]
+	assert "github_default" in description
 
 
 def test_list_response_run_default_schema_description() -> None:
 	description = ListResponse.model_json_schema()["properties"]["run_default"]["description"]
 	assert "no-task camas_run" in description
+	assert "nested project" in description
 
 
 def test_check_response_defaults_and_rejects_bad_status() -> None:

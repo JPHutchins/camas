@@ -1021,6 +1021,7 @@ def test_dispatch_check_warns_on_anonymous_config_composite(
 	err = capsys.readouterr().err
 	assert "Config.github_task" in err
 	assert "anonymous" in err
+	assert "name=" not in err
 
 
 def test_dispatch_check_with_load_error_runs_report_eval_error(

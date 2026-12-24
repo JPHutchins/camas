@@ -10,6 +10,7 @@ from ..core.gate import strip_agent_only_pipes
 from ..core.matrix import declared_variants, expand_matrix, overridable_axes
 from ..core.timings import estimate
 from ..main.expression import to_expression
+from ..main.state import UNCONFIGURED
 from ..v0.command import Required, surfaced_params
 from . import wire
 
@@ -17,22 +18,22 @@ if TYPE_CHECKING:
 	from collections.abc import Mapping
 
 	from ..core.timings import CacheKey, Estimate, TaskTiming
+	from ..main.state import ConfigNames, NamedTask
 	from ..v0.command import AnyParam, Command
-	from ..v0.config import Config
 	from ..v0.task import TaskNode
 
 
 def to_list_response(
 	tasks: Mapping[str, TaskNode],
-	config: Config | None,
+	names: ConfigNames = UNCONFIGURED,
 	timings: Mapping[CacheKey, TaskTiming] = {},
 	*,
 	expand: bool = False,
 	commands: Mapping[str, Command] = {},
 ) -> wire.ListResponse:
-	default = task_name(config.default_task) if config is not None else None
-	github_default = task_name(config.github_task) if config is not None else None
-	run_default = task_name(config.run_default()) if config is not None else None
+	default = task_name(names.default)
+	github_default = task_name(names.github)
+	run_default = task_name(names.run_default)
 	return wire.ListResponse(
 		tasks=tuple(
 			task_info(
@@ -59,11 +60,24 @@ def to_list_response(
 		default=default,
 		github_default=github_default,
 		run_default=run_default,
+		warnings=ci_warnings(names.github or names.default),
 	)
 
 
-def task_name(node: TaskNode | None) -> str | None:
-	return node.name if node is not None else None
+def task_name(task: NamedTask | None) -> str | None:
+	return None if task is None else task.name
+
+
+def ci_warnings(ci_task: NamedTask | None) -> tuple[str, ...]:
+	return (
+		(
+			f"In CI, a bare `camas` runs {ci_task.name or 'a task without a name'}, which contains "
+			"a nested project. That project can run other tasks here than in CI. To run the "
+			"same tasks as there, call camas_run(as_github=true)",
+		)
+		if ci_task is not None and ci_task.nested
+		else ()
+	)
 
 
 def task_info(

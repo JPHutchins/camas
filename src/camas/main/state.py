@@ -15,6 +15,34 @@ if TYPE_CHECKING:
 	from ..v0.task import TaskNode
 
 
+class NamedTask(NamedTuple):
+	name: str | None
+	"""What `camas_run` takes for the task; `None` when no variable holds it."""
+	nested: bool
+	"""Whether the task contains a `Project`."""
+
+
+class ConfigNames(NamedTuple):
+	"""The tasks of `Config` by name; `None` for one that isn't configured."""
+
+	default: NamedTask | None = None
+	github: NamedTask | None = None
+	check: NamedTask | None = None
+	run_default: NamedTask | None = None
+
+	def bare(self, *, github: bool) -> str | None:
+		"""
+		>>> names = ConfigNames(NamedTask("all", nested=False), NamedTask(None, nested=True))
+		>>> names.bare(github=False), names.bare(github=True)
+		('all', None)
+		"""
+		task = (self.github or self.default) if github else self.default
+		return None if task is None else task.name
+
+
+UNCONFIGURED: Final = ConfigNames()
+
+
 class LoadOk(NamedTuple):
 	tasks: Mapping[str, TaskNode]
 	source: Path | None
@@ -22,6 +50,7 @@ class LoadOk(NamedTuple):
 	config: Config | None = None
 	naming_warnings: tuple[str, ...] = ()
 	commands: Mapping[str, Command] = MappingProxyType({})
+	config_names: ConfigNames = UNCONFIGURED
 
 
 class LoadErr(NamedTuple):

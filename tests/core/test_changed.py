@@ -10,7 +10,7 @@ from typing import TYPE_CHECKING
 import pytest
 
 from camas import Parallel, Task, by_suffix
-from camas.core.changed import Deleted, files_in, to_changed
+from camas.core.changed import Deleted, File, files_in, to_changed
 from camas.core.matrix import expand_matrix
 from camas.core.scope import files_kept, scoped_leaves
 from camas.core.timings import TaskTiming, estimate, observed
@@ -292,7 +292,7 @@ def test_git_knows_what_was_deleted(repository: Path) -> None:
 	git(repository, "add", "staged.py")
 	(repository / "staged.py").unlink()
 	assert repr(to_changed(["gone.py", "old", "staged.py"], repository)) == repr(
-		(Deleted("gone.py"), Deleted("old/e.py"), Deleted("staged.py"))
+		tuple(Deleted(path, repository) for path in ("gone.py", "old/e.py", "staged.py"))
 	)
 
 
@@ -301,7 +301,9 @@ def test_a_file_deleted_from_a_nested_repository_is_deleted(repository: Path) ->
 	write_files(nested, "a.py")
 	track_files(nested, ".")
 	(nested / "a.py").unlink()
-	assert repr(to_changed(["libs/sub/a.py"], repository)) == repr((Deleted("libs/sub/a.py"),))
+	assert repr(to_changed(["libs/sub/a.py"], repository)) == repr(
+		(Deleted("libs/sub/a.py", repository),)
+	)
 
 
 def test_a_deletion_is_no_full_run_for_a_subproject(repository: Path) -> None:
@@ -321,7 +323,9 @@ def test_a_deletion_runs_a_scope_that_names_another_target(repository: Path) -> 
 
 def test_a_deleted_file_outside_the_project_is_left_out(repository: Path) -> None:
 	(repository / "gone.py").unlink()
-	assert to_changed(["../gone.py", "app/c.ts"], repository / "web") == ("app/c.ts",)
+	assert to_changed(["../gone.py", "app/c.ts"], repository / "web") == (
+		File("app/c.ts", repository / "web"),
+	)
 	assert to_changed(["../gone.py"], repository / "web") is None
 
 
@@ -331,7 +335,7 @@ def test_a_deleted_name_can_look_like_pathspec_magic(repository: Path) -> None:
 	git(repository, "add", ".")
 	git(repository, "commit", "-m", "x")
 	git(repository, "rm", "./:x.py")
-	assert repr(to_changed([":x.py"], repository)) == repr((Deleted(":x.py"),))
+	assert repr(to_changed([":x.py"], repository)) == repr((Deleted(":x.py", repository),))
 
 
 def test_a_path_that_is_too_long_is_missing(tmp_path: Path) -> None:
@@ -342,17 +346,21 @@ def test_a_path_that_is_too_long_is_missing(tmp_path: Path) -> None:
 @pytest.mark.skipif(sys.platform == "win32", reason="needs a privilege on Windows")
 def test_a_link_without_a_target_counts_as_changed(project: Path) -> None:
 	(project / "link").symlink_to("nowhere")
-	assert repr(to_changed(["link", "src/a.py"], project)) == repr((Deleted("link"), "src/a.py"))
+	assert repr(to_changed(["link", "src/a.py"], project)) == repr(
+		(Deleted("link", project), File("src/a.py", project))
+	)
 
 
 @pytest.mark.skipif(sys.platform == "win32", reason="needs a privilege on Windows")
 def test_a_link_to_itself_counts_as_changed(project: Path) -> None:
 	(project / "loop").symlink_to("loop")
-	assert repr(to_changed(["loop"], project)) == repr((Deleted("loop"),))
+	assert repr(to_changed(["loop"], project)) == repr((Deleted("loop", project),))
 
 
 def test_a_folder_in_a_hook_event_is_no_edit(project: Path) -> None:
-	assert to_changed([".", "src", "src/a.py"], project, source="event") == ("src/a.py",)
+	assert to_changed([".", "src", "src/a.py"], project, source="event") == (
+		File("src/a.py", project),
+	)
 	assert to_changed([str(project)], project, source="event") is None
 
 

@@ -169,6 +169,14 @@ NO_RUN_DEFAULT_MSG: Final = (
 	"Config(default_task=…), Config(github_task=…), or "
 	"Config(agent=Claude(fix=…, default=…))."
 )
+NO_CI_TASK_MSG: Final = (
+	"camas_run: 'as_github' has no task to run: set what CI runs in tasks.py — "
+	"Config(github_task=…) or Config(default_task=…)."
+)
+AS_GITHUB_WITH_TASK_MSG: Final = (
+	"camas_run: 'as_github' cannot be combined with 'task': it runs the task that a bare `camas` "
+	"runs in CI, so leave out one of them"
+)
 
 
 class Compat(NamedTuple):
@@ -473,14 +481,16 @@ def tools(
 				working) and the github default — the exact task this project's CI runs,
 				declared via Config(github_task=...) (camas is the single definition shared by
 				local and CI), so running it locally before you commit or push reproduces
-				CI; github_default is null when the project declares no github_task (camas
-				never infers it from CI workflow files). run_default names the task a no-task
-				camas_run resolves (agent default, else check, else the github or default
-				task). Tasks whose leaves have been timed also
-				carry an estimated duration and their slowest leaf, so you can pick a quick task
-				for the inner loop and the thorough one before committing. Use this first to
-				discover valid task names for camas_run; it is the source of truth. Read-only;
-				runs nothing.
+				CI. A nested project in a task can run other tasks here than in CI or in a no-task
+				camas_run; `warnings` tells when the CI task isn't exactly what CI runs.
+				github_default is null when the project declares no github_task (camas never infers
+				it from CI workflow files). run_default names the task a no-task camas_run resolves
+				(agent default, else check, else the github or default task). Any of the three is
+				null when no variable holds its task. Tasks whose leaves have been timed also carry
+				an estimated duration and their slowest leaf, so you can pick a quick task for the
+				inner loop and the thorough one before committing.
+				Use this first to discover valid task names for camas_run; it is the source of
+				truth. Read-only; runs nothing.
 			""").strip(),
 			input_schema=wire.ListRequest.model_json_schema(),
 			output_model=wire.ListResponse,
@@ -510,8 +520,9 @@ def tools(
 				{paths} command is narrowed to the files it covers, and it combines with under
 				(scope first, then budget). Compact failures-first summary by default; dry_run=true
 				previews the fully-resolved plan without executing. Omit task entirely to run the
-				project's configured default. A non-zero result means a task failed — a normal
-				result, not a tool error.
+				project's configured default, or pass as_github=true to run what a bare `camas`
+				runs in CI, nested projects included. A non-zero result means a task failed — a
+				normal result, not a tool error.
 			""").strip(),
 			input_schema=wire.run_input_schema(task_names),
 			output_model=wire.RunResponse,
@@ -662,10 +673,10 @@ def list_call(session: Session, arguments: dict[str, Any]) -> types.CallToolResu
 	match session.project:
 		case LoadErr(source=source, exception=exception):
 			return error_result(load_error_hint(session, source, exception))
-		case LoadOk(tasks=tasks, config=config, commands=commands):
+		case LoadOk(tasks=tasks, config_names=names, commands=commands):
 			resp = to_list_response(
 				tasks,
-				config,
+				names,
 				timings.load(session.camas_dir),
 				expand=req.expand_matrix,
 				commands=commands,
@@ -865,13 +876,7 @@ def require_filled_axes(node: TaskNode) -> None:
 def resolve_run_node(
 	tasks: Mapping[str, TaskNode], req: wire.RunRequest, config: Config | None = None
 ) -> tuple[str, TaskNode]:
-	if req.task is None:
-		default = config.run_default() if config is not None else None
-		if default is None:
-			raise ValueError(NO_RUN_DEFAULT_MSG)
-		name, node = default.name or "default task", default
-	else:
-		name, node = req.task, require_task(tasks, req.task)
+	name, node = run_source(tasks, config, req)
 	if req.matrix_overrides:
 		node = override_matrix(node, {k: tuple(v) for k, v in req.matrix_overrides.items()})
 	if req.args and not isinstance(node, Task):
@@ -890,8 +895,7 @@ async def run_budget(
 	if req.args:
 		return error_result("camas_run: 'args' (passthrough) cannot be combined with 'under'")
 	try:
-		source = budget_source(tasks, config, req.task)
-		label = req.task or source.name or "default task"
+		label, source = run_source(tasks, config, req)
 		if req.matrix_overrides:
 			source = override_matrix(source, {k: tuple(v) for k, v in req.matrix_overrides.items()})
 		require_filled_axes(source)
@@ -972,15 +976,22 @@ async def execute_budgeted(
 	)
 
 
-def budget_source(
-	tasks: Mapping[str, TaskNode], config: Config | None, task: str | None
-) -> TaskNode:
-	if task is not None:
-		return require_task(tasks, task)
-	default = config.run_default() if config is not None else None
+def run_source(
+	tasks: Mapping[str, TaskNode], config: Config | None, req: wire.RunRequest
+) -> tuple[str, TaskNode]:
+	if req.task is not None:
+		if req.as_github:
+			raise ValueError(AS_GITHUB_WITH_TASK_MSG)
+		return req.task, require_task(tasks, req.task)
+	if req.as_github:
+		ci_task: Final = None if config is None else config.bare_task(github=True)
+		if ci_task is None:
+			raise ValueError(NO_CI_TASK_MSG)
+		return ci_task.name or "CI task", ci_task
+	default: Final = None if config is None else config.run_default()
 	if default is None:
 		raise ValueError(NO_RUN_DEFAULT_MSG)
-	return default
+	return default.name or "default task", default
 
 
 def gate_source(tasks: Mapping[str, TaskNode], config: Config | None, task: str | None) -> TaskNode:
@@ -1060,12 +1071,13 @@ def list_text(resp: wire.ListResponse, *, expand_matrix: bool) -> str:
 	lines = [f"{len(resp.tasks)} task(s) defined. Call camas_run with one of these names."]
 	if resp.default is not None:
 		lines.append(f"default (developer's task): {resp.default}")
-	if resp.github_default is not None:
+	if resp.github_default is not None and not resp.warnings:
 		lines.append(
 			f"github default (exactly what CI runs; run before committing/pushing): "
 			f"{resp.github_default}. A bare `camas` runs it under GitHub Actions, so a CI "
 			f"step is just `camas` — naming the task there is redundant."
 		)
+	lines.extend(resp.warnings)
 	if resp.run_default is not None and resp.run_default != resp.default:
 		lines.append(f"no-task camas_run runs: {resp.run_default}")
 	lines.append("")

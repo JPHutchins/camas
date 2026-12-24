@@ -39,7 +39,7 @@ from .format import (
 	task_summary,
 )
 from .github_matrix import SHAPE_NAMES
-from .state import EMPTY_STATE, LoadErr, LoadOk, TasksState
+from .state import EMPTY_STATE, UNCONFIGURED, ConfigNames, LoadErr, LoadOk, TasksState
 
 if TYPE_CHECKING:
 	from collections.abc import Mapping, Sequence
@@ -69,10 +69,14 @@ def effects_help(config: Config, *, github: bool, line_output: bool = False) -> 
 	)
 
 
-def positional_help(config: Config, *, github: bool, color: bool = False) -> str:
+def positional_help(
+	config: Config, names: ConfigNames = UNCONFIGURED, *, github: bool, color: bool = False
+) -> str:
 	"""
 	>>> from camas import Task
-	>>> positional_help(Config(default_task=Task("echo hi", name="greet")), github=False)
+	>>> from camas.main.state import NamedTask
+	>>> names = ConfigNames(default=NamedTask("greet", nested=False))
+	>>> positional_help(Config(default_task=Task("echo hi", name="hi")), names, github=False)
 	"name of a defined task, a camas expression, 'hook TASK [PATH...]', or 'mcp' (trailing '-- ARGS' append to a Task's command); with no argument, runs greet"
 	>>> positional_help(Config(), github=False)
 	"name of a defined task, a camas expression, 'hook TASK [PATH...]', or 'mcp' (trailing '-- ARGS' append to a Task's command)"
@@ -82,7 +86,7 @@ def positional_help(config: Config, *, github: bool, color: bool = False) -> str
 	if bare is None:
 		return base
 	label = (
-		maybe_color(bare.name, BOLD_CYAN, color)
+		maybe_color(names.bare(github=github) or bare.name, BOLD_CYAN, color)
 		if bare.name is not None
 		else task_summary(bare, frozenset())
 	)
@@ -162,7 +166,6 @@ class CamasArgumentParser(argparse.ArgumentParser):
 		)
 		github = os.environ.get("GITHUB_ACTIONS") == "true"
 		line_output = wants_line_output()
-		bare = config.bare_task(github=github)
 		sections = [super().format_help().rstrip()]
 		match self.state:
 			case LoadOk(tasks=tasks, source=source) if tasks:
@@ -171,7 +174,7 @@ class CamasArgumentParser(argparse.ArgumentParser):
 						tasks,
 						source,
 						color=color,
-						default_task_name=bare.name if bare is not None else None,
+						default_task_name=self.state.config_names.bare(github=github),
 						camas_dir=config.camas_path(source.parent) if source is not None else None,
 					)
 				)
@@ -242,7 +245,12 @@ def build_parser(
 		"expression",
 		nargs="?",
 		metavar=expression_metavar(tasks_for_metavar),
-		help=positional_help(config, github=github, color=color_on()),
+		help=positional_help(
+			config,
+			state.config_names if isinstance(state, LoadOk) else UNCONFIGURED,
+			github=github,
+			color=color_on(),
+		),
 	)
 	if camas_version:
 		parser.add_argument(

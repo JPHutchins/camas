@@ -18,7 +18,8 @@ from camas.core import timings
 from camas.core.completion import RunResult, TaskResult
 from camas.core.leaf_log import write_logs
 from camas.main.check import CheckerErr, CheckerNotFound, CheckerOk
-from camas.main.state import LoadErr, LoadOk
+from camas.main.compose.names import config_names
+from camas.main.state import ConfigNames, LoadErr, LoadOk
 from camas.mcp import run_dirs, serve, wire
 from camas.mcp.catalog import to_list_response
 from camas.mcp.serve import Compat, Session
@@ -37,7 +38,13 @@ if TYPE_CHECKING:
 def _session(
 	tasks: dict[str, TaskNode], config: Config | None, base: Path, *, rich: bool = False
 ) -> Session:
-	state = LoadOk(tasks=tasks, source=base / "tasks.py", scope_effects={}, config=config)
+	state = LoadOk(
+		tasks=tasks,
+		source=base / "tasks.py",
+		scope_effects={},
+		config=config,
+		config_names=config_names({**tasks, "_": config}, tasks, lambda _: ConfigNames()),
+	)
 	return Session(state, base, Compat(emit_structured=rich))
 
 
@@ -206,6 +213,10 @@ def test_list_tool_description_declares_github_default() -> None:
 	assert tool_list.description is not None
 	assert "Config(github_task" in tool_list.description
 	assert "null" in tool_list.description
+	assert "nested project" in tool_list.description
+	assert "`warnings` tells when the CI task isn't exactly what CI runs" in " ".join(
+		tool_list.description.split()
+	)
 
 
 def test_no_tool_description_ships_indentation() -> None:
@@ -2189,7 +2200,7 @@ def test_list_reports_variants_beside_the_axes(tmp_path: Path) -> None:
 		matrix={"PROFILE": ("debug",)},
 		name="port",
 	)
-	resp = to_list_response({"port": coupled}, None)
+	resp = to_list_response({"port": coupled})
 	info = next(t for t in resp.tasks if t.name == "port")
 	assert info.variants == [
 		{"target": "wasm", "tool": "emcc"},

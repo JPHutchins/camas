@@ -28,12 +28,18 @@ class Folder(NamedTuple):
 	root: Path | None = None
 
 
+class File(NamedTuple):
+	path: str
+	root: Path
+
+
 class Deleted(NamedTuple):
 	path: str
+	root: Path | None = None
 
 
-ChangedPath: TypeAlias = str | Folder | Deleted
-"""A `str` is a file that exists."""
+ChangedPath: TypeAlias = str | File | Folder | Deleted
+"""A `str` is a file whose project isn't known."""
 
 
 def to_changed(
@@ -51,8 +57,9 @@ def to_changed(
 	>>> import tempfile
 	>>> d = Path(tempfile.mkdtemp()); (d / "src").mkdir()
 	>>> _ = (d / "src" / "a.py").write_text(""); _ = (d / "b.py").write_text("")
-	>>> to_changed([str(d / "src" / "a.py"), "b.py", tempfile.mkdtemp()], d)
-	('src/a.py', 'b.py')
+	>>> found = to_changed([str(d / "src" / "a.py"), "b.py", tempfile.mkdtemp()], d)
+	>>> found == (File("src/a.py", d.resolve()), File("b.py", d.resolve()))
+	True
 	>>> to_changed(["src"], d) == (Folder("src", ("src/a.py",), d.resolve()),)
 	True
 	>>> to_changed([], d), to_changed(["b.py", "."], d), to_changed([".."], d)
@@ -102,11 +109,15 @@ def changed_at(
 		if path == root or not path.is_relative_to(root) or (source == "event" and path.is_dir()):
 			return ()
 		inside: Final = path.relative_to(root).as_posix()
-		return (Folder(inside, files_in(root, inside), root) if path.is_dir() else inside,)
+		return (
+			Folder(inside, files_in(root, inside), root) if path.is_dir() else File(inside, root),
+		)
 	gone: Final = (path,) if source == "event" or os.path.lexists(path) else deleted_files(path)
 	return (
 		tuple(
-			Deleted(file.relative_to(root).as_posix()) for file in gone if file.is_relative_to(root)
+			Deleted(file.relative_to(root).as_posix(), root)
+			for file in gone
+			if file.is_relative_to(root)
 		)
 		if gone
 		else None
@@ -203,7 +214,7 @@ def path_of(changed: ChangedPath) -> str:
 	match changed:
 		case str():
 			return changed
-		case Folder(path=path) | Deleted(path=path):
+		case File(path=path) | Folder(path=path) | Deleted(path=path):
 			return path
 		case _:
 			assert_never(changed)
@@ -250,7 +261,7 @@ def folders_narrowed_to(
 					if within(inside, path)
 					else ()
 				)
-			case str() | Deleted():
+			case str() | File() | Deleted():
 				return (entry,)
 			case _:
 				assert_never(entry)

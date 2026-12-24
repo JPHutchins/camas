@@ -602,10 +602,12 @@ def test_write_mcp_json_writes_file_despite_camas_dir_error(
 	def _raise_oserror(_dir: object) -> None:
 		raise OSError("disk full")
 
-	monkeypatch.setattr("camas.mcp.scaffold.ensure_camas_dir", _raise_oserror)
+	monkeypatch.setattr("camas.mcp.camas_dirs.ensure_camas_dir", _raise_oserror)
 	assert write_mcp_json([]) == 0
 	assert (tmp_path / ".mcp.json").exists()
-	assert "warning" in capsys.readouterr().err
+	captured = capsys.readouterr()
+	assert "warning" in captured.err
+	assert "created" not in captured.out
 
 
 def test_write_hooks_writes_settings_json(

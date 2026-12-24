@@ -220,11 +220,11 @@ def files_kept(task: Task, changed: tuple[ChangedPath, ...]) -> frozenset[str]:
 
 def _resolve_leaf(task: Task, changed: tuple[ChangedPath, ...]) -> Task | None:
 	posix = tuple(c.replace("\\", "/") if isinstance(c, str) else c for c in changed)
-	if posix and task.when is not None and not _when_matches(task.when, posix):
+	located: Final = in_the_project(task, posix)
+	if posix and located.when is not None and not _when_matches(located.when, posix):
 		return None
 	if not takes_paths(task):
 		return task
-	located: Final = in_the_project(task, posix)
 	reachable: Final = _reachable(located, posix)
 	parts = (
 		_parts(task.paths if task.paths is not None else ".", reachable, located.cwd)

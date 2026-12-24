@@ -226,14 +226,16 @@ class ListResponse(BaseModel):
 		default=None,
 		description=(
 			"The task declared as Config(default_task=...) — what the bare CLI runs while the "
-			"developer works; null when no default_task is set."
+			"developer works; null when no default_task is set or no variable holds it."
 		),
 	)
 	github_default: str | None = Field(
 		default=None,
 		description=(
 			"The task declared as Config(github_task=...) — what this project's CI runs; null "
-			"when no github_task is set. Declarative: camas never infers it from CI workflow files."
+			"when no github_task is set or no variable holds it. Declarative: camas never infers it "
+			"from CI workflow files. A nested project in it can run other tasks in CI than in "
+			"camas_run with this name."
 		),
 	)
 	run_default: str | None = Field(
@@ -241,8 +243,14 @@ class ListResponse(BaseModel):
 		description=(
 			"The task a no-task camas_run runs — resolved as Claude default, else Claude check, "
 			"else github_task, else default_task; null when nothing in the chain is configured "
-			"or the resolved task is unnamed."
+			"or no variable holds the resolved task. With a nested project in it, camas_run without a "
+			"task can run other tasks than with this name."
 		),
+	)
+	warnings: tuple[str, ...] = Field(
+		default=(),
+		description="How a run of the CI task here can differ from CI, also when github_default "
+		"is null, and how to run the same tasks as there.",
 	)
 
 
@@ -333,6 +341,12 @@ class RunRequest(BaseModel):
 		default=None,
 		description="Task name to run — one of the names returned by camas_list. Omit to "
 		"run the project's configured default task (also honored by 'under' and 'dry_run').",
+	)
+	as_github: bool = Field(
+		default=False,
+		description="Run what a bare `camas` runs in CI, with the tasks that nested projects run "
+		"there. Not with 'task'. GITHUB_ACTIONS isn't set: a tool or a tasks.py that looks for it "
+		"behaves as it does locally.",
 	)
 	paths: list[str] = Field(
 		default_factory=list,

@@ -135,8 +135,8 @@ def anonymous_config_field_warnings(scope: Mapping[str, object]) -> tuple[str, .
 	)
 	fields = base_fields + agent_fields
 	return tuple(
-		f"Config.{field} is an anonymous {type(node).__name__} — bind it to a variable (or pass "
-		"name=) so camas_list can name it; an unnamed inline composite reports as null, and "
+		f"Config.{field} is an anonymous {type(node).__name__} — bind it to a variable so "
+		"camas_list can name it; an unnamed inline composite reports as null, and "
 		"camas_run and the pre-push hook resolve tasks by name"
 		for field, node in fields
 		if isinstance(node, Group) and node.name is None and id(node) not in bound_ids
@@ -281,7 +281,10 @@ def bound_name_promoter(bindings: Mapping[str, TaskNode]) -> Callable[[TaskNode]
 				return source
 			case Group() as group:
 				reject_refs(group)
-				return rebuilt(group, *(promote(ch) for ch in group.tasks))
+				children = tuple(map(promote, group.tasks))
+				if all(new is old for new, old in zip(children, group.tasks, strict=True)):
+					return group
+				return rebuilt(group, *children)
 			case _:
 				assert_never(source)
 
@@ -308,25 +311,16 @@ def name_scope_config(scope: Mapping[str, object]) -> Config | None:
 		names = ", ".join(sorted(name for name, _ in configs))
 		raise ValueError(f"multiple Config instances defined ({names}); expected at most one")
 	config: Final = configs[0][1]
-	promoted: Final = name_scope_bindings(scope)
-	name_by_id: Final = {
-		id(val): name
-		for name, val in scope.items()
-		if not name.startswith("_") and isinstance(val, Task | Sequential | Parallel | Pipe)
-	}
-
-	def promote_required(node: TaskNode) -> TaskNode:
-		name = name_by_id.get(id(node))
-		return promoted[name] if name is not None else node
+	promote: Final = bound_name_promoter(scope_task_bindings(scope))
 
 	def promote_field(node: TaskNode | None) -> TaskNode | None:
-		return None if node is None else promote_required(node)
+		return None if node is None else promote(node)
 
 	def promote_agent(agent: Agent | None) -> Agent | None:
 		if agent is None:
 			return None
 		return agent._replace(
-			fix=promote_required(agent.fix),
+			fix=promote(agent.fix),
 			check=promote_field(agent.check),
 			default=promote_field(agent.default),
 		)

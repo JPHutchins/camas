@@ -12,11 +12,13 @@ from typing import TYPE_CHECKING, Final
 
 from .changed import (
 	Deleted,
+	File,
 	Folder,
 	ancestors,
 	files_within,
 	folders_narrowed_to,
 	names_of,
+	path_of,
 	real,
 	within,
 )
@@ -105,15 +107,34 @@ def in_the_project(task: Task, changed: tuple[ChangedPath, ...]) -> Task:
 	(True, True)
 	"""
 	root: Final = next(
-		(c.root for c in changed if isinstance(c, Folder) and c.root is not None), None
+		(c.root for c in changed if not isinstance(c, str) and c.root is not None), None
 	)
+	cwd: Final = None if root is None else project_cwd(task.cwd, root)
 	return (
-		dataclasses.replace(task, cwd=real(task.cwd).relative_to(root))
-		if root is not None
-		and task.cwd is not None
-		and task.cwd.is_absolute()
-		and real(task.cwd).is_relative_to(root)
-		else task
+		task
+		if cwd is None or task.cwd is None or cwd == task.cwd
+		else dataclasses.replace(
+			task,
+			cwd=cwd,
+			when=cwd.as_posix() if task.when in (None, task.cwd.as_posix()) else task.when,
+		)
+	)
+
+
+def project_cwd(cwd: Path | None, root_without_links: Path) -> Path | None:
+	"""Where a command really starts, from the project's folder when it is in there.
+
+	>>> root = Path.cwd().resolve()
+	>>> project_cwd(Path("web/.."), root) == Path(), project_cwd(Path("../x"), root) == Path("../x")
+	(True, True)
+	"""
+	if cwd is None:
+		return None
+	started_in: Final = real(root_without_links / cwd)
+	return (
+		started_in.relative_to(root_without_links)
+		if started_in.is_relative_to(root_without_links)
+		else cwd
 	)
 
 
@@ -124,9 +145,9 @@ def outermost(
 	>>> outermost(("web", "web/a", "web/ignored"), frozenset({"web"}), (Folder("web", ("web/a",)), "web/ignored"))
 	('web', 'web/ignored')
 	"""
-	unlisted: Final = frozenset(c for c in changed if isinstance(c, str)).difference(
-		*(c.files for c in changed if isinstance(c, Folder))
-	)
+	unlisted: Final = frozenset(
+		path_of(c) for c in changed if isinstance(c, (str, File))
+	).difference(*(c.files for c in changed if isinstance(c, Folder)))
 	return tuple(
 		part
 		for part in dict.fromkeys(parts)

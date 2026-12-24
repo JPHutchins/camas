@@ -26,13 +26,14 @@ def counterpart(base: Path, root: Path) -> Path | None:
 
 
 def main_worktree(base: Path) -> Path | None:
+	"""`None` as well where git names its own folder in place of a checkout."""
 	checkout: Final = checkout_of(base)
 	if checkout is None or not checkout.linked:
 		return None
 	main: Final = next(iter(worktrees(checkout.toplevel)), None)
 	return (
 		None
-		if main is None or main.bare
+		if main is None or main.bare or not (main.toplevel / ".git").exists()
 		else main.toplevel / base.resolve().relative_to(checkout.toplevel)
 	)
 

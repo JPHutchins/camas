@@ -40,9 +40,11 @@ from ..tasks import (
 	name_scope_effects,
 	redundant_name_warnings,
 	reject_reserved_names,
+	scope_task_bindings,
 )
 from .errors import ProjectLoadError
 from .modules import evict_project_modules
+from .names import config_names
 from .rebase import rebase_command, rebase_tree
 
 if TYPE_CHECKING:
@@ -142,6 +144,7 @@ def _compose_scope(
 	binding_namespaces: Final = {
 		id(value): name for name, value in scope.items() if isinstance(value, ProjectRef)
 	}
+	bound_names: Final = {id(node): name for name, node in scope_task_bindings(scope).items()}
 	child_cache: dict[Path, tuple[PurePosixPath, LoadOk]] = {}
 	node_cache: dict[tuple[int, Field], TaskNode] = {}
 
@@ -209,7 +212,7 @@ def _compose_scope(
 				children = tuple(resolve(child, field) for child in group.tasks)
 				if all(new is old for new, old in zip(children, group.tasks, strict=True)):
 					return group
-				return rebuilt(group, *children)
+				return rebuilt(group, *children, name=group.name or bound_names.get(id(group)))
 			case Ref():  # pyright: ignore[reportUnnecessaryComparison]  # the Ref/TaskNode parse-time gap
 				raise unresolved_ref(UNRESOLVED_REF_MESSAGE, field)
 			case Command():  # pyright: ignore[reportUnnecessaryComparison]  # a Config field typed TaskNode can still hold one at runtime
@@ -273,7 +276,11 @@ def _compose_scope(
 	merged_commands: Final = {**own.commands, **command_namespaces}
 	reject_reserved_names({**merged, **merged_commands})
 	reject_reserved_params(merged_commands)
-	return own._replace(tasks=merged, commands=merged_commands)
+	return own._replace(
+		tasks=merged,
+		commands=merged_commands,
+		config_names=config_names(scope, merged, lambda marker: child_view(marker)[1].config_names),
+	)
 
 
 def load_scope(path: Path, *, seen: frozenset[Path] = frozenset()) -> LoadOk:
