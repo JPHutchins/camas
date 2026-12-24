@@ -31,6 +31,7 @@ from ..core.matrix import (
 from ..core.project import event_base, occupied, project_base, search_path
 from ..core.render import color_on, print_tree, render_tree_lines
 from ..core.scope import coverage_message, with_default_paths
+from ..core.stop import dying_of_signals
 from ..core.task import did_you_mean
 from ..v0.command import NEVER_COMPOSES, surfaced_params
 from ..v0.config import Config
@@ -83,6 +84,7 @@ if TYPE_CHECKING:
 
 	from ..core.changed import ChangedPath
 	from ..core.completion import RunResult
+	from ..core.stop import Stop
 	from ..v0.command import Command
 	from ..v0.effect import Effect
 	from ..v0.task import TaskNode
@@ -197,15 +199,22 @@ def fix_cli(argv: list[str]) -> int:
 	if occupied(base, event):
 		return 0
 	marked: Final = NO_EVENT if args.dry_run else event
-	record_settling(marked)
-	try:
-		return _fix(base, tuple(args.paths), event.changed, dry_run=args.dry_run)
-	finally:
-		record_settled(marked)
+	with dying_of_signals() as stop:
+		try:
+			record_settling(marked)
+			return _fix(base, tuple(args.paths), event.changed, stop, dry_run=args.dry_run)
+		finally:
+			stop.hold()
+			record_settled(marked)
 
 
 def _fix(
-	start: Path, paths: tuple[str, ...], stdin: tuple[str, ...] | None, *, dry_run: bool
+	start: Path,
+	paths: tuple[str, ...],
+	stdin: tuple[str, ...] | None,
+	stop: Stop,
+	*,
+	dry_run: bool,
 ) -> int:
 	state, _ = resolve_tasks_source([], start)
 	if not isinstance(state, LoadOk) or state.config is None:
@@ -240,17 +249,19 @@ def _fix(
 	if keying.node is None:
 		return 0
 	result = asyncio.run(
-		run(
-			keying.node,
-			effects=(),
-			jobs=None,
-			base=base,
-			leaf_color=state.config.leaf_color,
-			identities=keying.identities,
+		stop.cancelling(
+			run(
+				keying.node,
+				effects=(),
+				jobs=None,
+				interactive=False,
+				base=base,
+				leaf_color=state.config.leaf_color,
+				identities=keying.identities,
+			)
 		)
 	)
 	keying.record(result)
-	_ = finish_run(result)
 	return 0
 
 

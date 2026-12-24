@@ -50,7 +50,7 @@ if TYPE_CHECKING:
 	from typing import Any
 
 	from camas.core.completion import RunResult, TaskResult
-	from camas.core.unwind import Signalable
+	from camas.core.unwind import Child, Signalable
 	from camas.v0.task import TaskNode
 	from camas.v0.task_event import TaskEvent
 
@@ -799,7 +799,7 @@ signalling_may_raise: Final = pytest.mark.parametrize(
 	"error",
 	[
 		pytest.param(ProcessLookupError, id="child-gone"),
-		pytest.param(ValueError, id="windows-rejects-sigint"),
+		pytest.param(ValueError, id="refuses-every-signal"),
 	],
 )
 
@@ -1068,7 +1068,7 @@ def test_await_run_re_raises_an_external_cancellation(count: int) -> None:
 		main = asyncio.ensure_future(_forever())
 		proc = FakeChild()
 		interrupts = Interrupts(procs={0: proc}, count=count, main_task=main)
-		await_task = asyncio.ensure_future(await_run(main, interrupts, []))
+		await_task = asyncio.ensure_future(await_run(main, interrupts, [Waiting(Task("a"))]))
 		await asyncio.sleep(0)
 		await_task.cancel()
 		with pytest.raises(asyncio.CancelledError):
@@ -1219,8 +1219,8 @@ if sys.platform == "linux":  # pragma: no branch
 		may_exit = tmp_path / "may_exit"
 		original_spawn = execution_module._spawn_stage  # noqa: SLF001  # pyright: ignore[reportPrivateUsage]  # the monkeypatched seam, kept for pass-through
 
-		async def spawn_then_exit(task: Task, **kwargs: Any) -> asyncio.subprocess.Process:
-			proc = await original_spawn(task, **kwargs)
+		async def spawn_then_exit(task: Task, ctx: RunContext, **kwargs: Any) -> Child:
+			proc = await original_spawn(task, ctx, **kwargs)
 			exit_unseen_by_the_loop(proc, may_exit)
 			return proc
 
@@ -1338,13 +1338,15 @@ async def test_run_rejects_identities_that_are_not_a_tuple() -> None:
 	sys.platform == "win32", reason="the forked seam is the unix subprocess transport"
 )
 @pytest.mark.usefixtures("cancel_inside_spawn")
+@pytest.mark.parametrize("interactive", [True, False])
 async def test_a_cancel_inside_the_real_spawn_leaves_no_child(
-	forked: list[subprocess.Popen[bytes]],
+	forked: list[subprocess.Popen[bytes]], interactive: bool
 ) -> None:
-	"""asyncio's own transport kills and reaps a child whose spawn is cancelled, so the leaf
-	needs no shield around the spawn — pinned against the real spawn, not a fake suspension."""
+	"""asyncio's own transport kills and reaps a child whose spawn is cancelled, so a leaf at a
+	terminal needs no shield around the spawn — pinned against the real spawn, not a fake
+	suspension."""
 	with pytest.raises(asyncio.CancelledError):
-		await run(Task(("python", "-c", "import time; time.sleep(60)")), interactive=False)
+		await run(Task(("python", "-c", "import time; time.sleep(60)")), interactive=interactive)
 	assert len(forked) == 1
 	assert forked[0].returncode is not None
 

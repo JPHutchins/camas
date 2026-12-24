@@ -59,6 +59,7 @@ from ..core.matrix import (
 from ..core.project import event_base, occupied, project_base, search_path
 from ..core.render import render_tree_lines
 from ..core.scope import coverage_message
+from ..core.stop import stoppable
 from ..core.task import did_you_mean, task_label
 from ..main.argv import parse_paths
 from ..main.command import command_name
@@ -264,7 +265,7 @@ async def run_over_stdio(server: Server[object]) -> None:  # pragma: no cover
 
 	options = server.create_initialization_options(NotificationOptions(tools_changed=True))
 	async with stdio_server() as (read, write):
-		await server.run(read, write, options)
+		await stoppable(server.run(read, write, options))
 
 
 def build_server(session: Session, launch: Launch | None = None) -> Server[object]:
@@ -1797,14 +1798,16 @@ def run_gate_cli(
 	if args.nudge and should_nudge(event) and config is not None and config.gate_fix() is not None:
 		_ = await_settled(event)
 	outcome = asyncio.run(
-		run_gate(
-			node,
-			changed,
-			under=args.under,
-			jobs=args.jobs,
-			base=base,
-			timings=timings.load(camas_dir),
-			leaf_color=leaf_color_of(config),
+		stoppable(
+			run_gate(
+				node,
+				changed,
+				under=args.under,
+				jobs=args.jobs,
+				base=base,
+				timings=timings.load(camas_dir),
+				leaf_color=leaf_color_of(config),
+			)
 		)
 	)
 	record_gate(camas_dir, outcome)

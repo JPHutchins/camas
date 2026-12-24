@@ -26,7 +26,7 @@ if TYPE_CHECKING:
 
 	from mcp.client.session import ClientSession
 
-	from .conftest import LeafLine
+	from ..children import LeafLine
 
 ANSWERS_INITIALIZE = (
 	"import json, os, sys, time\n"

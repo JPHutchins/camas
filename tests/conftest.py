@@ -9,18 +9,23 @@ import asyncio
 import os
 import shutil
 import subprocess
+import sys
 from typing import TYPE_CHECKING, Any
 
 import pytest
 
-from .children import fakes_by_pid
+from camas.core import unwind as unwind_module
+
+from .children import LeafConnection, LeafLine, fakes_by_pid
 from .repositories import create_repository
 
 if TYPE_CHECKING:
-	from collections.abc import Awaitable, Callable
+	from collections.abc import AsyncGenerator, Awaitable, Callable
 	from pathlib import Path
 
 	from camas import Task
+	from camas.core.execution import RunContext
+	from camas.core.unwind import Child
 
 
 @pytest.fixture
@@ -91,12 +96,56 @@ def fakes_get_their_signals(monkeypatch: pytest.MonkeyPatch) -> None:
 	real_kill = os.kill
 
 	def kill(pid: int, sig: int) -> None:
-		if pid in fakes_by_pid:
-			fakes_by_pid[pid].send_signal(sig)
-		else:
+		if pid not in fakes_by_pid:
 			real_kill(pid, sig)
+		elif sig == 0:
+			fakes_by_pid[pid].be_looked_up()
+		else:
+			fakes_by_pid[pid].send_signal(sig)
 
 	monkeypatch.setattr(os, "kill", kill)
+	if sys.platform != "win32":  # pragma: no branch
+		real_killpg = os.killpg
+
+		def killpg(pgid: int, sig: int) -> None:
+			if pgid in fakes_by_pid:
+				fakes_by_pid[pgid].signal_group(sig)
+			else:
+				real_killpg(pgid, sig)
+
+		monkeypatch.setattr(os, "killpg", killpg)
+
+
+@pytest.fixture(autouse=True)
+def slow_machines_may_unwind(monkeypatch: pytest.MonkeyPatch) -> None:
+	monkeypatch.setattr(unwind_module, "OWN_SESSION_UNWIND_TIMEOUT_S", 15.0)
+
+
+@pytest.fixture
+def once_the_first_stage_ended(
+	monkeypatch: pytest.MonkeyPatch,
+	wait_until: Callable[[Callable[[], bool], float], Awaitable[None]],
+) -> Callable[[Callable[[], Awaitable[None]]], None]:
+	"""Has the spawn of a pipe's second stage await what it is given, once the first has ended."""
+	from camas.core import execution as execution_module
+
+	real_spawn = execution_module._spawn_stage  # noqa: SLF001  # pyright: ignore[reportPrivateUsage]  # the seam between two stages
+
+	def install(act: Callable[[], Awaitable[None]]) -> None:
+		stages: list[Child] = []
+
+		async def spawn(task: Task, ctx: RunContext, **kwargs: Any) -> Child:
+			if stages:
+				await stages[0].wait()
+				assert stages[0].stderr is not None
+				await wait_until(stages[0].stderr.at_eof, 30)
+				await act()
+			stages.append(await real_spawn(task, ctx, **kwargs))
+			return stages[-1]
+
+		monkeypatch.setattr(execution_module, "_spawn_stage", spawn)
+
+	return install
 
 
 @pytest.fixture
@@ -107,13 +156,13 @@ def cancel_inside_spawn(monkeypatch: pytest.MonkeyPatch) -> None:
 
 	real_spawn = execution_module._spawn_stage  # noqa: SLF001  # pyright: ignore[reportPrivateUsage]  # the monkeypatched seam, kept for pass-through
 
-	async def cancelled_mid_spawn(task: Task, **kwargs: Any) -> asyncio.subprocess.Process:
+	async def cancelled_mid_spawn(task: Task, ctx: RunContext, **kwargs: Any) -> Child:
 		current = asyncio.current_task()
 		assert current is not None
 		asyncio.get_running_loop().call_soon(
 			current.cancel
 		)  # zuban: ignore[call-arg] # zuban drops Task.cancel's optional msg
-		return await real_spawn(task, **kwargs)
+		return await real_spawn(task, ctx, **kwargs)
 
 	monkeypatch.setattr(execution_module, "_spawn_stage", cancelled_mid_spawn)
 
@@ -132,3 +181,21 @@ def wait_until() -> Callable[[Callable[[], bool], float], Awaitable[None]]:
 			raise AssertionError(f"condition not met within {timeout}s")
 
 	return poll
+
+
+@pytest.fixture
+async def leaf_line() -> AsyncGenerator[LeafLine]:
+	connections: asyncio.Queue[LeafConnection] = asyncio.Queue()
+	accepted: list[asyncio.StreamWriter] = []
+
+	async def connected(reader: asyncio.StreamReader, writer: asyncio.StreamWriter) -> None:
+		accepted.append(writer)
+		await connections.put(LeafConnection(reader, writer))
+
+	server = await asyncio.start_server(connected, "127.0.0.1", 0)
+	try:
+		yield LeafLine(server.sockets[0].getsockname()[1], connections)
+	finally:
+		server.close()
+		for writer in accepted:
+			writer.close()

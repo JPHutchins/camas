@@ -7,19 +7,21 @@ import asyncio
 import os
 import signal
 import sys
-from contextlib import suppress
-from typing import TYPE_CHECKING, Final, NamedTuple, NoReturn, Protocol, TypeVar
+from contextlib import contextmanager, suppress
+from typing import TYPE_CHECKING, Any, Final, NamedTuple, NoReturn, Protocol, TypeAlias, TypeVar
 
 from ..v0.completion import Finished, Stopped
 from ..v0.leaf_state import Interrupting
 
 if TYPE_CHECKING:
-	from collections.abc import Callable, Mapping, Sequence
+	from collections.abc import Callable, Coroutine, Generator, Iterable, Mapping, Sequence
 
 	from ..v0.completion import Completion
 	from ..v0.leaf_state import LeafState
 
 UNWIND_TIMEOUT_S: Final = 5.0
+
+OWN_SESSION_UNWIND_TIMEOUT_S: Final = 1.0
 
 if sys.platform == "win32":  # pragma: no cover
 	KILL_SIGNAL: Final = signal.SIGTERM
@@ -40,11 +42,97 @@ class Signalable(Protocol):
 	@property
 	def returncode(self) -> int | None: ...
 
+	@property
+	def stdout(self) -> asyncio.StreamReader | None: ...
+
+	@property
+	def stderr(self) -> asyncio.StreamReader | None: ...
+
 	def send_signal(self, sig: int, /) -> None: ...
+
+
+_ChildT = TypeVar("_ChildT", bound=Signalable)
 
 
 class Reapable(Signalable, Protocol):
 	async def wait(self) -> int: ...
+
+
+class OwnSession(NamedTuple):
+	proc: asyncio.subprocess.Process
+
+	@property
+	def pid(self) -> int:
+		return self.proc.pid
+
+	@property
+	def returncode(self) -> int | None:
+		return self.proc.returncode
+
+	@property
+	def stdout(self) -> asyncio.StreamReader | None:
+		return self.proc.stdout
+
+	@property
+	def stderr(self) -> asyncio.StreamReader | None:
+		return self.proc.stderr
+
+	def send_signal(self, sig: int, /) -> None:
+		if sys.platform == "win32":  # pragma: no cover
+			self.proc.send_signal(sig)
+		elif self.returncode is None or not pid_in_use(self.pid):
+			os.killpg(self.pid, sig)
+
+	async def wait(self) -> int:
+		return await self.proc.wait()
+
+
+Child: TypeAlias = asyncio.subprocess.Process | OwnSession
+
+
+async def in_own_session(
+	spawning: Coroutine[Any, Any, asyncio.subprocess.Process],
+) -> OwnSession:
+	"""
+	Raises:
+		CancelledError: once the group is killed, when the caller is cancelled.
+	"""
+	spawn: Final = asyncio.ensure_future(spawning)
+	try:
+		return OwnSession(await asyncio.shield(spawn))
+	except asyncio.CancelledError as cancel:
+		await settle(spawn, asyncio.get_running_loop().time() + OWN_SESSION_UNWIND_TIMEOUT_S)
+		if _reaped(spawn):
+			await unwind_failure(cancel, {0: OwnSession(spawn.result())}, ())
+		spawn.cancel()
+		raise
+
+
+_RUNNING: Final[list[Callable[[], Iterable[Signalable]]]] = []
+
+
+@contextmanager
+def killed_by_a_signal(running: Callable[[], Iterable[Signalable]]) -> Generator[None]:
+	_RUNNING.append(running)
+	try:
+		yield
+	finally:
+		_RUNNING.remove(running)
+
+
+def kill_all_running() -> None:
+	for running in tuple(_RUNNING):
+		for child in running():
+			signal_child(child, KILL_SIGNAL)
+
+
+def unended(children: Mapping[int, _ChildT]) -> dict[int, _ChildT]:
+	return {
+		key: child
+		for key, child in children.items()
+		if child.returncode is None
+		or not all(stream is None or stream.at_eof() for stream in (child.stdout, child.stderr))
+	}
 
 
 class Settled(NamedTuple):
@@ -74,7 +162,7 @@ async def _settle_each(
 	return tuple(outcomes)
 
 
-def _reaped(reap: asyncio.Future[int]) -> bool:
+def _reaped(reap: asyncio.Future[_T]) -> bool:
 	return reap.done() and not reap.cancelled() and reap.exception() is None
 
 
@@ -86,11 +174,12 @@ class _TornDown(NamedTuple):
 async def _teardown(
 	children: Mapping[int, Reapable],
 	tasks: Sequence[asyncio.Future[None]],
-	timeout_s: float,
+	timeout_s: float | None,
 	on_killed: Callable[[], None] = lambda: None,
 ) -> _TornDown:
-	deadline: Final = asyncio.get_running_loop().time() + timeout_s
-	for child in children.values():
+	patience: Final = patience_with(children) if timeout_s is None else timeout_s
+	deadline: Final = asyncio.get_running_loop().time() + patience
+	for child in unended(children).values():
 		signal_child(child, KILL_SIGNAL)
 	on_killed()
 	reaps: Final = {key: asyncio.ensure_future(child.wait()) for key, child in children.items()}
@@ -106,13 +195,13 @@ async def _teardown(
 		task.cancel()
 	if unreaped:
 		print(
-			f"camas: {len(unreaped)} killed child(ren) not reaped within {timeout_s}s; continuing "
+			f"camas: {len(unreaped)} killed child(ren) not reaped within {patience}s; continuing "
 			"the unwind — they may still be alive",
 			file=sys.stderr,
 		)
 	if lingering:
 		print(
-			f"camas: {len(lingering)} output reader(s) still open after {timeout_s}s (a "
+			f"camas: {len(lingering)} output reader(s) still open after {patience}s (a "
 			"grandchild holding the pipe?); dropping their unread tail",
 			file=sys.stderr,
 		)
@@ -121,11 +210,29 @@ async def _teardown(
 	)
 
 
+def patience_with(children: Mapping[int, Reapable]) -> float:
+	return (
+		OWN_SESSION_UNWIND_TIMEOUT_S
+		if any(isinstance(child, OwnSession) for child in children.values())
+		else UNWIND_TIMEOUT_S
+	)
+
+
+def pid_in_use(pid: int) -> bool:
+	try:
+		os.kill(pid, 0)
+	except ProcessLookupError:
+		return False
+	except PermissionError:
+		return True
+	return True
+
+
 def signal_child(child: Signalable, sig: signal.Signals) -> None:
-	if child.returncode is not None:
+	if child.returncode is not None and not isinstance(child, OwnSession):
 		return
 	with suppress(OSError, ValueError):
-		if sys.platform == "win32":  # pragma: no cover
+		if isinstance(child, OwnSession) or sys.platform == "win32":
 			child.send_signal(sig)
 		else:
 			os.kill(child.pid, sig)
@@ -134,7 +241,7 @@ def signal_child(child: Signalable, sig: signal.Signals) -> None:
 async def unwind(
 	children: Mapping[int, Reapable],
 	tasks: Sequence[asyncio.Future[None]],
-	timeout_s: float = UNWIND_TIMEOUT_S,
+	timeout_s: float | None = None,
 	on_killed: Callable[[], None] = lambda: None,
 ) -> frozenset[int]:
 	torn_down: Final = await _teardown(children, tasks, timeout_s, on_killed)
@@ -147,7 +254,7 @@ async def unwind_failure(
 	cause: BaseException,
 	children: Mapping[int, Reapable],
 	tasks: Sequence[asyncio.Future[None]],
-	timeout_s: float = UNWIND_TIMEOUT_S,
+	timeout_s: float | None = None,
 ) -> NoReturn:
 	torn_down: Final = await _teardown(children, tasks, timeout_s)
 	if torn_down.cancelled and isinstance(cause, Exception):

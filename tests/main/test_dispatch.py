@@ -5,6 +5,7 @@ from __future__ import annotations
 
 import io
 import json
+from inspect import signature
 from typing import TYPE_CHECKING, Any
 
 import pytest
@@ -13,6 +14,7 @@ from camas import Config, Parallel, Pipe, Sequential, Task
 from camas.core import timings
 from camas.core.color import WHITE
 from camas.core.completion import RunResult
+from camas.core.execution import run
 from camas.core.hook_event import settled_marker
 from camas.main.dispatch import dispatch, fix_cli, mcp_cli_hint, print_interrupt_banner, run_under
 from camas.main.state import LoadOk
@@ -266,6 +268,23 @@ def test_interrupted_run_prints_banner_and_exits_130(
 	with pytest.raises(SystemExit, match="130"):
 		dispatch(_state({}, Config(default_task=Task("true"))), [])
 	assert "Ctrl-C (3) received - exiting" in capsys.readouterr().out
+
+
+def test_camas_hook_runs_its_task_at_the_terminal(monkeypatch: pytest.MonkeyPatch) -> None:
+	"""`git commit` runs it there, so its task stays in reach of Ctrl-C."""
+	asked: list[dict[str, object]] = []
+
+	async def fake_run(task: TaskNode, **asked_for: object) -> RunResult:
+		asked.append(asked_for)
+		return RunResult(returncode=0, results=(), elapsed=0.0, interrupt_count=0)
+
+	monkeypatch.setattr("camas.main.dispatch.run", fake_run)
+	with pytest.raises(SystemExit, match="0"):
+		dispatch(_state({"check": Task("true")}), ["hook", "check"])
+	assert [
+		asked_for.get("interactive", signature(run).parameters["interactive"].default)
+		for asked_for in asked
+	] == [True]
 
 
 def test_dispatch_under_no_timings_runs_untimed(capsys: pytest.CaptureFixture[str]) -> None:
