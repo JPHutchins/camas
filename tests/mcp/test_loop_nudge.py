@@ -8,7 +8,7 @@ from typing import TYPE_CHECKING
 import pytest
 from mcp import types
 
-from camas import AgentFormat, Config, Task
+from camas import AgentFormat, Config, Parallel, Task
 from camas.main.state import LoadOk
 from camas.mcp import serve
 from camas.mcp.serve import Compat, Session
@@ -70,3 +70,29 @@ async def test_a_tool_that_crashed_before_its_report_gets_no_tip(
 		text = _text(await serve.call(session, tool, {}))
 		assert "earlier output truncated" in text or "… truncated" in text
 		assert "Tip:" not in text
+
+
+@pytest.mark.parametrize(("count", "limit", "expected"), [(12, 8000, False), (12, 2000, True)])
+async def test_the_tip_goes_by_the_limits_of_a_task_not_that_of_the_answer(
+	tmp_path: Path, count: int, limit: int, expected: bool
+) -> None:
+	report = '{"runs": [{"results": [' + ",".join(['{"ruleId": "E1"}'] * 300) + "]}]}"
+	node = Parallel(
+		*(
+			Task(
+				("python", "-c", f"print('{report}'); raise SystemExit(1)"),
+				name=f"check-{i}",
+				agent_format=AgentFormat("", "sarif", limit),
+			)
+			for i in range(count)
+		)
+	)
+	session = Session(
+		LoadOk({"check": node}, tmp_path / "tasks.py", {}, Config(default_task=node)),
+		tmp_path,
+		Compat(),
+	)
+	result = await serve.call(session, "camas_run", {"task": "check"})
+	assert result.structuredContent is not None
+	assert result.structuredContent["truncated"] is True
+	assert ("Tip:" in _text(result)) is expected

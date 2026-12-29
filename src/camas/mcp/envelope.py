@@ -5,6 +5,7 @@ from __future__ import annotations
 
 import dataclasses
 import sys
+from functools import partial
 from typing import TYPE_CHECKING, Final, NamedTuple, TypeAlias
 
 if sys.version_info >= (3, 11):
@@ -19,10 +20,11 @@ from ..core.traversal import flatten_leaves, reporting_units, unit_bounds
 from ..v0.completion import Errored, Finished, Skipped, Stopped
 from ..v0.task import Pipe, Task
 from . import wire
+from .limit import fitted, json_chars
 from .reports import read_report, short_list
 
 if TYPE_CHECKING:
-	from collections.abc import Sequence
+	from collections.abc import Callable, Sequence
 	from pathlib import Path
 
 	from ..core.completion import RunResult, TaskResult
@@ -41,9 +43,12 @@ def agent_envelopes(
 	logs: tuple[Path | None, ...] = (),
 	*,
 	tail: int | None = TAIL_LINES,
+	longest: int | None = None,
 ) -> tuple[wire.AgentEnvelope, ...]:
 	return tuple(
-		envelope_of(failure, tail) for failure in failures(node, result, report_paths, logs)
+		envelope if longest is None else cut_envelope(failure, envelope, longest)
+		for failure in failures(node, result, report_paths, logs)
+		for envelope in (envelope_of(failure, tail),)
 	)
 
 
@@ -66,6 +71,7 @@ def has_truncation_agent_format_can_change(
 	return any(
 		envelope.truncated
 		and (not failure.stdout_is_piped or envelope.log == str(failure.stage.report_path))
+		and envelope_of(failure, TAIL_LINES).truncated
 		and not lacks_promised_document(failure.stage)
 		for failure, envelope in zip(failures(node, result, report_paths), envelopes, strict=True)
 	)
@@ -136,7 +142,12 @@ def pipe_failures(name: str, stages: tuple[RanLeaf, ...]) -> tuple[Failure, ...]
 		),
 		*(
 			Failure(
-				stage.result.name, stage.result.completion.returncode, stage, stdout_is_piped=True
+				stage.result.name,
+				stage.result.completion.returncode,
+				stage
+				if stage.report_path is not None
+				else stage._replace(task=dataclasses.replace(stage.task, agent_format=None)),
+				stdout_is_piped=True,
 			)
 			for stage in stages[:-1]
 			if failed(stage.result)
@@ -195,14 +206,50 @@ def ran_unit(unit: Task | Pipe, stages: tuple[RanLeaf, ...]) -> Ran:
 
 def envelope_of(failure: Failure, tail: int | None) -> wire.AgentEnvelope:
 	return to_agent_envelope(
-		dataclasses.replace(failure.stage.task, agent_format=None)
-		if failure.stdout_is_piped and failure.stage.report_path is None
-		else failure.stage.task,
+		failure.stage.task,
 		failure.stage.result,
 		tail=tail,
 		report_path=failure.stage.report_path,
 		log=failure.stage.log,
 	).model_copy(update={"name": failure.name, "exit_code": failure.exit_code})
+
+
+def cut_envelope(
+	failure: Failure, envelope: wire.AgentEnvelope, longest: int
+) -> wire.AgentEnvelope:
+	fits = json_chars(envelope.payload) <= longest
+	note = f"{truncation_note(failure.stage.log)}\n"
+	return envelope.model_copy(
+		update={
+			"output_kind": envelope.output_kind if fits else "raw",
+			"payload": envelope.payload
+			if fits
+			else fitted(excerpt(failure, envelope), longest, len(envelope.payload)),
+			"truncated": envelope.truncated or not fits,
+			"output": envelope.output
+			if envelope.output is None
+			or json_chars(envelope.output) <= max(longest, json_chars(note))
+			else note
+			+ fitted(last(envelope.output), longest - json_chars(note), len(envelope.output)),
+		}
+	)
+
+
+def excerpt(failure: Failure, envelope: wire.AgentEnvelope) -> Callable[[int], str]:
+	task, result, report_path, _ = failure.stage
+	document = own_document(task, result, report_path)
+	if task.agent_format is None or document is None:
+		return last(envelope.payload)
+	report = read_report(task.agent_format.kind, document)
+	if report is not None:
+		return partial(short_list, report)
+	if task.agent_format.kind == "raw" and document.strip():
+		return last(document)
+	return last(envelope.payload) if envelope.output_kind == "raw" else lambda n: document[:n]
+
+
+def last(text: str) -> Callable[[int], str]:
+	return lambda chars: text[max(len(text) - chars, 0) :]
 
 
 def to_agent_envelope(

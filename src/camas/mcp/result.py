@@ -5,6 +5,7 @@ from __future__ import annotations
 
 import shlex
 import sys
+from functools import partial
 from typing import TYPE_CHECKING, Literal
 
 if sys.version_info >= (3, 11):
@@ -14,6 +15,7 @@ else:  # pragma: no cover
 
 from ..core.completion import failed
 from ..core.gate import decision_of
+from ..core.leaf_log import explains_failure
 from ..core.matrix import expand_matrix
 from ..core.traversal import flatten_leaves
 from ..main.check import (
@@ -44,6 +46,7 @@ from ..main.state import LoadErr, LoadOk
 from ..v0.completion import Errored, Finished, Skipped, Stopped
 from . import wire
 from .envelope import TAIL_LINES, agent_envelopes, plain_lines, truncation_note
+from .limit import ANSWER_CHARS, json_chars, link_chars, longest_finding
 
 if TYPE_CHECKING:
 	from collections.abc import Mapping
@@ -66,19 +69,16 @@ def to_run_response(
 	full_tail: int | None = None,
 	report_paths: tuple[Path | None, ...] = (),
 	logs: tuple[Path | None, ...] = (),
+	budget: wire.BudgetReport | None = None,
 ) -> wire.RunResponse:
 	leaves = tuple(info.task for info in flatten_leaves(expand_matrix(node)))
 	completions = tuple(tr.completion for tr in result.results)
 	passed = sum(1 for c in completions if isinstance(c, Finished) and c.returncode == 0)
 	skipped = sum(1 for c in completions if isinstance(c, Skipped))
-	diagnostics = (
-		None
-		if verbosity == "summary"
-		else agent_envelopes(
-			node, result, report_paths, logs, tail=full_tail if verbosity == "full" else TAIL_LINES
-		)
-	)
-	return wire.RunResponse(
+	tail = full_tail if verbosity == "full" else TAIL_LINES
+	envelopes = partial(agent_envelopes, node, result, report_paths, logs, tail=tail)
+	diagnostics = None if verbosity == "summary" else envelopes()
+	response = wire.RunResponse(
 		returncode=result.returncode,
 		elapsed=result.elapsed,
 		passed=passed,
@@ -100,6 +100,22 @@ def to_run_response(
 		),
 		diagnostics=diagnostics,
 		truncated=any(envelope.truncated for envelope in diagnostics or ()),
+		budget=budget,
+	)
+	size = json_chars(response.model_dump(mode="json")) + sum(
+		link_chars(leaf.name, leaf.log)
+		for leaf, explains in zip(response.leaves, explains_failure(node, result), strict=True)
+		if explains and leaf.log is not None
+	)
+	if verbosity == "full" and tail is not None and diagnostics and size > ANSWER_CHARS:
+		return to_run_response(
+			node, result, report_paths=report_paths, logs=logs, budget=budget
+		).model_copy(update={"truncated": True})
+	longest = None if tail is None else longest_finding(diagnostics or (), size)
+	if longest is None:
+		return response
+	return response.model_copy(
+		update={"diagnostics": envelopes(longest=longest), "truncated": True}
 	)
 
 
@@ -286,19 +302,25 @@ def to_gate_response(
 	rerun: wire.GateRerun,
 	fix_note: str | None = None,
 ) -> wire.GateResponse:
-	diagnostics = (
-		agent_envelopes(outcome.node, outcome.result, outcome.report_paths, outcome.logs)
+	envelopes = (
+		partial(agent_envelopes, outcome.node, outcome.result, outcome.report_paths, outcome.logs)
 		if outcome.residual_class == "needs_reasoning"
 		and outcome.node is not None
 		and outcome.result is not None
 		else None
 	)
-	return wire.GateResponse(
+	response = wire.GateResponse(
 		decision=decision_of(outcome.residual_class),
 		residual_class=outcome.residual_class,
-		diagnostics=diagnostics,
+		diagnostics=envelopes() if envelopes is not None else None,
 		budget=budget,
 		nothing_ran=outcome.nothing_ran,
 		fix_note=fix_note,
 		rerun=rerun,
 	)
+	longest = longest_finding(
+		response.diagnostics or (), json_chars(response.model_dump(mode="json"))
+	)
+	if envelopes is None or longest is None:
+		return response
+	return response.model_copy(update={"diagnostics": envelopes(longest=longest)})

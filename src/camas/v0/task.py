@@ -221,7 +221,7 @@ class AgentFormat(NamedTuple):
 	kind: OutputKind
 	"""The format of the diagnostics `args` produces."""
 	limit: int = 8_000
-	"""The most characters of a structured payload or report file; a longer SARIF or JUnit report is listed in short."""
+	"""The most characters of a structured payload or report file; a longer SARIF or JUnit report is listed in short, and any is cut further where the whole answer gets too long."""
 
 
 _EMPTY_ENV: Mapping[str, str] = MappingProxyType({})

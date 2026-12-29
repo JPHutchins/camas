@@ -1648,7 +1648,7 @@ A leaf's structured-output variant for agent runs (`camas_run`, `camas_gate`).
 |---|---|---|---|
 | `args` | `str` | required | Appended to the command on agent runs; a literal `{report}` names the file camas reads. |
 | `kind` | `OutputKind` | required | The format of the diagnostics `args` produces. |
-| `limit` | `int` | `8_000` | The most characters of a structured payload or report file; a longer SARIF or JUnit report is listed in short. |
+| `limit` | `int` | `8_000` | The most characters of a structured payload or report file; a longer SARIF or JUnit report is listed in short, and any is cut further where the whole answer gets too long. |
 
 <hr>
 <details><summary><code>AgentFormat</code> examples</summary>

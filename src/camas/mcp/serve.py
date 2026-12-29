@@ -958,15 +958,13 @@ async def execute_budgeted(
 		identities=observed.identities,
 	)
 	observed.record(ran.result)
-	resp = attach_budget(
-		to_run_response(
-			ran.node,
-			ran.result,
-			verbosity=req.verbosity,
-			report_paths=ran.report_paths,
-			logs=ran.logs,
-		),
-		report,
+	resp = to_run_response(
+		ran.node,
+		ran.result,
+		verbosity=req.verbosity,
+		report_paths=ran.report_paths,
+		logs=ran.logs,
+		budget=report,
 	)
 	tip = agent_format_tip(ran.node, ran.result, ran.report_paths, resp.diagnostics)
 	return success(
