@@ -2533,6 +2533,7 @@ it from CI workflow files). run_default names the task a no-task camas_run resol
 null when no variable holds its task. Tasks whose leaves have been timed also carry
 an estimated duration and their slowest leaf, so you can pick a quick task for the
 inner loop and the thorough one before committing.
+To see every command of one task, call camas_run(task=..., dry_run=true).
 Use this first to discover valid task names for camas_run; it is the source of
 truth. Read-only; runs nothing.
 

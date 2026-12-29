@@ -219,6 +219,24 @@ def test_list_tool_description_declares_github_default() -> None:
 	)
 
 
+async def test_list_tool_description_names_the_way_to_every_command_of_a_task(
+	tmp_path: Path,
+) -> None:
+	description = serve.tools((), Compat()).discovery.description
+	assert description is not None
+	assert "camas_run(task=..., dry_run=true)" in description
+	lint = Task("ruff check .", name="lint")
+	tasks: dict[str, TaskNode] = {"lint": lint, "check": Parallel(lint, "pytest", name="check")}
+	plan = await serve.run_call(
+		_session(tasks, None, tmp_path, rich=True), {"task": "check", "dry_run": True}
+	)
+	assert plan.structuredContent is not None
+	assert [leaf["command"] for leaf in plan.structuredContent["leaves"]] == [
+		"ruff check .",
+		"pytest",
+	]
+
+
 def test_no_tool_description_ships_indentation() -> None:
 	"""No tool description ships a tab or an indented line: mixed indentation silently defeats
 	the ``textwrap.dedent`` the descriptions rely on."""
