@@ -62,9 +62,9 @@ def overlap_messages(
 		}.items()
 	}
 	shared: Final = {
-		(a, b): next(file for file in project.files if file in files[a] and file in files[b])
+		(a, b): min(both)
 		for a, b in {(a.scope_key, b.scope_key) for a, b in concurrent}
-		if not files[a].isdisjoint(files[b])
+		if (both := files[a] & files[b])
 	}
 	shared_by_labels: Final = {
 		(fixer.label, other.label): file
