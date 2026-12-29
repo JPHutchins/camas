@@ -309,6 +309,14 @@ def test_scope_warnings_empty_full_run_callable() -> None:
 	assert warnings[0].kind == "empty_full_run_callable"
 
 
+def test_scope_warnings_full_run_callable_that_raises() -> None:
+	lint = Task("ruff check {paths}", name="lint", paths=lambda c: (c[0],))
+	(warning,) = scope_warnings(lint)
+	assert "'lint'" in warning.message
+	assert "IndexError" in warning.message
+	assert "full run" in warning.message
+
+
 def test_scope_warnings_by_suffix_with_default_does_not_warn() -> None:
 	fmt = Task("clang-format {paths}", name="fmt", paths=by_suffix((".c",), default=("src",)))
 	assert scope_warnings(fmt) == ()
