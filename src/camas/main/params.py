@@ -81,13 +81,13 @@ def cli_values(
 	{'version': '1.4'}
 	"""
 	params: Final = surfaced_params(command)
-	keyword: Final = {
+	by_keyword: Final = {
 		param: value
 		for param in params
 		if (value := getattr(args, f"{PARAM_DEST}{param}", None)) is not None
 	}
 	return filled(
-		name, params, positional, keyword, Surface.CLI, positional_names=tuple(command.params)
+		name, params, positional, by_keyword, Surface.CLI, positional_names=tuple(command.params)
 	)
 
 

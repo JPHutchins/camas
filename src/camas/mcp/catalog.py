@@ -9,7 +9,7 @@ from ..core.attached import command_shape
 from ..core.gate import strip_agent_only_pipes
 from ..core.matrix import declared_variants, expand_matrix, overridable_axes
 from ..core.timings import estimate
-from ..main.expression import to_expression
+from ..main.expression import reference, to_expression
 from ..main.state import UNCONFIGURED
 from ..v0.command import Required, surfaced_params
 from . import wire
@@ -39,6 +39,7 @@ def to_list_response(
 			task_info(
 				name,
 				node,
+				tasks,
 				is_default=name == default,
 				is_github_default=name == github_default,
 				est=estimate(node, timings),
@@ -50,7 +51,9 @@ def to_list_response(
 			wire.CommandInfo(
 				name=name,
 				help=command.help,
-				command_preview=to_expression(strip_agent_only_pipes(command_shape(command))),
+				command_preview=preview(
+					strip_agent_only_pipes(command_shape(command)), {} if expand else tasks
+				),
 				params=tuple(
 					param_info(param, value) for param, value in surfaced_params(command).items()
 				),
@@ -83,6 +86,7 @@ def ci_warnings(ci_task: NamedTask | None) -> tuple[str, ...]:
 def task_info(
 	name: str,
 	node: TaskNode,
+	tasks: Mapping[str, TaskNode],
 	*,
 	is_default: bool,
 	is_github_default: bool,
@@ -92,7 +96,7 @@ def task_info(
 	info = wire.TaskInfo(
 		name=name,
 		help=node.help,
-		command_preview=to_expression(expand_matrix(node) if expand else node),
+		command_preview=to_expression(expand_matrix(node)) if expand else preview(node, tasks),
 		matrix_axes={axis: list(values) for axis, values in overridable_axes(node).items()},
 		variants=None
 		if (bundles := declared_variants(node)) is None
@@ -110,6 +114,24 @@ def task_info(
 			"slowest_s": est.slowest_s,
 		}
 	)
+
+
+def preview(node: TaskNode, tasks: Mapping[str, TaskNode]) -> str:
+	"""
+	>>> from camas import Parallel, Task
+	>>> lint = Task("ruff check .", name="lint")
+	>>> preview(Parallel(lint, "pytest", name="check"), {"lint": lint})
+	'Parallel(lint, Task("pytest"), name="check")'
+	"""
+
+	def member(child: TaskNode) -> str:
+		return (
+			reference(child.name)
+			if child.name is not None and tasks.get(child.name) == child
+			else preview(child, tasks)
+		)
+
+	return to_expression(node, member)
 
 
 def param_info(name: str, param: AnyParam) -> wire.ParamInfo:

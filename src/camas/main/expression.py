@@ -7,6 +7,7 @@ import ast
 import json
 import re
 import sys
+from keyword import iskeyword
 from typing import TYPE_CHECKING, Final, cast
 
 if sys.version_info >= (3, 11):
@@ -31,7 +32,7 @@ from ..v0.task import (
 )
 
 if TYPE_CHECKING:
-	from collections.abc import Mapping
+	from collections.abc import Callable, Mapping
 	from pathlib import Path
 
 from ..v0.task import PathScope, WhenPredicate
@@ -403,7 +404,7 @@ def parse_expression(expr: str, tasks: Mapping[str, TaskNode] | None = None) -> 
 		sys.exit(2)
 
 
-def to_expression(node: TaskNode) -> str:
+def to_expression(node: TaskNode, member: Callable[[TaskNode], str] | None = None) -> str:
 	r"""
 	>>> to_expression(Task("echo hi"))
 	'Task("echo hi")'
@@ -434,6 +435,8 @@ def to_expression(node: TaskNode) -> str:
 	>>> from camas.v0.task import AgentFormat
 	>>> to_expression(Task("ruff check .", agent_format=AgentFormat("--output-format sarif", "sarif")))
 	'Task("ruff check .", agent_format=AgentFormat("--output-format sarif", "sarif"))'
+	>>> to_expression(Sequential("a", Parallel("b"), name="s"), member=lambda child: "…")
+	'Sequential(…, …, name="s")'
 	"""
 	match node:
 		case Task(
@@ -457,7 +460,7 @@ def to_expression(node: TaskNode) -> str:
 				", agent_only=True" if isinstance(group, Pipe) and group.agent_only else ""
 			)
 			return (
-				f"{type(group).__name__}({render_members(group.tasks)}{name_kwarg(group.name)}"
+				f"{type(group).__name__}({', '.join(map(member or to_expression, group.tasks))}{name_kwarg(group.name)}"
 				f"{matrix_kwarg(group.matrix)}{variants_kwarg(group.variants)}"
 				f"{env_kwarg(group.env)}{cwd_kwarg(group.cwd)}"
 				f"{help_kwarg(group.help)}{paths_kwarg(group.paths)}{when_kwarg(group.when)}"
@@ -467,8 +470,14 @@ def to_expression(node: TaskNode) -> str:
 			assert_never(node)
 
 
-def render_members(tasks: tuple[TaskNode, ...]) -> str:
-	return ", ".join(to_expression(child) for child in tasks)
+def reference(name: str) -> str:
+	"""
+	>>> reference("libs.check"), reference("my-task"), reference("class")
+	('libs.check', 'Ref("my-task")', 'Ref("class")')
+	"""
+	if name.isascii() and all(p.isidentifier() and not iskeyword(p) for p in name.split(".")):
+		return name
+	return f"Ref({quote(name)})"
 
 
 def name_kwarg(name: str | None) -> str:

@@ -5,9 +5,12 @@ from __future__ import annotations
 
 from typing import TYPE_CHECKING
 
-from camas import Claude, Config, Parallel, Sequential, Task
+import pytest
+
+from camas import Claude, Command, Config, Parallel, Sequential, Task
 from camas.core.timings import CacheKey, TaskTiming
 from camas.main.compose.names import config_names
+from camas.main.expression import parse_expression, to_expression
 from camas.main.state import ConfigNames
 from camas.mcp.catalog import to_list_response
 
@@ -47,6 +50,71 @@ def test_command_preview_is_fully_typed_expression() -> None:
 		resp.tasks[0].command_preview
 		== 'Sequential(Parallel(Task("d\'s actual command", name="d"), Task("e\'s actual command", name="e"), name="a"), Parallel(Task("b"), Task("c")), name="ci")'
 	)
+
+
+def _previews(tasks: dict[str, TaskNode], *, expand: bool = False) -> dict[str, str]:
+	return {t.name: t.command_preview for t in to_list_response(tasks, expand=expand).tasks}
+
+
+def test_a_nested_task_with_its_own_entry_is_shown_by_name() -> None:
+	lint = Task("ruff check .", name="lint")
+	check = Parallel(lint, Task("pytest"), name="check")
+	everything = Sequential(Parallel(lint, "sync"), check, name="all")
+	assert _previews({"lint": lint, "check": check, "all": everything}) == {
+		"lint": 'Task("ruff check .", name="lint")',
+		"check": 'Parallel(lint, Task("pytest"), name="check")',
+		"all": 'Sequential(Parallel(lint, Task("sync")), check, name="all")',
+	}
+
+
+@pytest.mark.parametrize(
+	"entries",
+	[
+		{},
+		{"lint": Task("ruff check src", name="lint")},
+		{"lint": Task("ruff check .", name="lint", cwd="sub")},
+		{"checks": Task("ruff check .", name="lint")},
+	],
+	ids=["no entry", "another command", "another folder", "another name"],
+)
+def test_a_nested_task_that_no_entry_of_its_name_equals_is_spelled_out(
+	entries: dict[str, TaskNode],
+) -> None:
+	node = Parallel(Task("ruff check .", name="lint"), name="check")
+	assert _previews({**entries, "check": node})["check"] == to_expression(node)
+
+
+def test_a_preview_by_name_reads_back_as_the_task() -> None:
+	tasks: dict[str, TaskNode] = {
+		"my-task": Task("a", name="my-task"),
+		"libs.b": Task("b", name="libs.b"),
+		"\ufb01x": Task("c", name="\ufb01x"),
+	}
+	node = Sequential(*tasks.values(), name="all")
+	shown = _previews({**tasks, "all": node})["all"]
+	assert shown == 'Sequential(Ref("my-task"), libs.b, Ref("\ufb01x"), name="all")'
+	assert parse_expression(shown, tasks) == node
+
+
+def test_expand_spells_nested_tasks_out() -> None:
+	lint = Task("ruff check .", name="lint")
+	check = Parallel(lint, name="check")
+	assert _previews({"lint": lint, "check": check}, expand=True)["check"] == to_expression(check)
+
+
+@pytest.mark.parametrize(
+	("expand", "expected"),
+	[
+		(False, 'Sequential(build, Task("upload"), name="ship")'),
+		(True, 'Sequential(Task("make", name="build"), Task("upload"), name="ship")'),
+	],
+)
+def test_a_command_shows_its_nested_tasks_as_a_task_does(expand: bool, expected: str) -> None:
+	build = Task("make", name="build")
+	resp = to_list_response(
+		{"build": build}, commands={"ship": Command(build, "upload", name="ship")}, expand=expand
+	)
+	assert resp.commands[0].command_preview == expected
 
 
 def test_no_config_marks_nothing() -> None:
