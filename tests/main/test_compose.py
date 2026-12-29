@@ -9,6 +9,7 @@ from typing import TYPE_CHECKING, cast
 import pytest
 
 from camas import Claude, Config, Parallel, Pipe, Project, Sequential, Task
+from camas.core.scope import scope_to_changed
 from camas.main.compose import load_py_tasks_state, load_scope, state_from_scope
 from camas.main.state import LoadErr, LoadOk
 from camas.v0.ref import Ref
@@ -86,6 +87,21 @@ def test_project_rebases_cwd_two_levels(tmp_path: Path) -> None:
 	tasks = load_scope(tmp_path / "tasks.py").tasks
 	assert tasks["libs.search.lint"].cwd == Path("libs/search/src")
 	assert tasks["libs.search"].cwd == Path("libs/search/src")
+
+
+def test_an_option_from_a_scope_function_stays_an_option_in_a_project(tmp_path: Path) -> None:
+	_write(tmp_path / "tasks.py", "from camas import Project\napi = Project('api')\n")
+	_write(
+		tmp_path / "api" / "tasks.py",
+		"from camas import Config, Task\n"
+		"own = Task('echo {paths}', cwd='app', paths=lambda c: ('--only', *c))\n"
+		"_ = Config(default_task=own)\n",
+	)
+	scoped = scope_to_changed(
+		load_scope(tmp_path / "tasks.py").tasks["api.own"], ("api/app/c.py", "api/app/-d.py")
+	)
+	assert isinstance(scoped, Task)
+	assert scoped.cmd == "echo --only c.py ./-d.py"
 
 
 def test_gap_dir_named_by_import(tmp_path: Path) -> None:

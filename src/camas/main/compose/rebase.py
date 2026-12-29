@@ -119,15 +119,19 @@ def wrap_pathscope(inner: PathScope, rel: PurePosixPath) -> PathScope:
 	()
 	>>> wrap_pathscope(lambda c: ("./x/", "../y", "/z", *c), PurePosixPath("api"))(("api/a",))
 	('api/x', 'api/../y', '/z', 'api/a')
+	>>> options = wrap_pathscope(lambda c: ("--only", *c), PurePosixPath("api"))
+	>>> options(("api/app/c.py", "api/-a.py")), options(())
+	(('--only', 'api/app/c.py', 'api/-a.py'), ('--only',))
 	"""
 
 	def scoped(changed: tuple[str, ...]) -> tuple[str, ...]:
-		if not changed:
-			return tuple(rebase_str_prefix(target, rel) for target in inner(()))
 		inside: Final = _inside(changed, rel)
 		return (
-			tuple(inside.get(part) or rebase_str_prefix(part, rel) for part in inner(tuple(inside)))
-			if inside
+			tuple(
+				inside.get(part) or (part if part.startswith("-") else rebase_str_prefix(part, rel))
+				for part in inner(tuple(inside))
+			)
+			if inside or not changed
 			else ()
 		)
 
