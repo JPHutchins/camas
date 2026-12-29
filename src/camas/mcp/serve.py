@@ -476,8 +476,10 @@ def tools(
 				command expression, and any matrix axes it expands across (versions, targets,
 				toolchains, platforms — whatever the project declares). Matrix tasks show the
 				unexpanded template by default (their axis values are listed separately, which
-				keeps discovery compact); pass expand_matrix=true to inline every resolved leaf
-				recursively. Two tasks are flagged: the default (what the developer runs while
+				keeps discovery compact), a nested task shows as its name when the list has an
+				equal one under it, and env variables show without their values. Pass
+				expand_matrix=true to inline every resolved leaf recursively, env values included.
+				Two tasks are flagged: the default (what the developer runs while
 				working) and the github default — the exact task this project's CI runs,
 				declared via Config(github_task=...) (camas is the single definition shared by
 				local and CI), so running it locally before you commit or push reproduces

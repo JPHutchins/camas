@@ -7,7 +7,7 @@ from typing import TYPE_CHECKING
 
 import pytest
 
-from camas import Claude, Command, Config, Parallel, Sequential, Task
+from camas import Claude, Command, Config, Parallel, Pipe, Sequential, Task
 from camas.core.timings import CacheKey, TaskTiming
 from camas.main.compose.names import config_names
 from camas.main.expression import parse_expression, to_expression
@@ -105,16 +105,43 @@ def test_expand_spells_nested_tasks_out() -> None:
 @pytest.mark.parametrize(
 	("expand", "expected"),
 	[
-		(False, 'Sequential(build, Task("upload"), name="ship")'),
-		(True, 'Sequential(Task("make", name="build"), Task("upload"), name="ship")'),
+		(False, 'Sequential(build, Task("upload", env={\'KEY\': ...}), name="ship")'),
+		(
+			True,
+			'Sequential(Task("make", name="build"), '
+			"Task(\"upload\", env={'KEY': 'x'}), name=\"ship\")",
+		),
 	],
 )
 def test_a_command_shows_its_nested_tasks_as_a_task_does(expand: bool, expected: str) -> None:
 	build = Task("make", name="build")
 	resp = to_list_response(
-		{"build": build}, commands={"ship": Command(build, "upload", name="ship")}, expand=expand
+		{"build": build},
+		commands={"ship": Command(build, Task("upload", env={"KEY": "x"}), name="ship")},
+		expand=expand,
 	)
 	assert resp.commands[0].command_preview == expected
+
+
+@pytest.mark.parametrize("node_type", [Parallel, Sequential, Pipe])
+def test_only_expand_shows_the_values_of_env(
+	node_type: type[Parallel | Pipe | Sequential],
+) -> None:
+	leaf = Task("deploy", env={"TOKEN": "hunter2"})
+	tasks: dict[str, TaskNode] = {"t": node_type(leaf, env={"STAGE": "production"}, name="t")}
+	shown = _previews(tasks)["t"]
+	assert "env={'TOKEN': ...}" in shown
+	assert "env={'STAGE': ...}" in shown
+	assert "hunter2" not in shown
+	assert "production" not in shown
+	assert "hunter2" in _previews(tasks, expand=True)["t"]
+	assert "production" in _previews(tasks, expand=True)["t"]
+
+
+def test_a_preview_without_env_values_does_not_run() -> None:
+	shown = _previews({"t": Task("deploy", env={"TOKEN": "hunter2"}, name="t")})["t"]
+	with pytest.raises(SystemExit):
+		parse_expression(shown)
 
 
 def test_no_config_marks_nothing() -> None:

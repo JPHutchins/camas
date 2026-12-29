@@ -325,9 +325,10 @@ class ListRequest(BaseModel):
 	expand_matrix: bool = Field(
 		default=False,
 		description=(
-			"Expand matrix tasks into their full per-axis command tree. Off by default: the "
-			"preview keeps the unexpanded template and the axes are reported under matrix_axes, "
-			"which is far smaller for a matrix over many values."
+			"Expand matrix tasks into their full per-axis command tree, and spell out nested "
+			"tasks and the values of env variables. Off by default: the preview keeps the "
+			"unexpanded template and the axes are reported under matrix_axes, which is far smaller "
+			"for a matrix over many values."
 		),
 	)
 

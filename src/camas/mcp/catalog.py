@@ -3,6 +3,7 @@
 
 from __future__ import annotations
 
+from functools import partial
 from typing import TYPE_CHECKING, Final
 
 from ..core.attached import command_shape
@@ -51,8 +52,8 @@ def to_list_response(
 			wire.CommandInfo(
 				name=name,
 				help=command.help,
-				command_preview=preview(
-					strip_agent_only_pipes(command_shape(command)), {} if expand else tasks
+				command_preview=(to_expression if expand else partial(preview, tasks=tasks))(
+					strip_agent_only_pipes(command_shape(command))
 				),
 				params=tuple(
 					param_info(param, value) for param, value in surfaced_params(command).items()
@@ -123,15 +124,15 @@ def preview(node: TaskNode, tasks: Mapping[str, TaskNode]) -> str:
 	>>> preview(Parallel(lint, "pytest", name="check"), {"lint": lint})
 	'Parallel(lint, Task("pytest"), name="check")'
 	"""
-
-	def member(child: TaskNode) -> str:
-		return (
+	return to_expression(
+		node,
+		lambda child: (
 			reference(child.name)
 			if child.name is not None and tasks.get(child.name) == child
 			else preview(child, tasks)
-		)
-
-	return to_expression(node, member)
+		),
+		env_values=False,
+	)
 
 
 def param_info(name: str, param: AnyParam) -> wire.ParamInfo:

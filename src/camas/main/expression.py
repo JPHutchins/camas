@@ -7,6 +7,7 @@ import ast
 import json
 import re
 import sys
+from functools import partial
 from keyword import iskeyword
 from typing import TYPE_CHECKING, Final, cast
 
@@ -404,7 +405,9 @@ def parse_expression(expr: str, tasks: Mapping[str, TaskNode] | None = None) -> 
 		sys.exit(2)
 
 
-def to_expression(node: TaskNode, member: Callable[[TaskNode], str] | None = None) -> str:
+def to_expression(
+	node: TaskNode, member: Callable[[TaskNode], str] | None = None, *, env_values: bool = True
+) -> str:
 	r"""
 	>>> to_expression(Task("echo hi"))
 	'Task("echo hi")'
@@ -437,6 +440,8 @@ def to_expression(node: TaskNode, member: Callable[[TaskNode], str] | None = Non
 	'Task("ruff check .", agent_format=AgentFormat("--output-format sarif", "sarif"))'
 	>>> to_expression(Sequential("a", Parallel("b"), name="s"), member=lambda child: "…")
 	'Sequential(…, …, name="s")'
+	>>> "/x" in to_expression(Sequential(Task("a", env={"HOME": "/x"})), env_values=False)
+	False
 	"""
 	match node:
 		case Task(
@@ -451,7 +456,7 @@ def to_expression(node: TaskNode, member: Callable[[TaskNode], str] | None = Non
 			agent_format=agent_format,
 		):
 			return (
-				f"Task({render_command(cmd)}{name_kwarg(name)}{env_kwarg(env)}"
+				f"Task({render_command(cmd)}{name_kwarg(name)}{env_kwarg(env, values=env_values)}"
 				f"{cwd_kwarg(cwd)}{help_kwarg(help)}{mutates_kwarg(mutates)}"
 				f"{paths_kwarg(paths)}{when_kwarg(when)}{agent_format_kwarg(agent_format)})"
 			)
@@ -460,9 +465,9 @@ def to_expression(node: TaskNode, member: Callable[[TaskNode], str] | None = Non
 				", agent_only=True" if isinstance(group, Pipe) and group.agent_only else ""
 			)
 			return (
-				f"{type(group).__name__}({', '.join(map(member or to_expression, group.tasks))}{name_kwarg(group.name)}"
+				f"{type(group).__name__}({', '.join(map(member or partial(to_expression, env_values=env_values), group.tasks))}{name_kwarg(group.name)}"
 				f"{matrix_kwarg(group.matrix)}{variants_kwarg(group.variants)}"
-				f"{env_kwarg(group.env)}{cwd_kwarg(group.cwd)}"
+				f"{env_kwarg(group.env, values=env_values)}{cwd_kwarg(group.cwd)}"
 				f"{help_kwarg(group.help)}{paths_kwarg(group.paths)}{when_kwarg(group.when)}"
 				f"{agent_only_kwarg})"
 			)
@@ -492,8 +497,12 @@ def variants_kwarg(variants: tuple[dict[str, str], ...] | None) -> str:
 	return f", variants={variants!r}" if variants is not None else ""
 
 
-def env_kwarg(env: Mapping[str, str]) -> str:
-	return f", env={dict(env)!r}" if env else ""
+def env_kwarg(env: Mapping[str, str], *, values: bool) -> str:
+	if not env:
+		return ""
+	if values:
+		return f", env={dict(env)!r}"
+	return f", env={{{', '.join(f'{name!r}: ...' for name in env)}}}"
 
 
 def cwd_kwarg(cwd: Path | None) -> str:
