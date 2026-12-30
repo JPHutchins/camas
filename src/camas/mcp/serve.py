@@ -684,11 +684,7 @@ def list_call(session: Session, arguments: dict[str, Any]) -> types.CallToolResu
 				expand=req.expand_matrix,
 				commands=commands,
 			)
-			return success(
-				with_warning(session, list_text(resp, expand_matrix=req.expand_matrix)),
-				resp,
-				session.compat,
-			)
+			return success(session, list_text(resp, expand_matrix=req.expand_matrix), resp)
 		case _:
 			assert_never(session.project)
 
@@ -697,12 +693,12 @@ def check_call(session: Session) -> types.CallToolResult:
 	resp = to_check_response(session.project).model_copy(
 		update={"server_version": running_version()}
 	)
-	return success(with_warning(session, check_text(resp)), resp, session.compat)
+	return success(session, check_text(resp), resp)
 
 
 def docs_call(session: Session) -> types.CallToolResult:
 	resp = to_docs_response()
-	return success(with_warning(session, docs_text(resp)), resp, session.compat)
+	return success(session, docs_text(resp), resp)
 
 
 def init_call(session: Session, arguments: dict[str, Any]) -> types.CallToolResult:
@@ -714,14 +710,14 @@ def init_call(session: Session, arguments: dict[str, Any]) -> types.CallToolResu
 		created = create_starter_tasks_py(session.base, verbose=req.verbose)
 	except FileExistsError:
 		resp = wire.InitResponse(status="exists", path=str(session.base / "tasks.py"))
-		return success(init_text(resp), resp, session.compat)
+		return success(session, init_text(resp), resp)
 	except OSError as e:
 		return error_result(f"camas_init: could not scaffold tasks.py: {e}")
 	session.refresh()
 	resp = wire.InitResponse(
 		status="created", path=str(created), content=starter_text(verbose=req.verbose)
 	)
-	return success(init_text(resp), resp, session.compat)
+	return success(session, init_text(resp), resp)
 
 
 async def run_call(session: Session, arguments: dict[str, Any]) -> types.CallToolResult:
@@ -780,14 +776,27 @@ async def run_for(
 	scoped = named_as_written(observed)
 	if scoped is None:
 		return nothing_covered_result(session, changed, reports_failures=req.reports_failures)
-	args = tuple(req.args)
+	return await execute(session, config, req, name, scoped, observed, jobs)
+
+
+async def execute(
+	session: Session,
+	config: Config | None,
+	req: wire.RunRequest,
+	name: str,
+	node: TaskNode,
+	observed: timings.Observed,
+	jobs: int | None,
+	summary: BudgetSummary | None = None,
+) -> types.CallToolResult:
+	report: Final = to_budget_report(summary) if summary is not None else None
+	above: Final = f"{headline(summary)}\n\n" if summary is not None else ""
+	args: Final = tuple(req.args)
 	if req.dry_run:
-		plan = planned_for_agent(scoped, args)
-		return success(
-			with_warning(session, dry_run_text(plan)), to_plan_response(plan), session.compat
-		)
-	ran = await run_for_agent(
-		scoped,
+		plan: Final = planned_for_agent(node, args)
+		return success(session, f"{above}{dry_run_text(plan)}", to_plan_response(plan, report))
+	ran: Final = await run_for_agent(
+		node,
 		session.camas_dir,
 		name,
 		args=args,
@@ -797,18 +806,21 @@ async def run_for(
 		identities=observed.identities,
 	)
 	observed.record(ran.result)
-	resp = to_run_response(
+	resp: Final = to_run_response(
 		ran.node,
 		ran.result,
 		verbosity=req.verbosity,
 		report_paths=ran.report_paths,
 		logs=ran.logs,
+		budget=report,
 	)
-	tip = agent_format_tip(ran.node, ran.result, ran.report_paths, resp.diagnostics)
 	return success(
-		with_warning(session, run_text(name, resp, ran.failure_logs) + tip),
-		resp,
-		session.compat,
+		session,
+		f"{above}{run_text(name, resp, ran.failure_logs)}",
+		resp
+		if req.task is not None
+		else resp.model_copy(update={"warnings": (f"No `task` was given, so this ran {name!r}.",)}),
+		hints=agent_format_tip(ran.node, ran.result, ran.report_paths, resp.diagnostics),
 		links=log_links(resp, ran.failure_logs),
 	)
 
@@ -822,7 +834,9 @@ def record_gate(camas_dir: Path | None, outcome: GateOutcome) -> None:
 		)
 
 
-def empty_run_response(*, reports_failures: bool = True) -> wire.RunResponse:
+def empty_run_response(
+	*, reports_failures: bool = True, budget: wire.BudgetReport | None = None
+) -> wire.RunResponse:
 	return wire.RunResponse(
 		returncode=0,
 		elapsed=0.0,
@@ -832,6 +846,7 @@ def empty_run_response(*, reports_failures: bool = True) -> wire.RunResponse:
 		interrupt_count=0,
 		leaves=(),
 		diagnostics=() if reports_failures else None,
+		budget=budget,
 	)
 
 
@@ -839,9 +854,10 @@ def nothing_covered_result(
 	session: Session, paths: Iterable[ChangedPath], *, reports_failures: bool = True
 ) -> types.CallToolResult:
 	return success(
-		with_warning(session, coverage_message(paths)),
+		session,
+		"",
 		empty_run_response(reports_failures=reports_failures),
-		session.compat,
+		hints=(coverage_message(paths),),
 	)
 
 
@@ -919,65 +935,19 @@ async def run_budget(
 	match outcome:
 		case NothingToRun(summary=summary, cause=cause):
 			return success(
-				with_warning(session, f"{headline(summary)}\n\n{cause}"),
-				attach_budget(
-					empty_run_response(reports_failures=req.reports_failures),
-					to_budget_report(summary),
+				session,
+				headline(summary),
+				empty_run_response(
+					reports_failures=req.reports_failures, budget=to_budget_report(summary)
 				),
-				session.compat,
+				hints=(cause,),
 			)
 		case BudgetRun(keying=observed, summary=summary):
-			return await execute_budgeted(session, config, req, label, observed, summary, jobs)
+			run_node: Final = named_as_written(observed)
+			assert run_node is not None
+			return await execute(session, config, req, label, run_node, observed, jobs, summary)
 		case _:
 			assert_never(outcome)
-
-
-async def execute_budgeted(
-	session: Session,
-	config: Config | None,
-	req: wire.RunRequest,
-	label: str,
-	observed: timings.Observed,
-	summary: BudgetSummary,
-	jobs: int | None,
-) -> types.CallToolResult:
-	run_node: Final = named_as_written(observed)
-	assert run_node is not None
-	report = to_budget_report(summary)
-	if req.dry_run:
-		plan = planned_for_agent(run_node)
-		return success(
-			with_warning(session, f"{headline(summary)}\n\n{dry_run_text(plan)}"),
-			attach_budget(to_plan_response(plan), report),
-			session.compat,
-		)
-	ran = await run_for_agent(
-		run_node,
-		session.camas_dir,
-		label,
-		jobs=jobs,
-		base=base_for(session),
-		leaf_color=leaf_color_of(config),
-		identities=observed.identities,
-	)
-	observed.record(ran.result)
-	resp = to_run_response(
-		ran.node,
-		ran.result,
-		verbosity=req.verbosity,
-		report_paths=ran.report_paths,
-		logs=ran.logs,
-		budget=report,
-	)
-	tip = agent_format_tip(ran.node, ran.result, ran.report_paths, resp.diagnostics)
-	return success(
-		with_warning(
-			session, f"{headline(summary)}\n\n{run_text(label, resp, ran.failure_logs)}{tip}"
-		),
-		resp,
-		session.compat,
-		links=log_links(resp, ran.failure_logs),
-	)
 
 
 def run_source(
@@ -1033,10 +1003,6 @@ def _excluded_leaf(o: OverBudget) -> wire.ExcludedLeaf:
 	return wire.ExcludedLeaf(
 		name=task_label(o.task), reason="over_budget", estimated_s=o.estimated_s
 	)
-
-
-def attach_budget(resp: wire.RunResponse, report: wire.BudgetReport) -> wire.RunResponse:
-	return resp.model_copy(update={"budget": report})
 
 
 def census_of_report(report: wire.BudgetReport) -> BudgetCensus:
@@ -1227,28 +1193,28 @@ def init_text(resp: wire.InitResponse) -> str:
 			assert_never(resp.status)
 
 
-def with_warning(session: Session, text: str) -> str:
-	if session.version_warning is None:
-		return text
-	return session.version_warning + "\n\n" + text
-
-
 def success(
+	session: Session,
 	text: str,
-	model: wire.ListResponse
-	| wire.RunResponse
-	| wire.CheckResponse
-	| wire.DocsResponse
-	| wire.GateResponse
-	| wire.InitResponse
-	| wire.GithubMatrixResponse,
-	compat: Compat,
+	answer: wire.Answer,
 	*,
+	hints: tuple[str, ...] = (),
 	links: tuple[types.ResourceLink, ...] = (),
 ) -> types.CallToolResult:
+	"""`text` has to say what `answer.warnings` has."""
+	version: Final = (session.version_warning,) if session.version_warning is not None else ()
 	return types.CallToolResult(
-		content=[types.TextContent(type="text", text=text), *links],
-		structuredContent=model.model_dump(mode="json") if compat.emit_structured else None,
+		content=[
+			types.TextContent(
+				type="text", text="\n\n".join((*version, *((text,) if text else ()), *hints))
+			),
+			*links,
+		],
+		structuredContent=answer.model_copy(
+			update={"warnings": (*version, *answer.warnings, *hints)}
+		).model_dump(mode="json")
+		if session.compat.emit_structured
+		else None,
 		isError=False,
 	)
 
@@ -1364,7 +1330,7 @@ async def gate_for(
 	if changed is None:
 		nothing: Final = GateOutcome("green", None, None, None, coverage_message(req.paths))
 		resp = to_gate_response(nothing, None, rerun)
-		return success(with_warning(session, gate_text(resp)), resp, session.compat)
+		return success(session, gate_text(resp), resp)
 	fix = config.gate_fix() if config is not None else None
 	settled = await settle(
 		fix,
@@ -1389,12 +1355,14 @@ async def gate_for(
 	resp = to_gate_response(
 		outcome, budget, rerun, fix_note(unsatisfiable_message(fix) if fix else None, settled)
 	)
-	nudge = (
-		agent_format_tip(outcome.node, outcome.result, outcome.report_paths, resp.diagnostics)
+	return success(
+		session,
+		gate_text(resp),
+		resp,
+		hints=agent_format_tip(outcome.node, outcome.result, outcome.report_paths, resp.diagnostics)
 		if outcome.node is not None and outcome.result is not None
-		else ""
+		else (),
 	)
-	return success(with_warning(session, gate_text(resp) + nudge), resp, session.compat)
 
 
 async def fix_call(session: Session, arguments: dict[str, Any]) -> types.CallToolResult:
@@ -1438,45 +1406,38 @@ async def fix_for(
 			keying = timings.observed(session.camas_dir, expanded, changed)
 			if keying.node is not None:
 				prepared = keying
-	empty_cause: str | None
-	links: tuple[types.ResourceLink, ...] = ()
 	if prepared is None:
-		resp = empty_run_response()
-		empty_cause = (
+		cause: Final = (
 			"no fix node registered (Config.agent.fix is None)"
 			if fix_node is None
 			else blocked
 			if blocked is not None
 			else "no fix leaf covers the paths"
 		)
-	else:
-		node: Final = named_as_written(prepared)
-		if node is None:  # pragma: no cover  # prepared is only set with a node
-			return nothing_covered_result(session, req.paths)
-		ran = await run_plain(
-			node,
-			session.camas_dir,
-			req.task or (fix_node.name if fix_node else None) or "fix",
-			jobs=jobs,
-			base=base_for(session),
-			leaf_color=leaf_color_of(config),
-			identities=prepared.identities,
+		return success(
+			session,
+			"",
+			empty_run_response(),
+			hints=(f"camas_fix: nothing to fix — {cause}.",),
 		)
-		prepared.record(ran.result)
-		resp = to_run_response(ran.node, ran.result, logs=ran.logs)
-		links = log_links(resp, ran.failure_logs)
-		empty_cause = None
-	return success(
-		with_warning(session, fix_text(resp, empty_cause=empty_cause)),
-		resp,
-		session.compat,
-		links=links,
+	node: Final = named_as_written(prepared)
+	if node is None:  # pragma: no cover  # prepared is only set with a node
+		return nothing_covered_result(session, req.paths)
+	ran = await run_plain(
+		node,
+		session.camas_dir,
+		req.task or (fix_node.name if fix_node else None) or "fix",
+		jobs=jobs,
+		base=base_for(session),
+		leaf_color=leaf_color_of(config),
+		identities=prepared.identities,
 	)
+	prepared.record(ran.result)
+	resp = to_run_response(ran.node, ran.result, logs=ran.logs)
+	return success(session, fix_text(resp), resp, links=log_links(resp, ran.failure_logs))
 
 
-def fix_text(resp: wire.RunResponse, *, empty_cause: str | None = None) -> str:
-	if not resp.leaves:
-		return f"camas_fix: nothing to fix — {empty_cause}."
+def fix_text(resp: wire.RunResponse) -> str:
 	verdict = "FIXED" if resp.returncode == 0 else "FIX FAILED"
 	return "\n".join(
 		(
@@ -1512,7 +1473,7 @@ def github_matrix_for(
 		resp = to_github_matrix_response(name, node, tasks, req.shape)
 	except ValueError as e:
 		return error_result(str(e))
-	return success(with_warning(session, github_matrix_text(resp)), resp, session.compat)
+	return success(session, github_matrix_text(resp), resp)
 
 
 def resolve_github_matrix_node(
@@ -1848,7 +1809,13 @@ def run_gate_cli(
 		record_nudge(event)
 		print(nudge_text(resp), file=sys.stderr)
 		return args.nudge_exit
-	print(json.dumps(encodable(resp.model_dump(mode="json")), indent=2, ensure_ascii=False))
+	print(
+		json.dumps(
+			encodable(resp.model_dump(mode="json", exclude={"warnings"})),
+			indent=2,
+			ensure_ascii=False,
+		)
+	)
 	if resp.decision == "block":
 		print(gate_text(resp), file=sys.stderr)
 		return 2

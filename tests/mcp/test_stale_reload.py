@@ -203,6 +203,8 @@ async def test_new_code_that_cannot_start_is_served_in_process_with_a_notice(
 		assert reply == original
 		assert "did not start (SyntaxError: " in notice
 		assert "Reconnect the MCP server" in notice
+		assert result.structuredContent is not None
+		assert result.structuredContent["warnings"] == [notice]
 		assert len(notice.splitlines()) == 1
 		assert {tool.name for tool in (await server.client.list_tools()).tools} >= {"camas_run"}
 	assert "SyntaxError" in (project / "stderr.log").read_text()

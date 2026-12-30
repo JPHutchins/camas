@@ -910,20 +910,26 @@ async def test_run_call_under_dry_run_previews(tmp_path: Path) -> None:
 async def test_run_call_under_nothing_fits(tmp_path: Path) -> None:
 	_record(tmp_path, [("a", 9.0)])
 	a = Task(("python", "-c", "print('a')"), name="a")
-	session = _session({"p": Parallel(a, name="p")}, None, tmp_path)
+	session = _session({"p": Parallel(a, name="p")}, None, tmp_path, rich=True)
 	result = await serve.run_call(session, {"task": "p", "under": 0.5})
 	assert result.isError is False
-	assert "All leaves exceed the budget — nothing to run." in _text(result)
+	assert result.structuredContent is not None
+	(cause,) = result.structuredContent["warnings"]
+	assert cause == "All leaves exceed the budget — nothing to run."
+	assert _text(result).endswith(cause)
 
 
 async def test_run_call_under_mid_pipe_cut_says_what_actually_happened(tmp_path: Path) -> None:
 	_record(tmp_path, [("gen", 9.0), ("sarif", 0.1)])
 	gen = Task("cargo clippy", name="gen")
 	sarif = Task("clippy-sarif", name="sarif")
-	session = _session({"p": Pipe(gen, sarif, name="p")}, None, tmp_path)
+	session = _session({"p": Pipe(gen, sarif, name="p")}, None, tmp_path, rich=True)
 	result = await serve.run_call(session, {"task": "p", "under": 1.0})
 	assert result.isError is False
-	assert "A mid-pipe cut would rewire the pipeline — nothing to run." in _text(result)
+	assert result.structuredContent is not None
+	(cause,) = result.structuredContent["warnings"]
+	assert cause == "A mid-pipe cut would rewire the pipeline — nothing to run."
+	assert _text(result).endswith(cause)
 
 
 async def test_run_call_under_budget_drops_the_last_runnable_leaf(tmp_path: Path) -> None:
@@ -931,13 +937,15 @@ async def test_run_call_under_budget_drops_the_last_runnable_leaf(tmp_path: Path
 	_record(tmp_path, [("gen", 9.0)])
 	gen = Task("cargo clippy", name="gen")
 	sarif = Task("clippy-sarif {paths}", name="sarif", paths="docs")
-	session = _session({"p": Pipe(gen, sarif, name="p")}, None, tmp_path)
+	session = _session({"p": Pipe(gen, sarif, name="p")}, None, tmp_path, rich=True)
 	result = await serve.run_call(session, {"task": "p", "under": 1.0, "paths": ["src/x.rs"]})
 	assert result.isError is False
+	assert result.structuredContent is not None
+	(cause,) = result.structuredContent["warnings"]
 	assert (
-		"The budget dropped the last runnable leaf for the changed paths — nothing to run."
-		in _text(result)
+		cause == "The budget dropped the last runnable leaf for the changed paths — nothing to run."
 	)
+	assert _text(result).endswith(cause)
 
 
 async def test_run_call_under_paths_covering_nothing_attaches_the_census(tmp_path: Path) -> None:
@@ -948,8 +956,10 @@ async def test_run_call_under_paths_covering_nothing_attaches_the_census(tmp_pat
 	session = _session({"p": Parallel(check, name="p")}, None, tmp_path, rich=True)
 	result = await serve.run_call(session, {"task": "p", "under": 1.0, "paths": ["docs/x.md"]})
 	assert result.isError is False
-	assert "No task leaf covers docs/x.md — nothing to run." in _text(result)
 	assert result.structuredContent is not None
+	(cause,) = result.structuredContent["warnings"]
+	assert cause == "No task leaf covers docs/x.md — nothing to run."
+	assert _text(result).endswith(cause)
 	budget = result.structuredContent["budget"]
 	assert budget["selected"] == []
 	assert [leaf["name"] for leaf in budget["not_covered"]] == ["check"]

@@ -144,7 +144,6 @@ async def run_command(
 		log_links,
 		run_text,
 		success,
-		with_warning,
 	)
 
 	with stdin_of(req.input) as stdin:
@@ -160,8 +159,8 @@ async def run_command(
 		ran.node, ran.result, verbosity=req.verbosity, full_tail=TAIL_LINES, logs=ran.logs
 	)
 	return success(
-		with_warning(session, run_text(req.name, resp, ran.failure_logs, tool="camas_command")),
+		session,
+		run_text(req.name, resp, ran.failure_logs, tool="camas_command"),
 		resp,
-		session.compat,
 		links=log_links(resp, ran.failure_logs),
 	)
