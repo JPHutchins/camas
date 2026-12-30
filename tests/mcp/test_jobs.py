@@ -182,6 +182,23 @@ def test_the_fix_command_takes_its_limit_from_the_environment(
 	assert (_marked(project, "ran"), _marked(project, "overlapped")) == ({"fix"}, set())
 
 
+@pytest.mark.parametrize("args", [("--dry-run",), ("--paths", "../out.txt")])
+def test_the_fix_command_reports_a_bad_limit_with_nothing_to_run(
+	args: tuple[str, ...],
+	tmp_path: Path,
+	monkeypatch: pytest.MonkeyPatch,
+	capsys: pytest.CaptureFixture[str],
+) -> None:
+	(tmp_path / "out.txt").touch()
+	(tmp_path / "project").mkdir()
+	argv = ["--root", str(_create_project(tmp_path / "project", window=0)), *args]
+	monkeypatch.setattr("sys.stdin", io.StringIO(""))
+	assert fix_cli(argv) == 0
+	monkeypatch.setenv("CAMAS_JOBS", "nope")
+	assert fix_cli(argv) == 2
+	assert f"camas mcp fix: {BAD}" in capsys.readouterr().err
+
+
 def test_a_bad_limit_does_not_block_a_fix_hook(
 	tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
 ) -> None:
