@@ -1448,11 +1448,13 @@ def test_entrypoint_mcp_init_routes_to_scaffold(
 	assert (tmp_path / ".mcp.json").exists()
 
 
-def test_mcp_cli_help_prints_usage(capsys: pytest.CaptureFixture[str]) -> None:
+@pytest.mark.parametrize("argv", [["--help"], ["gate", "--help"], ["fix", "--help"]])
+def test_mcp_cli_help_prints_usage(argv: list[str], capsys: pytest.CaptureFixture[str]) -> None:
 	from camas.mcp.cli import main
 
-	main(["--help"])
+	main(argv)
 	out = capsys.readouterr().out
+	assert "CAMAS_JOBS" in out
 	assert "camas mcp" in out
 	assert "--claude" in out
 	assert "--launcher" in out

@@ -47,6 +47,8 @@ Options:
   --root DIR    the project directory (default: $CAMAS_PROJECT_DIR, else $CLAUDE_PROJECT_DIR,
                 else the current directory)
   -h, --help    show this help
+
+CAMAS_JOBS caps how many leaves fix, gate and the tools run at once, unless `jobs` is given.
 """
 
 
