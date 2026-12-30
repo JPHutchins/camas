@@ -876,27 +876,32 @@ def require_task(tasks: Mapping[str, TaskNode], name: str) -> TaskNode:
 	return tasks[name]
 
 
-def required_axes_message(names: tuple[str, ...]) -> str:
+def required_axes_message(names: tuple[str, ...], *, overridable: bool) -> str:
 	plural = len(names) > 1
 	overrides = ", ".join(f'"{n}": ["VALUE"]' for n in names)
+	remedy = (
+		f"supply matrix_overrides={{{overrides}}}"
+		if overridable
+		else f"give {'them' if plural else 'it'} a value in tasks.py"
+	)
 	return (
 		f"matrix {'axes' if plural else 'axis'} {', '.join(repr(n) for n in names)} "
-		f"{'are' if plural else 'is'} required but unset — supply matrix_overrides={{{overrides}}}"
+		f"{'are' if plural else 'is'} required but unset — {remedy}"
 	)
 
 
-def unsatisfiable_message(node: TaskNode) -> str | None:
+def unsatisfiable_message(node: TaskNode, *, overridable: bool = False) -> str | None:
 	required = unfilled_required_axes(node)
 	if required:
-		return required_axes_message(required)
+		return required_axes_message(required, overridable=overridable)
 	empty = empty_variant_labels(node)
 	if empty:
 		return format_empty_variants_error(empty)
 	return None
 
 
-def require_filled_axes(node: TaskNode) -> None:
-	blocked = unsatisfiable_message(node)
+def require_filled_axes(node: TaskNode, *, overridable: bool = False) -> None:
+	blocked = unsatisfiable_message(node, overridable=overridable)
 	if blocked is not None:
 		raise ValueError(blocked)
 
@@ -909,7 +914,7 @@ def resolve_run_node(
 		node = override_matrix(node, {k: tuple(v) for k, v in req.matrix_overrides.items()})
 	if req.args and not isinstance(node, Task):
 		raise ValueError(f"pass-through args (--) only apply to Task, got {type(node).__name__}")
-	require_filled_axes(node)
+	require_filled_axes(node, overridable=True)
 	return name, node
 
 
@@ -926,7 +931,7 @@ async def run_budget(
 		label, source = run_source(tasks, config, req)
 		if req.matrix_overrides:
 			source = override_matrix(source, {k: tuple(v) for k, v in req.matrix_overrides.items()})
-		require_filled_axes(source)
+		require_filled_axes(source, overridable=True)
 		changed = changed_in(session, ToolName.RUN, req.paths)
 		jobs = resolve_jobs(req.jobs)
 	except ValueError as e:
