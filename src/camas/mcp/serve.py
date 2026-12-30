@@ -483,7 +483,8 @@ def tools(
 				working) and the github default — the exact task this project's CI runs,
 				declared via Config(github_task=...) (camas is the single definition shared by
 				local and CI), so running it locally before you commit or push reproduces
-				CI. A nested project in a task can run other tasks here than in CI or in a no-task
+				CI. A bare `camas` runs it under GitHub Actions, so a CI step is just `camas`.
+				A nested project in a task can run other tasks here than in CI or in a no-task
 				camas_run; `warnings` tells when the CI task isn't exactly what CI runs.
 				github_default is null when the project declares no github_task (camas never infers
 				it from CI workflow files). run_default names the task a no-task camas_run resolves
@@ -491,6 +492,7 @@ def tools(
 				null when no variable holds its task. Tasks whose leaves have been timed also carry
 				an estimated duration and their slowest leaf, so you can pick a quick task for the
 				inner loop and the thorough one before committing.
+				Run what `commands` lists with camas_command, never camas_run.
 				To see every command of one task, call camas_run(task=..., dry_run=true).
 				Use this first to discover valid task names for camas_run; it is the source of
 				truth. Read-only; runs nothing.
@@ -522,7 +524,9 @@ def tools(
 				scoped run of any task, pass paths=[…] (changed files, from the project's folder): each
 				{paths} command is narrowed to the files it covers, and it combines with under
 				(scope first, then budget). Compact failures-first summary by default; dry_run=true
-				previews the fully-resolved plan without executing. Omit task entirely to run the
+				previews the fully-resolved plan in `tree` without executing: lines after ┃ run in
+				parallel, those after ├─ and └─ in order or as a pipe, and env variables show
+				without their values. Omit task entirely to run the
 				project's configured default, or pass as_github=true to run what a bare `camas`
 				runs in CI, nested projects included. A non-zero result means a task failed — a
 				normal result, not a tool error.
@@ -541,10 +545,10 @@ def tools(
 				mypy) over it. Call this right after you write or edit tasks.py to confirm it
 				loads and type-checks before running anything — the tight authoring loop.
 				Returns a structured verdict (ok / load error / type error / no checker
-				available / no tasks file) carrying the exact diagnostics to fix. A broken file
-				is a normal result, not a tool error. On success the task catalog is refreshed,
-				so a newly-added task becomes runnable via camas_run without restarting the
-				server.
+				available / no tasks file, which camas_init scaffolds) carrying the exact
+				diagnostics to fix. A broken file is a normal result, not a tool error. On
+				success the task catalog is refreshed, so a newly-added task becomes runnable via
+				camas_run without restarting the server.
 			""").strip(),
 			input_schema=NO_ARGS_SCHEMA,
 			output_model=wire.CheckResponse,
@@ -561,7 +565,7 @@ def tools(
 				/ Config API, matrix expansion, per-leaf cwd and env, and custom output Effects,
 				with worked examples and the full API reference. Read the sections you need
 				before writing tasks.py, then validate your work with camas_check. The cited
-				source path is the API source of truth — read it for exact signatures.
+				source path is the API source of truth — read its v0/ submodules for exact signatures.
 			""").strip(),
 			input_schema=NO_ARGS_SCHEMA,
 			output_model=wire.DocsResponse,
@@ -580,7 +584,8 @@ def tools(
 				'green' (decision 'continue') when the checks pass, or 'needs_reasoning' (decision
 				'block') when a check still fails — then diagnostics carries the failing leaves and pipes. Pass
 				paths=[…] (the changed files) to scope; omit to gate the whole check node, which also
-				runs the fix over the whole tree. under=<seconds>
+				runs the fix over the whole tree. When a check fails, `rerun` has the arguments that
+				gate the same scope again. under=<seconds>
 				time-boxes the checks: leaves measured to exceed it are skipped (except the over-budget
 				stages of a pipe kept whole for its untimed siblings), untimed leaves run.
 			""").strip(),
@@ -623,8 +628,8 @@ def tools(
 				.camas/ run-log and timing directory beside it, and returns the path plus the file's
 				content so you can edit from there. Refuses to overwrite an existing tasks.py
 				(returns status 'exists', file untouched). The tasks it creates are immediately
-				runnable via camas_run — no restart. Then read camas_docs and validate edits with
-				camas_check.
+				runnable via camas_run — no restart. Then read camas_docs, validate edits with
+				camas_check, and see the tasks with camas_list.
 			""").strip(),
 			input_schema=wire.InitRequest.model_json_schema(),
 			output_model=wire.InitResponse,
@@ -642,8 +647,10 @@ def tools(
 				emits one job per child of a Parallel ({"task": [...]}, run as
 				`camas ${{ matrix.task }}`) — the common CI shape with no version matrix at all.
 				Omit shape to derive it; the response echoes the shape that was emitted plus a
-				job_command template, and pinning that shape in the workflow makes a later tasks.py
-				refactor fail loudly instead of silently reshaping the matrix. Pass task=<name>;
+				job_command template. In the workflow, consume the whole object with fromJSON(...),
+				or one axis at a time unless the shape is 'variants'. Pinning the shape there
+				(`camas <task> --github-matrix=<shape>`) makes a later tasks.py refactor fail
+				loudly instead of silently reshaping the matrix. Pass task=<name>;
 				omit to use the project default. Pin axes with matrix_overrides (like camas_run),
 				e.g. {"PY": ["3.13"]} — a variants= key filters to the bundles binding it. Every
 				emission is verified against the real run-set: each job must run exactly its own
@@ -684,11 +691,7 @@ def list_call(session: Session, arguments: dict[str, Any]) -> types.CallToolResu
 				expand=req.expand_matrix,
 				commands=commands,
 			)
-			return success(
-				with_warning(session, list_text(resp, expand_matrix=req.expand_matrix)),
-				resp,
-				session.compat,
-			)
+			return success(session, list_text(resp), resp)
 		case _:
 			assert_never(session.project)
 
@@ -697,12 +700,12 @@ def check_call(session: Session) -> types.CallToolResult:
 	resp = to_check_response(session.project).model_copy(
 		update={"server_version": running_version()}
 	)
-	return success(with_warning(session, check_text(resp)), resp, session.compat)
+	return success(session, check_text(resp), resp)
 
 
 def docs_call(session: Session) -> types.CallToolResult:
 	resp = to_docs_response()
-	return success(with_warning(session, docs_text(resp)), resp, session.compat)
+	return success(session, docs_text(resp), resp)
 
 
 def init_call(session: Session, arguments: dict[str, Any]) -> types.CallToolResult:
@@ -714,14 +717,14 @@ def init_call(session: Session, arguments: dict[str, Any]) -> types.CallToolResu
 		created = create_starter_tasks_py(session.base, verbose=req.verbose)
 	except FileExistsError:
 		resp = wire.InitResponse(status="exists", path=str(session.base / "tasks.py"))
-		return success(init_text(resp), resp, session.compat)
+		return success(session, init_text(resp), resp)
 	except OSError as e:
 		return error_result(f"camas_init: could not scaffold tasks.py: {e}")
 	session.refresh()
 	resp = wire.InitResponse(
 		status="created", path=str(created), content=starter_text(verbose=req.verbose)
 	)
-	return success(init_text(resp), resp, session.compat)
+	return success(session, init_text(resp), resp)
 
 
 async def run_call(session: Session, arguments: dict[str, Any]) -> types.CallToolResult:
@@ -780,14 +783,27 @@ async def run_for(
 	scoped = named_as_written(observed)
 	if scoped is None:
 		return nothing_covered_result(session, changed, reports_failures=req.reports_failures)
-	args = tuple(req.args)
+	return await execute(session, config, req, name, scoped, observed, jobs)
+
+
+async def execute(
+	session: Session,
+	config: Config | None,
+	req: wire.RunRequest,
+	name: str,
+	node: TaskNode,
+	observed: timings.Observed,
+	jobs: int | None,
+	summary: BudgetSummary | None = None,
+) -> types.CallToolResult:
+	report: Final = to_budget_report(summary) if summary is not None else None
+	above: Final = f"{headline(summary)}\n\n" if summary is not None else ""
+	args: Final = tuple(req.args)
 	if req.dry_run:
-		plan = planned_for_agent(scoped, args)
-		return success(
-			with_warning(session, dry_run_text(plan)), to_plan_response(plan), session.compat
-		)
-	ran = await run_for_agent(
-		scoped,
+		plan: Final = to_plan_response(planned_for_agent(node, args), report)
+		return success(session, f"{above}{dry_run_text(plan)}", plan)
+	ran: Final = await run_for_agent(
+		node,
 		session.camas_dir,
 		name,
 		args=args,
@@ -797,18 +813,22 @@ async def run_for(
 		identities=observed.identities,
 	)
 	observed.record(ran.result)
-	resp = to_run_response(
+	resp: Final = to_run_response(
 		ran.node,
 		ran.result,
 		verbosity=req.verbosity,
 		report_paths=ran.report_paths,
 		logs=ran.logs,
+		budget=report,
 	)
-	tip = agent_format_tip(ran.node, ran.result, ran.report_paths, resp.diagnostics)
 	return success(
-		with_warning(session, run_text(name, resp, ran.failure_logs) + tip),
+		session,
+		f"{above}{run_text(name, resp, ran.failure_logs)}",
 		resp,
-		session.compat,
+		hints=(
+			*((f"No `task` was given, so this ran {name!r}.",) if req.task is None else ()),
+			*agent_format_tip(ran.node, ran.result, ran.report_paths, resp.diagnostics),
+		),
 		links=log_links(resp, ran.failure_logs),
 	)
 
@@ -822,7 +842,9 @@ def record_gate(camas_dir: Path | None, outcome: GateOutcome) -> None:
 		)
 
 
-def empty_run_response(*, reports_failures: bool = True) -> wire.RunResponse:
+def empty_run_response(
+	*, reports_failures: bool = True, budget: wire.BudgetReport | None = None
+) -> wire.RunResponse:
 	return wire.RunResponse(
 		returncode=0,
 		elapsed=0.0,
@@ -832,6 +854,7 @@ def empty_run_response(*, reports_failures: bool = True) -> wire.RunResponse:
 		interrupt_count=0,
 		leaves=(),
 		diagnostics=() if reports_failures else None,
+		budget=budget,
 	)
 
 
@@ -839,9 +862,10 @@ def nothing_covered_result(
 	session: Session, paths: Iterable[ChangedPath], *, reports_failures: bool = True
 ) -> types.CallToolResult:
 	return success(
-		with_warning(session, coverage_message(paths)),
+		session,
+		"",
 		empty_run_response(reports_failures=reports_failures),
-		session.compat,
+		hints=(coverage_message(paths),),
 	)
 
 
@@ -919,65 +943,19 @@ async def run_budget(
 	match outcome:
 		case NothingToRun(summary=summary, cause=cause):
 			return success(
-				with_warning(session, f"{headline(summary)}\n\n{cause}"),
-				attach_budget(
-					empty_run_response(reports_failures=req.reports_failures),
-					to_budget_report(summary),
+				session,
+				headline(summary),
+				empty_run_response(
+					reports_failures=req.reports_failures, budget=to_budget_report(summary)
 				),
-				session.compat,
+				hints=(cause,),
 			)
 		case BudgetRun(keying=observed, summary=summary):
-			return await execute_budgeted(session, config, req, label, observed, summary, jobs)
+			run_node: Final = named_as_written(observed)
+			assert run_node is not None
+			return await execute(session, config, req, label, run_node, observed, jobs, summary)
 		case _:
 			assert_never(outcome)
-
-
-async def execute_budgeted(
-	session: Session,
-	config: Config | None,
-	req: wire.RunRequest,
-	label: str,
-	observed: timings.Observed,
-	summary: BudgetSummary,
-	jobs: int | None,
-) -> types.CallToolResult:
-	run_node: Final = named_as_written(observed)
-	assert run_node is not None
-	report = to_budget_report(summary)
-	if req.dry_run:
-		plan = planned_for_agent(run_node)
-		return success(
-			with_warning(session, f"{headline(summary)}\n\n{dry_run_text(plan)}"),
-			attach_budget(to_plan_response(plan), report),
-			session.compat,
-		)
-	ran = await run_for_agent(
-		run_node,
-		session.camas_dir,
-		label,
-		jobs=jobs,
-		base=base_for(session),
-		leaf_color=leaf_color_of(config),
-		identities=observed.identities,
-	)
-	observed.record(ran.result)
-	resp = to_run_response(
-		ran.node,
-		ran.result,
-		verbosity=req.verbosity,
-		report_paths=ran.report_paths,
-		logs=ran.logs,
-		budget=report,
-	)
-	tip = agent_format_tip(ran.node, ran.result, ran.report_paths, resp.diagnostics)
-	return success(
-		with_warning(
-			session, f"{headline(summary)}\n\n{run_text(label, resp, ran.failure_logs)}{tip}"
-		),
-		resp,
-		session.compat,
-		links=log_links(resp, ran.failure_logs),
-	)
 
 
 def run_source(
@@ -1035,10 +1013,6 @@ def _excluded_leaf(o: OverBudget) -> wire.ExcludedLeaf:
 	)
 
 
-def attach_budget(resp: wire.RunResponse, report: wire.BudgetReport) -> wire.RunResponse:
-	return resp.model_copy(update={"budget": report})
-
-
 def census_of_report(report: wire.BudgetReport) -> BudgetCensus:
 	return BudgetCensus(
 		budget_s=report.budget_s,
@@ -1071,16 +1045,12 @@ def log_links(
 	)
 
 
-def list_text(resp: wire.ListResponse, *, expand_matrix: bool) -> str:
-	lines = [f"{len(resp.tasks)} task(s) defined. Call camas_run with one of these names."]
+def list_text(resp: wire.ListResponse) -> str:
+	lines = [f"{len(resp.tasks)} task(s) defined."]
 	if resp.default is not None:
 		lines.append(f"default (developer's task): {resp.default}")
 	if resp.github_default is not None and not resp.warnings:
-		lines.append(
-			f"github default (exactly what CI runs; run before committing/pushing): "
-			f"{resp.github_default}. A bare `camas` runs it under GitHub Actions, so a CI "
-			f"step is just `camas` — naming the task there is redundant."
-		)
+		lines.append(f"github default (exactly what CI runs): {resp.github_default}")
 	lines.extend(resp.warnings)
 	if resp.run_default is not None and resp.run_default != resp.default:
 		lines.append(f"no-task camas_run runs: {resp.run_default}")
@@ -1099,14 +1069,8 @@ def list_text(resp: wire.ListResponse, *, expand_matrix: bool) -> str:
 		lines.append(f"      {t.command_preview}")
 	if resp.commands:
 		lines.append("")
-		lines.append("Commands (side-effectful; run with camas_command, never camas_run):")
+		lines.append("Commands:")
 		lines.extend(map(command_line, resp.commands))
-	if not expand_matrix and any(t.matrix_axes for t in resp.tasks):
-		lines.append("")
-		lines.append(
-			"Matrix previews collapsed to templates; call camas_list with expand_matrix=true "
-			"for the fully-expanded per-leaf tree."
-		)
 	return "\n".join(lines)
 
 
@@ -1142,9 +1106,8 @@ def failure_lines(resp: wire.RunResponse) -> tuple[str, ...]:
 	return ("", "Failures:", *envelope_lines(resp.diagnostics)) if resp.diagnostics else ()
 
 
-def dry_run_text(node: TaskNode) -> str:
-	plan = "\n".join(render_tree_lines(node, show_cmd=True, color=False))
-	return f"Dry run — fully-resolved plan, nothing executed:\n{plan}"
+def dry_run_text(resp: wire.RunResponse) -> str:
+	return f"Dry run — fully-resolved plan, nothing executed:\n{resp.tree}"
 
 
 def check_text(resp: wire.CheckResponse) -> str:
@@ -1171,10 +1134,7 @@ def check_text(resp: wire.CheckResponse) -> str:
 				f"checker is available.\n{resp.diagnostics}"
 			)
 		case "no_tasks":
-			verdict = (
-				"camas_check: no tasks.py or [tool.camas.tasks] found in this project. "
-				"Call camas_init to scaffold a commented starter, or camas_docs to author one."
-			)
+			verdict = "camas_check: no tasks.py or [tool.camas.tasks] found in this project."
 		case _:
 			assert_never(resp.status)
 	version_note = (
@@ -1202,53 +1162,42 @@ def loaded_counts(resp: wire.CheckResponse) -> str:
 def docs_text(resp: wire.DocsResponse) -> str:
 	return (
 		"camas authoring guide. The API source of truth is the installed camas package at:\n"
-		f"  {resp.source}\n"
-		"Read its v0/ submodules for exact Task/Sequential/Parallel/Pipe/Config signatures; "
-		"validate your tasks.py with camas_check."
-		f"\n\n{resp.tutorial}"
+		f"  {resp.source}\n\n{resp.tutorial}"
 	)
 
 
 def init_text(resp: wire.InitResponse) -> str:
 	match resp.status:
 		case "created":
-			return (
-				f"Scaffolded a starter tasks.py at:\n  {resp.path}\n"
-				"Replace its placeholder commands with your real ones (see camas_docs), then "
-				"validate with camas_check and list with camas_list. The scaffolded file:\n\n"
-				f"{resp.content}"
-			)
+			return f"Scaffolded a starter tasks.py at:\n  {resp.path}\n\n{resp.content}"
 		case "exists":
-			return (
-				f"A tasks.py already exists at:\n  {resp.path}\nLeft untouched. "
-				"Use camas_list to see its tasks, or camas_docs + camas_check to edit it."
-			)
+			return f"A tasks.py already exists at:\n  {resp.path}\nLeft untouched."
 		case _:
 			assert_never(resp.status)
 
 
-def with_warning(session: Session, text: str) -> str:
-	if session.version_warning is None:
-		return text
-	return session.version_warning + "\n\n" + text
-
-
 def success(
+	session: Session,
 	text: str,
-	model: wire.ListResponse
-	| wire.RunResponse
-	| wire.CheckResponse
-	| wire.DocsResponse
-	| wire.GateResponse
-	| wire.InitResponse
-	| wire.GithubMatrixResponse,
-	compat: Compat,
+	answer: wire.Answer,
 	*,
+	hints: tuple[str, ...] = (),
 	links: tuple[types.ResourceLink, ...] = (),
 ) -> types.CallToolResult:
+	"""`text` has to say what `answer.warnings` has."""
+	version: Final = (session.version_warning,) if session.version_warning is not None else ()
 	return types.CallToolResult(
-		content=[types.TextContent(type="text", text=text), *links],
-		structuredContent=model.model_dump(mode="json") if compat.emit_structured else None,
+		content=[
+			types.TextContent(
+				type="text", text="\n\n".join((*version, *((text,) if text else ()), *hints))
+			),
+			*links,
+		],
+		structuredContent=answer.model_copy(
+			update={"warnings": (*version, *answer.warnings, *hints)}
+		).model_dump(mode="json")
+		if session.compat.emit_structured
+		else None,
 		isError=False,
 	)
 
@@ -1317,8 +1266,6 @@ def completion_lines(leaf: wire.LeafReport) -> tuple[str, ...]:
 			return (f"SKIP   {leaf.name}{blame}",)
 		case wire.Errored(returncode=rc, message=message):
 			return (f"ERROR  {leaf.name} (exit {rc}): {message}",)
-		case wire.Planned():
-			return (f"PLAN   {leaf.name}",)
 		case _:
 			assert_never(leaf.completion)
 
@@ -1364,7 +1311,7 @@ async def gate_for(
 	if changed is None:
 		nothing: Final = GateOutcome("green", None, None, None, coverage_message(req.paths))
 		resp = to_gate_response(nothing, None, rerun)
-		return success(with_warning(session, gate_text(resp)), resp, session.compat)
+		return success(session, gate_text(resp), resp)
 	fix = config.gate_fix() if config is not None else None
 	settled = await settle(
 		fix,
@@ -1389,12 +1336,14 @@ async def gate_for(
 	resp = to_gate_response(
 		outcome, budget, rerun, fix_note(unsatisfiable_message(fix) if fix else None, settled)
 	)
-	nudge = (
-		agent_format_tip(outcome.node, outcome.result, outcome.report_paths, resp.diagnostics)
+	return success(
+		session,
+		gate_text(resp),
+		resp,
+		hints=agent_format_tip(outcome.node, outcome.result, outcome.report_paths, resp.diagnostics)
 		if outcome.node is not None and outcome.result is not None
-		else ""
+		else (),
 	)
-	return success(with_warning(session, gate_text(resp) + nudge), resp, session.compat)
 
 
 async def fix_call(session: Session, arguments: dict[str, Any]) -> types.CallToolResult:
@@ -1438,45 +1387,38 @@ async def fix_for(
 			keying = timings.observed(session.camas_dir, expanded, changed)
 			if keying.node is not None:
 				prepared = keying
-	empty_cause: str | None
-	links: tuple[types.ResourceLink, ...] = ()
 	if prepared is None:
-		resp = empty_run_response()
-		empty_cause = (
+		cause: Final = (
 			"no fix node registered (Config.agent.fix is None)"
 			if fix_node is None
 			else blocked
 			if blocked is not None
 			else "no fix leaf covers the paths"
 		)
-	else:
-		node: Final = named_as_written(prepared)
-		if node is None:  # pragma: no cover  # prepared is only set with a node
-			return nothing_covered_result(session, req.paths)
-		ran = await run_plain(
-			node,
-			session.camas_dir,
-			req.task or (fix_node.name if fix_node else None) or "fix",
-			jobs=jobs,
-			base=base_for(session),
-			leaf_color=leaf_color_of(config),
-			identities=prepared.identities,
+		return success(
+			session,
+			"",
+			empty_run_response(),
+			hints=(f"camas_fix: nothing to fix — {cause}.",),
 		)
-		prepared.record(ran.result)
-		resp = to_run_response(ran.node, ran.result, logs=ran.logs)
-		links = log_links(resp, ran.failure_logs)
-		empty_cause = None
-	return success(
-		with_warning(session, fix_text(resp, empty_cause=empty_cause)),
-		resp,
-		session.compat,
-		links=links,
+	node: Final = named_as_written(prepared)
+	if node is None:  # pragma: no cover  # prepared is only set with a node
+		return nothing_covered_result(session, req.paths)
+	ran = await run_plain(
+		node,
+		session.camas_dir,
+		req.task or (fix_node.name if fix_node else None) or "fix",
+		jobs=jobs,
+		base=base_for(session),
+		leaf_color=leaf_color_of(config),
+		identities=prepared.identities,
 	)
+	prepared.record(ran.result)
+	resp = to_run_response(ran.node, ran.result, logs=ran.logs)
+	return success(session, fix_text(resp), resp, links=log_links(resp, ran.failure_logs))
 
 
-def fix_text(resp: wire.RunResponse, *, empty_cause: str | None = None) -> str:
-	if not resp.leaves:
-		return f"camas_fix: nothing to fix — {empty_cause}."
+def fix_text(resp: wire.RunResponse) -> str:
 	verdict = "FIXED" if resp.returncode == 0 else "FIX FAILED"
 	return "\n".join(
 		(
@@ -1512,7 +1454,7 @@ def github_matrix_for(
 		resp = to_github_matrix_response(name, node, tasks, req.shape)
 	except ValueError as e:
 		return error_result(str(e))
-	return success(with_warning(session, github_matrix_text(resp)), resp, session.compat)
+	return success(session, github_matrix_text(resp), resp)
 
 
 def resolve_github_matrix_node(
@@ -1536,22 +1478,12 @@ def resolve_github_matrix_node(
 def github_matrix_text(resp: wire.GithubMatrixResponse) -> str:
 	compact = format_matrix_json(resp.matrix, pretty=False)
 	pretty = format_matrix_json(resp.matrix, pretty=True)
-	consume = (
-		"Consume the whole object with fromJSON(...) — an include: list has no per-axis arrays "
-		"to read individually."
-		if resp.shape == "variants"
-		else "Consume the whole object with fromJSON(...), or one axis at a time, e.g. "
-		f"fromJSON(needs.discover.outputs.matrix).{next(iter(resp.matrix))}."
-	)
 	return (
 		f"camas_github_matrix {resp.task!r}: GitHub Actions strategy.matrix "
 		f"(shape={resp.shape})\n\n"
 		f"{pretty}\n\n"
 		f"Compact (for $GITHUB_OUTPUT): {compact}\n"
-		f"Job command: {resp.job_command}\n"
-		f"{consume}\n"
-		f"Pin the shape to keep it stable: camas <task> --github-matrix={resp.shape} "
-		f"(or shape={resp.shape!r} here)."
+		f"Job command: {resp.job_command}"
 	)
 
 
@@ -1848,7 +1780,13 @@ def run_gate_cli(
 		record_nudge(event)
 		print(nudge_text(resp), file=sys.stderr)
 		return args.nudge_exit
-	print(json.dumps(encodable(resp.model_dump(mode="json")), indent=2, ensure_ascii=False))
+	print(
+		json.dumps(
+			encodable(resp.model_dump(mode="json", exclude={"warnings"})),
+			indent=2,
+			ensure_ascii=False,
+		)
+	)
 	if resp.decision == "block":
 		print(gate_text(resp), file=sys.stderr)
 		return 2

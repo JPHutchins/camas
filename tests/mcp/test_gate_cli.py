@@ -136,6 +136,7 @@ def test_gate_cli_green(
 	assert out["decision"] == "continue"
 	assert out["residual_class"] == "green"
 	assert out["rerun"]["paths"] == ["sample.py"]
+	assert "warnings" not in out
 
 
 def test_gate_cli_anchors_leaf_cwd_to_tasks_dir_from_subdir(

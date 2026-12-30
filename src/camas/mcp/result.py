@@ -17,6 +17,7 @@ from ..core.completion import failed
 from ..core.gate import decision_of
 from ..core.leaf_log import explains_failure
 from ..core.matrix import expand_matrix
+from ..core.render import render_tree_lines
 from ..core.traversal import flatten_leaves
 from ..main.check import (
 	INSTALL_HINT,
@@ -46,7 +47,7 @@ from ..main.state import LoadErr, LoadOk
 from ..v0.completion import Errored, Finished, Skipped, Stopped
 from . import wire
 from .envelope import TAIL_LINES, agent_envelopes, plain_lines, truncation_note
-from .limit import ANSWER_CHARS, json_chars, link_chars, longest_finding
+from .limit import ANSWER_CHARS, WARNINGS_CHARS, json_chars, link_chars, longest_finding
 
 if TYPE_CHECKING:
 	from collections.abc import Mapping
@@ -102,10 +103,14 @@ def to_run_response(
 		truncated=any(envelope.truncated for envelope in diagnostics or ()),
 		budget=budget,
 	)
-	size = json_chars(response.model_dump(mode="json")) + sum(
-		link_chars(leaf.name, leaf.log)
-		for leaf, explains in zip(response.leaves, explains_failure(node, result), strict=True)
-		if explains and leaf.log is not None
+	size = (
+		WARNINGS_CHARS
+		+ json_chars(response.model_dump(mode="json"))
+		+ sum(
+			link_chars(leaf.name, leaf.log)
+			for leaf, explains in zip(response.leaves, explains_failure(node, result), strict=True)
+			if explains and leaf.log is not None
+		)
 	)
 	if verbosity == "full" and tail is not None and diagnostics and size > ANSWER_CHARS:
 		return to_run_response(
@@ -119,25 +124,21 @@ def to_run_response(
 	)
 
 
-def to_plan_response(node: TaskNode) -> wire.RunResponse:
-	leaves = tuple(
-		wire.LeafReport(
-			name=info.task.name if info.task.name is not None else command_of(info.task),
-			command=command_of(info.task),
-			cwd=str(info.task.cwd) if info.task.cwd is not None else None,
-			completion=wire.Planned(),
-		)
-		for info in flatten_leaves(expand_matrix(node))
-	)
+def to_plan_response(node: TaskNode, budget: wire.BudgetReport | None = None) -> wire.RunResponse:
 	return wire.RunResponse(
 		returncode=0,
 		elapsed=0.0,
 		passed=0,
 		failed=0,
 		skipped=0,
-		planned=len(leaves),
+		planned=len(flatten_leaves(expand_matrix(node))),
 		interrupt_count=0,
-		leaves=leaves,
+		leaves=(),
+		tree="\n".join(
+			line.replace("\n", "\\n")
+			for line in render_tree_lines(node, show_cmd=True, env_values=False)
+		),
+		budget=budget,
 	)
 
 
@@ -319,7 +320,7 @@ def to_gate_response(
 		rerun=rerun,
 	)
 	longest = longest_finding(
-		response.diagnostics or (), json_chars(response.model_dump(mode="json"))
+		response.diagnostics or (), WARNINGS_CHARS + json_chars(response.model_dump(mode="json"))
 	)
 	if envelopes is None or longest is None:
 		return response

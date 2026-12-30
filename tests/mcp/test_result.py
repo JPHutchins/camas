@@ -45,7 +45,7 @@ async def _resp(node: TaskNode, *, verbosity: Verbosity = "failures") -> wire.Ru
 	return to_run_response(node, await run(node, interactive=False), verbosity=verbosity)
 
 
-def test_to_plan_response_marks_every_leaf_planned() -> None:
+def test_to_plan_response_counts_the_leaves_and_shows_them_in_the_tree() -> None:
 	node = Parallel(Task("a", name="a"), Task("b", name="b"), name="grp")
 	resp = to_plan_response(node)
 	assert (resp.returncode, resp.passed, resp.failed, resp.skipped, resp.planned) == (
@@ -55,8 +55,12 @@ def test_to_plan_response_marks_every_leaf_planned() -> None:
 		0,
 		2,
 	)
-	assert [leaf.name for leaf in resp.leaves] == ["a", "b"]
-	assert all(isinstance(leaf.completion, wire.Planned) for leaf in resp.leaves)
+	assert (resp.leaves, resp.tree) == ((), "grp ∥\n┃ a\n┃ b")
+
+
+def test_to_plan_response_keeps_a_command_with_line_breaks_on_one_line() -> None:
+	node = Sequential("a", Task(("python", "-c", "x = 1\nprint(x)"), name="b"), name="grp")
+	assert to_plan_response(node).tree == "grp →\n├─ a\n└─ b: python -c x = 1\\nprint(x)"
 
 
 async def test_counts_and_blocked_by() -> None:

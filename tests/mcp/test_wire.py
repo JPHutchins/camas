@@ -132,11 +132,6 @@ def test_list_response_github_default_schema_description() -> None:
 	assert "nested project" in description
 
 
-def test_list_response_warnings_schema_description() -> None:
-	description = ListResponse.model_json_schema()["properties"]["warnings"]["description"]
-	assert "github_default" in description
-
-
 def test_list_response_run_default_schema_description() -> None:
 	description = ListResponse.model_json_schema()["properties"]["run_default"]["description"]
 	assert "no-task camas_run" in description

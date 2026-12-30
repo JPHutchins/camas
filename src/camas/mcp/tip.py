@@ -21,7 +21,7 @@ def agent_format_tip(
 	result: RunResult,
 	report_paths: tuple[Path | None, ...],
 	diagnostics: tuple[AgentEnvelope, ...] | None,
-) -> str:
+) -> tuple[str, ...]:
 	return improve_loop_nudge(
 		any_truncated=diagnostics is not None
 		and has_truncation_agent_format_can_change(node, result, report_paths, diagnostics),
@@ -57,9 +57,11 @@ def fix_note(unsatisfiable: str | None, settled: RunResult | None) -> str | None
 	return "\n".join(notes) or None
 
 
-def improve_loop_nudge(*, any_truncated: bool, any_failing_without_agent_format: bool) -> str:
+def improve_loop_nudge(
+	*, any_truncated: bool, any_failing_without_agent_format: bool
+) -> tuple[str, ...]:
 	if not (any_truncated or any_failing_without_agent_format):
-		return ""
+		return ()
 	gaps = (
 		*(
 			(
@@ -76,10 +78,10 @@ def improve_loop_nudge(*, any_truncated: bool, any_failing_without_agent_format:
 		),
 	)
 	return (
-		"\n\nTip: "
+		"Tip: "
 		+ "; and ".join(gaps)
 		+ ". This is a tasks.py gap, not a bug — add/adjust that leaf's agent_format=(args, kind) "
 		"(limit= for a verbose format, or a {report} placeholder in args for a tool that writes its "
 		"report to a file) so failures carry full, structured diagnostics next time; see camas_docs, "
-		"then validate with camas_check."
+		"then validate with camas_check.",
 	)

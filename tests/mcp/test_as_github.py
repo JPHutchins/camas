@@ -6,6 +6,7 @@
 from __future__ import annotations
 
 import os
+import re
 import subprocess
 import sys
 from typing import TYPE_CHECKING
@@ -64,10 +65,13 @@ def _session(base: Path, config: str) -> Session:
 async def _ran(session: Session, **arguments: object) -> list[str]:
 	result = await serve.run_call(session, arguments)
 	assert result.isError is False
-	return [
-		leaf.command.split()[-1]
-		for leaf in RunResponse.model_validate(result.structuredContent).leaves
-	]
+	resp = RunResponse.model_validate(result.structuredContent)
+	commands = (
+		[leaf.command for leaf in resp.leaves]
+		if resp.tree is None
+		else re.findall(r": (echo .+?)(?:  |$)", resp.tree, re.MULTILINE)
+	)
+	return [command.split()[-1] for command in commands]
 
 
 def _text(result: CallToolResult) -> str:

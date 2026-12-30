@@ -189,6 +189,8 @@ async def test_a_project_below_the_servers_entry_is_served_in_the_worktree(
 		result = await agent.call("camas_gate", {}, linked)
 	assert _decision(result) == "block"
 	assert text(result).endswith(f"Checkout: {linked}")
+	assert result.structuredContent is not None
+	assert result.structuredContent["warnings"][-1] == f"Checkout: {linked}"
 
 
 async def test_a_task_does_not_inherit_the_project_its_server_was_told_to_serve(

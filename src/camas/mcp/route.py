@@ -7,10 +7,17 @@ import asyncio
 import sys
 from typing import TYPE_CHECKING, Any, Final, NamedTuple, TypeAlias
 
-from mcp import types
-
 from ..core.checkout import counterpart
-from .forward import Broke, Launch, NeverStarted, Replied, broke_message, forward, tool_error
+from .forward import (
+	Broke,
+	Launch,
+	NeverStarted,
+	Replied,
+	broke_message,
+	forward,
+	tool_error,
+	with_notice,
+)
 from .launch import Unstartable, project_launch
 
 if sys.version_info >= (3, 11):
@@ -21,6 +28,8 @@ else:  # pragma: no cover
 if TYPE_CHECKING:
 	from collections.abc import Mapping
 	from pathlib import Path
+
+	from mcp import types
 
 	from .forward import Forwarded
 
@@ -125,14 +134,7 @@ def answer_from(
 ) -> types.CallToolResult:
 	match reply:
 		case Replied(result=result):
-			return result.model_copy(
-				update={
-					"content": [
-						*result.content,
-						types.TextContent(type="text", text=f"Checkout: {project}"),
-					]
-				}
-			)
+			return with_notice(result, f"Checkout: {project}")
 		case NeverStarted(reason=reason):
 			return tool_error(
 				f"camas did not start in {project}: {reason}. {name} did not run.\n"

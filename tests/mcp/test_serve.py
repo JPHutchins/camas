@@ -22,6 +22,7 @@ from camas.main.compose.names import config_names
 from camas.main.state import ConfigNames, LoadErr, LoadOk
 from camas.mcp import run_dirs, serve, wire
 from camas.mcp.catalog import to_list_response
+from camas.mcp.result import to_plan_response
 from camas.mcp.serve import Compat, Session
 from camas.v0.completion import Errored, Finished, Skipped, Stopped
 from camas.v0.config import Claude
@@ -231,10 +232,32 @@ async def test_list_tool_description_names_the_way_to_every_command_of_a_task(
 		_session(tasks, None, tmp_path, rich=True), {"task": "check", "dry_run": True}
 	)
 	assert plan.structuredContent is not None
-	assert [leaf["command"] for leaf in plan.structuredContent["leaves"]] == [
-		"ruff check .",
-		"pytest",
-	]
+	assert plan.structuredContent["tree"] == "check ∥\n┃ lint: ruff check .\n┃ pytest"
+
+
+@pytest.mark.parametrize(
+	("tool", "hint"),
+	[
+		("camas_list", "Run what `commands` lists with camas_command, never camas_run"),
+		("camas_list", "a CI step is just `camas`"),
+		("camas_list", "Pass expand_matrix=true"),
+		("camas_run", "lines after ┃ run in parallel, those after ├─ and └─ in order"),
+		("camas_check", "no tasks file, which camas_init scaffolds"),
+		("camas_docs", "read its v0/ submodules for exact signatures"),
+		("camas_docs", "validate your work with camas_check"),
+		(
+			"camas_gate",
+			"When a check fails, `rerun` has the arguments that gate the same scope again",
+		),
+		("camas_init", "Then read camas_docs, validate edits with camas_check"),
+		("camas_init", "see the tasks with camas_list"),
+		("camas_github_matrix", "consume the whole object with fromJSON(...)"),
+		("camas_github_matrix", "`camas <task> --github-matrix=<shape>`"),
+	],
+)
+def test_a_hint_that_never_changes_is_in_the_description_of_its_tool(tool: str, hint: str) -> None:
+	(described,) = (each for each in serve.tools((), Compat()) if each.name == tool)
+	assert hint in " ".join((described.description or "").split())
 
 
 def test_no_tool_description_ships_indentation() -> None:
@@ -313,7 +336,6 @@ def test_list_call_default_collapses_matrix(tmp_path: Path) -> None:
 	assert "test {PY}" in text
 	assert "[PY=3.13]" not in text
 	assert "(matrix: PY=3.13/3.14)" in text
-	assert "expand_matrix=true" in text
 
 
 def test_list_call_expand_matrix_inlines_leaves(tmp_path: Path) -> None:
@@ -415,17 +437,40 @@ async def test_run_call_dry_run_structured_when_rich(tmp_path: Path) -> None:
 	assert result.structuredContent["returncode"] == 0
 	assert result.structuredContent["skipped"] == 0
 	assert result.structuredContent["planned"] == 1
-	assert result.structuredContent["leaves"][0]["name"] == "lint"
-	assert result.structuredContent["leaves"][0]["completion"]["type"] == "planned"
+	assert result.structuredContent["leaves"] == []
 
 
-async def test_run_call_dry_run_names_anonymous_leaf_by_command(tmp_path: Path) -> None:
-	node = Parallel(Task("echo anon", cwd="work"), name="grp")
+@pytest.mark.parametrize("budget", [{}, {"under": 5.0}])
+async def test_run_call_dry_run_answers_with_the_tree_and_only_the_names_of_env(
+	tmp_path: Path, budget: dict[str, float]
+) -> None:
+	node = Parallel(
+		Task("echo anon", cwd="work", env={"TOKEN": "s3cret"}),
+		Sequential("a", Pipe("b", "c"), name="steps"),
+		name="grp",
+	)
 	session = _session({"grp": node}, None, tmp_path, rich=True)
-	result = await serve.run_call(session, {"task": "grp", "dry_run": True})
-	assert result.structuredContent is not None
-	assert result.structuredContent["leaves"][0]["name"] == "echo anon"
-	assert result.structuredContent["leaves"][0]["cwd"] == "work"
+	result = await serve.run_call(session, {"task": "grp", "dry_run": True, **budget})
+	resp = wire.RunResponse.model_validate(result.structuredContent)
+	assert resp.tree is not None
+	assert resp.tree.splitlines() == [
+		"grp ∥",
+		"┃ echo anon  (cwd: work) TOKEN=...",
+		"┃ steps →",
+		"┃ ├─ a",
+		"┃ └─ b | c",
+		"┃   ├─ b",
+		"┃   └─ c",
+	]
+	assert (resp.planned, resp.leaves) == (4, ())
+	assert resp.tree in _text(result)
+	assert "s3cret" not in _text(result)
+
+
+async def test_run_call_has_no_tree_when_it_runs(tmp_path: Path) -> None:
+	session = _session({"lint": PASS}, None, tmp_path, rich=True)
+	result = await serve.run_call(session, {"task": "lint"})
+	assert wire.RunResponse.model_validate(result.structuredContent).tree is None
 
 
 async def test_run_call_dry_run_no_task_previews_default(tmp_path: Path) -> None:
@@ -485,7 +530,7 @@ async def test_run_call_paths_dry_run_previews_scoped(tmp_path: Path) -> None:
 	session = _session({"lint": node}, None, tmp_path, rich=True)
 	result = await serve.run_call(session, {"task": "lint", "paths": ["src/a.py"], "dry_run": True})
 	assert result.structuredContent is not None
-	assert "src/a.py" in result.structuredContent["leaves"][0]["command"]
+	assert "src/a.py" in result.structuredContent["tree"]
 
 
 async def test_run_call_paths_with_under_scopes_then_budgets(tmp_path: Path) -> None:
@@ -910,20 +955,26 @@ async def test_run_call_under_dry_run_previews(tmp_path: Path) -> None:
 async def test_run_call_under_nothing_fits(tmp_path: Path) -> None:
 	_record(tmp_path, [("a", 9.0)])
 	a = Task(("python", "-c", "print('a')"), name="a")
-	session = _session({"p": Parallel(a, name="p")}, None, tmp_path)
+	session = _session({"p": Parallel(a, name="p")}, None, tmp_path, rich=True)
 	result = await serve.run_call(session, {"task": "p", "under": 0.5})
 	assert result.isError is False
-	assert "All leaves exceed the budget — nothing to run." in _text(result)
+	assert result.structuredContent is not None
+	(cause,) = result.structuredContent["warnings"]
+	assert cause == "All leaves exceed the budget — nothing to run."
+	assert _text(result).endswith(cause)
 
 
 async def test_run_call_under_mid_pipe_cut_says_what_actually_happened(tmp_path: Path) -> None:
 	_record(tmp_path, [("gen", 9.0), ("sarif", 0.1)])
 	gen = Task("cargo clippy", name="gen")
 	sarif = Task("clippy-sarif", name="sarif")
-	session = _session({"p": Pipe(gen, sarif, name="p")}, None, tmp_path)
+	session = _session({"p": Pipe(gen, sarif, name="p")}, None, tmp_path, rich=True)
 	result = await serve.run_call(session, {"task": "p", "under": 1.0})
 	assert result.isError is False
-	assert "A mid-pipe cut would rewire the pipeline — nothing to run." in _text(result)
+	assert result.structuredContent is not None
+	(cause,) = result.structuredContent["warnings"]
+	assert cause == "A mid-pipe cut would rewire the pipeline — nothing to run."
+	assert _text(result).endswith(cause)
 
 
 async def test_run_call_under_budget_drops_the_last_runnable_leaf(tmp_path: Path) -> None:
@@ -931,13 +982,15 @@ async def test_run_call_under_budget_drops_the_last_runnable_leaf(tmp_path: Path
 	_record(tmp_path, [("gen", 9.0)])
 	gen = Task("cargo clippy", name="gen")
 	sarif = Task("clippy-sarif {paths}", name="sarif", paths="docs")
-	session = _session({"p": Pipe(gen, sarif, name="p")}, None, tmp_path)
+	session = _session({"p": Pipe(gen, sarif, name="p")}, None, tmp_path, rich=True)
 	result = await serve.run_call(session, {"task": "p", "under": 1.0, "paths": ["src/x.rs"]})
 	assert result.isError is False
+	assert result.structuredContent is not None
+	(cause,) = result.structuredContent["warnings"]
 	assert (
-		"The budget dropped the last runnable leaf for the changed paths — nothing to run."
-		in _text(result)
+		cause == "The budget dropped the last runnable leaf for the changed paths — nothing to run."
 	)
+	assert _text(result).endswith(cause)
 
 
 async def test_run_call_under_paths_covering_nothing_attaches_the_census(tmp_path: Path) -> None:
@@ -948,8 +1001,10 @@ async def test_run_call_under_paths_covering_nothing_attaches_the_census(tmp_pat
 	session = _session({"p": Parallel(check, name="p")}, None, tmp_path, rich=True)
 	result = await serve.run_call(session, {"task": "p", "under": 1.0, "paths": ["docs/x.md"]})
 	assert result.isError is False
-	assert "No task leaf covers docs/x.md — nothing to run." in _text(result)
 	assert result.structuredContent is not None
+	(cause,) = result.structuredContent["warnings"]
+	assert cause == "No task leaf covers docs/x.md — nothing to run."
+	assert _text(result).endswith(cause)
 	budget = result.structuredContent["budget"]
 	assert budget["selected"] == []
 	assert [leaf["name"] for leaf in budget["not_covered"]] == ["check"]
@@ -1074,8 +1129,8 @@ async def test_run_call_no_task_applies_matrix_overrides(tmp_path: Path) -> None
 	result = await serve.run_call(session, {"dry_run": True, "matrix_overrides": {"PY": ["3.13"]}})
 	assert result.isError is False
 	assert result.structuredContent is not None
-	assert len(result.structuredContent["leaves"]) == 1
-	assert "echo 3.13" in _text(result)
+	assert result.structuredContent["planned"] == 1
+	assert "echo 3.13" in result.structuredContent["tree"]
 
 
 async def test_run_call_no_task_unknown_axis_errors(tmp_path: Path) -> None:
@@ -1358,11 +1413,6 @@ def test_leaf_lines_covers_errored_status() -> None:
 	assert lines == ("ERROR  ghost (exit 127): no such file or directory: does-not-exist",)
 
 
-def test_leaf_lines_covers_planned_status() -> None:
-	leaf = wire.LeafReport(name="lint", command="ruff check .", completion=wire.Planned())
-	assert serve.leaf_lines(leaf, None) == ("PLAN   lint",)
-
-
 def test_run_text_covers_every_status() -> None:
 	resp = wire.RunResponse(
 		returncode=1,
@@ -1419,7 +1469,7 @@ def test_list_text_renders_matrix_and_no_markers() -> None:
 		),
 		default=None,
 	)
-	text = serve.list_text(resp, expand_matrix=False)
+	text = serve.list_text(resp)
 	assert "default" not in text
 	assert "(matrix: PY=3.13/3.14)" in text
 
@@ -1435,16 +1485,15 @@ def test_list_text_shows_help_and_expansion_together() -> None:
 		),
 		default=None,
 	)
-	text = serve.list_text(resp, expand_matrix=False)
+	text = serve.list_text(resp)
 	assert "Lint sources" in text
 	assert 'Task("ruff check .", name="lint")' in text
 
 
 def test_dry_run_text_shows_resolved_commands() -> None:
-	text = serve.dry_run_text(Parallel(Task("a"), Task("b"), name="p"))
+	text = serve.dry_run_text(to_plan_response(Parallel(Task("a"), Task("b"), name="p")))
 	assert "fully-resolved plan" in text
-	assert "a" in text
-	assert "b" in text
+	assert text.endswith("p ∥\n┃ a\n┃ b")
 
 
 def test_list_text_shows_timing_with_slowest_leaf() -> None:
@@ -1461,7 +1510,7 @@ def test_list_text_shows_timing_with_slowest_leaf() -> None:
 		),
 		default=None,
 	)
-	assert "[~32.00s, slowest test 31.90s, n=2]" in serve.list_text(resp, expand_matrix=False)
+	assert "[~32.00s, slowest test 31.90s, n=2]" in serve.list_text(resp)
 
 
 def test_list_text_omits_slowest_when_it_is_the_task_itself() -> None:
@@ -1478,7 +1527,7 @@ def test_list_text_omits_slowest_when_it_is_the_task_itself() -> None:
 		),
 		default=None,
 	)
-	line = serve.list_text(resp, expand_matrix=False)
+	line = serve.list_text(resp)
 	assert "[~0.20s, n=1]" in line
 	assert "slowest" not in line
 
@@ -2155,7 +2204,6 @@ def test_github_matrix_call_reports_the_shape_and_job_command(tmp_path: Path) ->
 	assert result.structuredContent is not None
 	assert result.structuredContent["shape"] == "axes"
 	assert result.structuredContent["job_command"] == "camas <task> --PY ${{ matrix.PY }}"
-	assert "--github-matrix=axes" in _text(result)
 
 
 def test_github_matrix_call_emits_variants_as_include(tmp_path: Path) -> None:
@@ -2175,7 +2223,6 @@ def test_github_matrix_call_emits_variants_as_include(tmp_path: Path) -> None:
 		]
 	}
 	assert "--target ${{ matrix.target }}" in result.structuredContent["job_command"]
-	assert "no per-axis arrays" in _text(result)
 
 
 def test_github_matrix_call_emits_one_job_per_child(tmp_path: Path) -> None:
@@ -2481,9 +2528,11 @@ async def test_run_call_dry_run_plans_an_agent_run_and_creates_no_file(
 	session = _session({"all": node}, None, tmp_path, rich=True)
 	result = await serve.run_call(session, {"task": "all", "dry_run": True, **budget})
 	resp = wire.RunResponse.model_validate(result.structuredContent)
-	assert _leaf_names(result) == ["producer", "converter", "t"]
-	assert resp.leaves[0].command.endswith(" --json")
-	assert resp.leaves[2].command == "pytest --junitxml {report}"
+	assert resp.tree is not None
+	producer, converter, path_leaf = (line for line in resp.tree.splitlines() if ": " in line)
+	assert producer.endswith(" --json")
+	assert "converter: " in converter
+	assert path_leaf.endswith("t: pytest --junitxml {report}")
 	assert "pytest --junitxml {report}" in _text(result)
 	assert resp.diagnostics is None
 	assert _files_under(tmp_path) == []
@@ -2505,7 +2554,7 @@ async def test_run_call_puts_agent_format_args_before_passthrough_args(tmp_path:
 	assert "['--format', 'json', '--', '-D']" in text
 	planned = await serve.run_call(session, {**arguments, "dry_run": True})
 	assert planned.structuredContent is not None
-	assert planned.structuredContent["leaves"][0]["command"].endswith("--format json -- -D")
+	assert planned.structuredContent["tree"].endswith("--format json -- -D")
 
 
 @pytest.mark.parametrize("limit", [8000, 60])

@@ -50,23 +50,8 @@ class Errored(BaseModel):
 	message: str
 
 
-class Planned(BaseModel):
-	"""A leaf a `dry_run` resolved but did not execute — part of the plan a real run would
-	run. Distinct from `skipped` (a leaf a real run pruned), so an all-`planned` preview
-	reads as "these leaves would run", not as a green "nothing to do".
-	"""
-
-	type: Literal["planned"] = "planned"
-	returncode: int = 0
-	"""Always `0` — a planned leaf never ran; the field exists so a planned leaf is uniformly
-	a non-failure alongside the other never-ran outcomes."""
-
-
-Completion = Annotated[
-	Finished | Skipped | Stopped | Errored | Planned, Field(discriminator="type")
-]
-"""Tagged union of run outcomes: the four mirroring `camas.v0.completion.Completion` plus the
-dry-run-only `Planned` (a leaf previewed, never executed)."""
+Completion = Annotated[Finished | Skipped | Stopped | Errored, Field(discriminator="type")]
+"""Tagged union of run outcomes, mirroring `camas.v0.completion.Completion`."""
 
 
 class LeafReport(BaseModel):
@@ -137,7 +122,14 @@ class AgentEnvelope(BaseModel):
 	"""The file with everything that `payload` came from: the tool's report, or the leaf's output."""
 
 
-class RunResponse(BaseModel):
+class Answer(BaseModel):
+	warnings: tuple[str, ...] = Field(
+		default=(),
+		description="What to know about this answer that its other fields don't say.",
+	)
+
+
+class RunResponse(Answer):
 	"""Structured result of a run — camas's `RunResult`, faithfully on the wire."""
 
 	returncode: int
@@ -149,6 +141,9 @@ class RunResponse(BaseModel):
 	"""Leaves previewed by a `dry_run` (would run, never executed); `0` for a real run."""
 	interrupt_count: int
 	leaves: tuple[LeafReport, ...]
+	"""Empty for a `dry_run`, whose leaves are in `tree`."""
+	tree: str | None = None
+	"""What a `dry_run` would run, with only the names of `env` variables; null for a real run."""
 	diagnostics: tuple[AgentEnvelope, ...] | None = None
 	"""The failures, in order. A failed pipe has an envelope under its own name and then one for each
 	earlier stage that failed, or only the latter when its last stage never ran. Empty when nothing
@@ -212,7 +207,7 @@ class CommandInfo(BaseModel):
 	"""What camas_command's `params` fills, in this order."""
 
 
-class ListResponse(BaseModel):
+class ListResponse(Answer):
 	"""The project's task catalog: every task plus the default, CI-default, and no-task-run
 	names.
 	"""
@@ -247,14 +242,9 @@ class ListResponse(BaseModel):
 			"task can run other tasks than with this name."
 		),
 	)
-	warnings: tuple[str, ...] = Field(
-		default=(),
-		description="How a run of the CI task here can differ from CI, also when github_default "
-		"is null, and how to run the same tasks as there.",
-	)
 
 
-class CheckResponse(BaseModel):
+class CheckResponse(Answer):
 	"""Outcome of validating the project's tasks source — does it load, and does it type-check.
 
 	`status` is the verdict; the remaining fields carry the detail an agent needs to fix
@@ -269,14 +259,13 @@ class CheckResponse(BaseModel):
 	command_count: int | None = None
 	checker: Literal["ty", "mypy"] | None = None
 	diagnostics: str | None = None
-	warnings: tuple[str, ...] = ()
 	server_version: str | None = None
 	"""The camas version the MCP server is running; `null` when distribution metadata is
 	unavailable.
 	"""
 
 
-class DocsResponse(BaseModel):
+class DocsResponse(Answer):
 	"""Where the camas authoring guide is."""
 
 	source: str
@@ -285,7 +274,7 @@ class DocsResponse(BaseModel):
 	"""Where the camas README is, and each of its headings by line number."""
 
 
-class InitResponse(BaseModel):
+class InitResponse(Answer):
 	"""Outcome of scaffolding a starter `tasks.py` — created fresh, or an existing one left
 	untouched.
 	"""
@@ -562,7 +551,7 @@ class GateRerun(BaseModel):
 	only_scoped_fixes: bool = False
 
 
-class GateResponse(BaseModel):
+class GateResponse(Answer):
 	"""The SA-delegation gate's verdict: how to route the batch, and the residual that decided it."""
 
 	decision: Literal["continue", "block"]
@@ -622,7 +611,7 @@ class GithubMatrixRequest(BaseModel):
 	)
 
 
-class GithubMatrixResponse(BaseModel):
+class GithubMatrixResponse(Answer):
 	"""A task's fan-out as a GitHub Actions `strategy.matrix` object."""
 
 	task: str

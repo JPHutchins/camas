@@ -15,6 +15,8 @@ if TYPE_CHECKING:
 	from . import wire
 
 ANSWER_CHARS: Final = 30_000
+WARNINGS_CHARS: Final = 2_000
+"""What `warnings` gets of that: some are known only after the findings are cut."""
 ALL_FINDINGS_CHARS: Final = 5_000
 """What the findings of a run get together, however long the rest of the answer is."""
 FINDING_CHARS: Final = 100

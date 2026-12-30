@@ -2525,7 +2525,8 @@ Two tasks are flagged: the default (what the developer runs while
 working) and the github default — the exact task this project's CI runs,
 declared via Config(github_task=...) (camas is the single definition shared by
 local and CI), so running it locally before you commit or push reproduces
-CI. A nested project in a task can run other tasks here than in CI or in a no-task
+CI. A bare `camas` runs it under GitHub Actions, so a CI step is just `camas`.
+A nested project in a task can run other tasks here than in CI or in a no-task
 camas_run; `warnings` tells when the CI task isn't exactly what CI runs.
 github_default is null when the project declares no github_task (camas never infers
 it from CI workflow files). run_default names the task a no-task camas_run resolves
@@ -2533,6 +2534,7 @@ it from CI workflow files). run_default names the task a no-task camas_run resol
 null when no variable holds its task. Tasks whose leaves have been timed also carry
 an estimated duration and their slowest leaf, so you can pick a quick task for the
 inner loop and the thorough one before committing.
+Run what `commands` lists with camas_command, never camas_run.
 To see every command of one task, call camas_run(task=..., dry_run=true).
 Use this first to discover valid task names for camas_run; it is the source of
 truth. Read-only; runs nothing.
@@ -2557,7 +2559,9 @@ over-budget stages too); omit task to budget the project default. For an ad-hoc
 scoped run of any task, pass paths=[…] (changed files, from the project's folder): each
 {paths} command is narrowed to the files it covers, and it combines with under
 (scope first, then budget). Compact failures-first summary by default; dry_run=true
-previews the fully-resolved plan without executing. Omit task entirely to run the
+previews the fully-resolved plan in `tree` without executing: lines after ┃ run in
+parallel, those after ├─ and └─ in order or as a pipe, and env variables show
+without their values. Omit task entirely to run the
 project's configured default, or pass as_github=true to run what a bare `camas`
 runs in CI, nested projects included. A non-zero result means a task failed — a
 normal result, not a tool error.
@@ -2569,10 +2573,10 @@ it (catching import and runtime errors), then run a static type checker (ty or
 mypy) over it. Call this right after you write or edit tasks.py to confirm it
 loads and type-checks before running anything — the tight authoring loop.
 Returns a structured verdict (ok / load error / type error / no checker
-available / no tasks file) carrying the exact diagnostics to fix. A broken file
-is a normal result, not a tool error. On success the task catalog is refreshed,
-so a newly-added task becomes runnable via camas_run without restarting the
-server.
+available / no tasks file, which camas_init scaffolds) carrying the exact
+diagnostics to fix. A broken file is a normal result, not a tool error. On
+success the task catalog is refreshed, so a newly-added task becomes runnable via
+camas_run without restarting the server.
 
 #### `camas_docs`
 
@@ -2582,7 +2586,7 @@ live from the package so it never drifts: the Task / Sequential / Parallel / Pip
 / Config API, matrix expansion, per-leaf cwd and env, and custom output Effects,
 with worked examples and the full API reference. Read the sections you need
 before writing tasks.py, then validate your work with camas_check. The cited
-source path is the API source of truth — read it for exact signatures.
+source path is the API source of truth — read its v0/ submodules for exact signatures.
 
 #### `camas_gate`
 
@@ -2594,7 +2598,8 @@ may have rewritten it. residual_class is
 'green' (decision 'continue') when the checks pass, or 'needs_reasoning' (decision
 'block') when a check still fails — then diagnostics carries the failing leaves and pipes. Pass
 paths=[…] (the changed files) to scope; omit to gate the whole check node, which also
-runs the fix over the whole tree. under=<seconds>
+runs the fix over the whole tree. When a check fails, `rerun` has the arguments that
+gate the same scope again. under=<seconds>
 time-boxes the checks: leaves measured to exceed it are skipped (except the over-budget
 stages of a pipe kept whole for its untimed siblings), untimed leaves run.
 
@@ -2622,8 +2627,8 @@ template `camas --init` (no --verbose) writes instead. Either way this creates t
 .camas/ run-log and timing directory beside it, and returns the path plus the file's
 content so you can edit from there. Refuses to overwrite an existing tasks.py
 (returns status 'exists', file untouched). The tasks it creates are immediately
-runnable via camas_run — no restart. Then read camas_docs and validate edits with
-camas_check.
+runnable via camas_run — no restart. Then read camas_docs, validate edits with
+camas_check, and see the tasks with camas_list.
 
 #### `camas_github_matrix`
 
@@ -2634,8 +2639,10 @@ how tasks.py fans out: 'axes' projects a matrix= cross product as object-of-arra
 emits one job per child of a Parallel ({"task": [...]}, run as
 `camas ${{ matrix.task }}`) — the common CI shape with no version matrix at all.
 Omit shape to derive it; the response echoes the shape that was emitted plus a
-job_command template, and pinning that shape in the workflow makes a later tasks.py
-refactor fail loudly instead of silently reshaping the matrix. Pass task=<name>;
+job_command template. In the workflow, consume the whole object with fromJSON(...),
+or one axis at a time unless the shape is 'variants'. Pinning the shape there
+(`camas <task> --github-matrix=<shape>`) makes a later tasks.py refactor fail
+loudly instead of silently reshaping the matrix. Pass task=<name>;
 omit to use the project default. Pin axes with matrix_overrides (like camas_run),
 e.g. {"PY": ["3.13"]} — a variants= key filters to the bundles binding it. Every
 emission is verified against the real run-set: each job must run exactly its own

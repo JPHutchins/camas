@@ -113,7 +113,7 @@ async def answer_fresh(
 			return tool_error(broke_message(name, reason))
 		case NeverStarted(reason=reason):
 			served: Final = await in_process()
-			return with_stale_notice(served, reason) if changed else served
+			return with_notice(served, stale_notice(reason)) if changed else served
 		case _:
 			assert_never(reply)
 
@@ -322,21 +322,24 @@ def last_line(text: str) -> str:
 	)
 
 
-def with_stale_notice(result: types.CallToolResult, reason: str) -> types.CallToolResult:
+def with_notice(result: types.CallToolResult, notice: str) -> types.CallToolResult:
+	"""An error has no structured part, and a camas of another version may have no `warnings`."""
+	answer: Final = result.structuredContent
 	return result.model_copy(
 		update={
-			"content": [
-				*result.content,
-				types.TextContent(
-					type="text",
-					text=(
-						"camas changed on disk since this server started, but the new version "
-						f"did not start ({reason}), so the old one answered. "
-						"Reconnect the MCP server to load the new version."
-					),
-				),
-			]
+			"content": [*result.content, types.TextContent(type="text", text=notice)],
+			"structuredContent": None
+			if answer is None
+			else {**answer, "warnings": [*answer.get("warnings", ()), notice]},
 		}
+	)
+
+
+def stale_notice(reason: str) -> str:
+	return (
+		"camas changed on disk since this server started, but the new version "
+		f"did not start ({reason}), so the old one answered. "
+		"Reconnect the MCP server to load the new version."
 	)
 
 
