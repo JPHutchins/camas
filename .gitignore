@@ -13,6 +13,8 @@ src/**/*.c
 /result-*
 .claude/*
 !.claude/settings.json
+!.claude/agents/
+!.claude/skills/
 
 # Guard against tools that write to an unexpanded ~ in the repo root
 ~
