@@ -541,14 +541,15 @@ class GateRerun(BaseModel):
 	"""
 
 	root: str = "."
-	"""The project directory gated, which `paths` start at."""
+	"""Where the search for the project's tasks starts; it goes on in the folders above."""
 	task: str | None = None
 	"""The named task gated, or null for the project's check node."""
 	paths: tuple[str, ...] = ()
-	"""The (repo-relative) changed paths the run was scoped to; empty means the whole check node."""
+	"""What the run was scoped to, relative to the project's folder; empty means all of the project."""
 	under: float | None = None
 	"""The wall-clock budget applied, if any."""
 	only_scoped_fixes: bool = False
+	jobs: int | None = None
 
 
 class GateResponse(Answer):
@@ -569,8 +570,9 @@ class GateResponse(Answer):
 	fix_note: str | None = None
 	"""Why the autofix that runs before the checks may have left something unfixed: it failed, or
 	some of it could not run."""
-	rerun: GateRerun
-	"""The invocation that produced this verdict — the handle to re-gate the same scope."""
+	rerun: GateRerun | None = None
+	"""The arguments that gate the same scope again. Null when no check failed, or when a hook
+	event named only files that are gone and that git doesn't know."""
 
 
 def gate_input_schema(task_names: tuple[str, ...]) -> dict[str, Any]:

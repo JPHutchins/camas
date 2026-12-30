@@ -315,7 +315,7 @@ def to_wire(completion: Completion, output: tuple[str, ...]) -> wire.Completion:
 def to_gate_response(
 	outcome: GateOutcome,
 	budget: wire.BudgetReport | None,
-	rerun: wire.GateRerun,
+	rerun: wire.GateRerun | None,
 	fix_note: str | None = None,
 ) -> wire.GateResponse:
 	envelopes = (
@@ -332,7 +332,7 @@ def to_gate_response(
 		budget=budget,
 		nothing_ran=outcome.nothing_ran,
 		fix_note=fix_note,
-		rerun=rerun,
+		rerun=rerun if outcome.residual_class == "needs_reasoning" else None,
 	)
 	longest = longest_finding(
 		response.diagnostics or (), WARNINGS_CHARS + json_chars(response.model_dump(mode="json"))

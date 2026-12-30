@@ -4,6 +4,7 @@
 from __future__ import annotations
 
 import asyncio
+import json
 import os
 import sys
 from pathlib import Path
@@ -1764,6 +1765,7 @@ async def test_gate_call_reports_the_fixes_it_was_told_to_skip(tmp_path: Path) -
 	result = await serve.call(session, "camas_gate", request)
 	assert (tmp_path / "sample.py").read_text() == "dirty"
 	rerun = wire.GateResponse.model_validate(result.structuredContent).rerun
+	assert rerun is not None
 	assert rerun.paths == ("sample.py",)
 	assert rerun.only_scoped_fixes
 
@@ -1778,6 +1780,18 @@ async def test_gate_call_runs_nothing_when_every_path_is_outside_the_repo(tmp_pa
 	assert "CONTINUE" in _text(result)
 	assert elsewhere in _text(result)
 	assert (tmp_path / "sample.py").read_text() == "dirty"
+
+
+async def test_a_gate_names_each_uncovered_path_at_most_once(tmp_path: Path) -> None:
+	names = [f"{i}.md" for i in range(100, 900)]
+	for name in names:
+		(tmp_path / name).touch()
+	scoped = Task("true {paths}", name="scoped", paths="src")
+	session = _session({"scoped": scoped}, Config(default_task=scoped), tmp_path, rich=True)
+	result = await serve.call(session, "camas_gate", {"paths": names})
+	answer = json.dumps(result.structuredContent)
+	assert [answer.count(name) for name in names] == [1] * 10 + [0] * 790
+	assert "109.md and 790 more" in answer
 
 
 async def test_gate_call_names_an_fix_that_exited_non_zero(tmp_path: Path) -> None:

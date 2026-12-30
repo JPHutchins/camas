@@ -109,6 +109,41 @@ async def test_a_root_elsewhere_is_refused(project: Path, tmp_path: Path) -> Non
 		assert "root must be a string" in text(not_a_path)
 
 
+@pytest.mark.parametrize("in_git", [True, False])
+async def test_the_rerun_of_a_red_gate_gates_the_same_scope_again(
+	project: Path, tmp_path: Path, *, in_git: bool
+) -> None:
+	below = project / "sub"
+	below.mkdir()
+	(project / "a.txt").write_text("BAD")
+	(project / "b.txt").write_text("ugly")
+	if not in_git:
+		(project / ".git").rename(tmp_path / "moved.git")
+	async with serving(below) as agent:
+		first = await agent.call("camas_gate", {"paths": ["a.txt"], "jobs": 1})
+		assert first.structuredContent is not None
+		rerun = first.structuredContent["rerun"]
+		assert (rerun["paths"], rerun["jobs"]) == (["a.txt"], 1)
+		again = await agent.call(
+			"camas_gate", {name: value for name, value in rerun.items() if value is not None}
+		)
+	assert again.structuredContent is not None, text(again)
+	assert (_decision(again), again.structuredContent["rerun"]) == ("block", rerun)
+	assert (project / "b.txt").read_text() == "ugly"
+
+
+async def test_a_gate_with_nothing_to_run_or_nothing_red_has_no_rerun(
+	project: Path, tmp_path: Path
+) -> None:
+	(tmp_path / "out.txt").touch()
+	(project / "a.txt").write_text("fine")
+	async with serving(project) as agent:
+		for path in ("../out.txt", "a.txt"):
+			result = await agent.call("camas_gate", {"paths": [path]})
+			assert result.structuredContent is not None
+			assert (_decision(result), result.structuredContent["rerun"]) == ("continue", None)
+
+
 async def test_a_caller_outside_the_repository_is_served_here(
 	project: Path, tmp_path: Path
 ) -> None:

@@ -1302,11 +1302,12 @@ async def gate_for(
 	except ValueError as e:
 		return error_result(str(e))
 	rerun = wire.GateRerun(
-		root=str(base_for(session).resolve()),
+		root=str(session.base.resolve()),
 		task=req.task,
 		paths=tuple(map(path_of, changed or ())),
 		under=req.under,
 		only_scoped_fixes=req.only_scoped_fixes,
+		jobs=req.jobs,
 	)
 	if changed is None:
 		nothing: Final = GateOutcome("green", None, None, None, coverage_message(req.paths))
@@ -1500,7 +1501,7 @@ def gate_text(resp: wire.GateResponse) -> str:
 		lines.extend(["", resp.nothing_ran])
 	if resp.diagnostics is not None:
 		lines.extend(["", *residual_lines(resp.diagnostics)])
-	if resp.decision == "block":
+	if resp.rerun is not None:
 		lines.extend(
 			[
 				"",
@@ -1578,7 +1579,8 @@ def rerun_command(rerun: wire.GateRerun) -> str:
 		else ()
 	)
 	under = ("--under", str(rerun.under)) if rerun.under is not None else ()
-	return shlex.join(("camas", "mcp", "gate", *task, "--root", rerun.root, *paths, *under))
+	jobs = ("--jobs", str(rerun.jobs)) if rerun.jobs is not None else ()
+	return shlex.join(("camas", "mcp", "gate", *task, "--root", rerun.root, *paths, *under, *jobs))
 
 
 class GateArgs(NamedTuple):
@@ -1763,17 +1765,15 @@ def run_gate_cli(
 	)
 	record_gate(camas_dir, outcome)
 	budget = to_budget_report(outcome.budget) if outcome.budget is not None else None
-	rerun = wire.GateRerun(
-		root=str(base.resolve()),
-		task=args.task,
-		paths=tuple(
-			path_of(c)
-			for c in changed
-			if args.paths or not isinstance(c, Deleted) or deleted_files(base.resolve() / c.path)
-		),
-		under=args.under,
+	known = tuple(
+		path_of(c)
+		for c in changed
+		if args.paths or not isinstance(c, Deleted) or deleted_files(base.resolve() / c.path)
 	)
-	resp = to_gate_response(outcome, budget, rerun)
+	rerun = wire.GateRerun(
+		root=str(base.resolve()), task=args.task, paths=known, under=args.under, jobs=args.jobs
+	)
+	resp = to_gate_response(outcome, budget, rerun if known or not changed else None)
 	if args.nudge:
 		if resp.decision != "block" or not should_nudge(event):
 			return 0

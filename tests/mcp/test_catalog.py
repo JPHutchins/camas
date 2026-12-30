@@ -136,7 +136,7 @@ def test_a_command_shows_its_nested_tasks_as_a_task_does(expand: bool, expected:
 		),
 		(
 			Command("probe-rs run", cwd="fw", env={"TOKEN": "hunter2"}),
-			"Task(\"probe-rs run\", env={'TOKEN': ...}, cwd=\"fw\")",
+			'Task("probe-rs run", env={\'TOKEN\': ...}, cwd="fw")',
 		),
 		(
 			Command(Task("make", name="build"), "upload", cwd="fw"),
