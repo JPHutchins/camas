@@ -1579,7 +1579,7 @@ def rerun_command(rerun: wire.GateRerun) -> str:
 	"""The whole project when `--paths` would split one of the names at its comma."""
 	task = (rerun.task,) if rerun.task is not None else ()
 	paths = (
-		tuple(arg for p in rerun.paths for arg in ("--paths", p))
+		tuple(f"--paths={p}" for p in rerun.paths)
 		if all(parse_paths(p) == (p,) for p in rerun.paths)
 		else ()
 	)
