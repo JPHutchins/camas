@@ -12,6 +12,8 @@ import pytest
 
 from camas import Parallel, Sequential, Task
 
+pytestmark = pytest.mark.fast
+
 
 def test_sequential_variadic_with_task_nodes() -> None:
 	assert Sequential(Task("a"), Task("b")).tasks == (Task("a"), Task("b"))

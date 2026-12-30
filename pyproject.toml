@@ -108,7 +108,7 @@ default-groups = ["dev", "lint"]
 [tool.pytest.ini_options]
 testpaths = ["src", "tests", "docs"]
 norecursedirs = ["fixtures", "examples", ".hypothesis"]
-markers = ["slow: visual demo tests with real delays"]
+markers = ["fast: quick enough for every gate", "slow: visual demo tests with real delays"]
 asyncio_mode = "auto"
 
 [tool.ruff]

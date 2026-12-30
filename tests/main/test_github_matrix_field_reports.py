@@ -26,6 +26,8 @@ if TYPE_CHECKING:
 	from camas.v0.effect import Effect
 	from camas.v0.task import TaskNode
 
+pytestmark = pytest.mark.fast
+
 
 def _state(tasks: Mapping[str, TaskNode], config: Config | None = None) -> LoadOk:
 	effects: dict[str, type[Effect[Any]]] = {}

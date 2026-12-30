@@ -5,6 +5,8 @@ from __future__ import annotations
 
 from typing import TYPE_CHECKING, Any
 
+import pytest
+
 from camas import Parallel, Sequential, Task
 from camas.core import timings
 from camas.core.timings import CacheKey, Observation
@@ -28,9 +30,9 @@ if TYPE_CHECKING:
 	from collections.abc import Mapping
 	from pathlib import Path
 
-	import pytest
-
 	from camas.v0.task import TaskNode
+
+pytestmark = pytest.mark.fast
 
 
 def test_task_summary_leaf_str_cmd() -> None:

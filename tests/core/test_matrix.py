@@ -11,6 +11,8 @@ from camas import Parallel, Sequential, Task
 from camas.core.matrix import expand_matrix
 from camas.core.traversal import flatten_leaves
 
+pytestmark = pytest.mark.fast
+
 
 def _leaf(node: object) -> Task:
 	assert isinstance(node, Task)

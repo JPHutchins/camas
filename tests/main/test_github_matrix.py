@@ -36,6 +36,8 @@ if TYPE_CHECKING:
 	from camas.v0.effect import Effect
 	from camas.v0.task import TaskNode
 
+pytestmark = pytest.mark.fast
+
 
 SCHEMA_PATH = Path(__file__).parent.parent / "fixtures" / "github-actions-matrix-schema.json"
 

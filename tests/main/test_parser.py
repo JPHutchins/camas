@@ -16,6 +16,8 @@ from camas.main.state import LoadOk
 if TYPE_CHECKING:
 	from collections.abc import Mapping
 
+pytestmark = pytest.mark.fast
+
 
 def test_parser_has_expression_arg() -> None:
 	parser = build_parser()

@@ -21,6 +21,8 @@ if TYPE_CHECKING:
 
 	from camas.main.state import TasksState
 
+pytestmark = pytest.mark.fast
+
 AXIS_TASKS = (
 	"from camas import Config, Parallel, Task\n"
 	"{imports}\n"

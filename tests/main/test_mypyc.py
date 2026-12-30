@@ -8,13 +8,15 @@ import sys
 import types
 from typing import TYPE_CHECKING, NamedTuple
 
+import pytest
+
 from camas.main.effects import signature_fields
 from camas.main.mypyc import MISSING, resolve_in_namespace, signature_fields_from_source
 
 if TYPE_CHECKING:
 	from pathlib import Path
 
-	import pytest
+pytestmark = pytest.mark.fast
 
 
 def test_signature_fields_from_source_namedtuple() -> None:
