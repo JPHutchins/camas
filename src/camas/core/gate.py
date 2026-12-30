@@ -111,7 +111,7 @@ def with_agent_format(node: TaskNode, report_dir: Path | None) -> FormattedNode:
 
 	>>> from camas.v0.task import AgentFormat
 	>>> import tempfile
-	>>> tmp = Path(tempfile.mkdtemp())
+	>>> directory = tempfile.TemporaryDirectory(); tmp = Path(directory.name)
 	>>> with_agent_format(Task("ruff check .", agent_format=AgentFormat("--output-format sarif", "sarif")), tmp).node.cmd
 	'ruff check . --output-format sarif'
 	>>> with_agent_format(Task("ruff check ."), tmp).node.cmd
@@ -123,6 +123,7 @@ def with_agent_format(node: TaskNode, report_dir: Path | None) -> FormattedNode:
 	True
 	>>> with_agent_format(Task("pytest", agent_format=AgentFormat("--junitxml {report}", "junit")), None)[0].cmd
 	'pytest --junitxml {report}'
+	>>> directory.cleanup()
 	"""
 	match node:
 		case Task():

@@ -54,9 +54,9 @@ def pep723_run_cli_warning(source: Path | None) -> tuple[str, ...]:
 	r"""
 	>>> from pathlib import Path
 	>>> import tempfile, os
-	>>> d = tempfile.mkdtemp()
+	>>> d = tempfile.TemporaryDirectory()
 
-	>>> p = Path(d) / "tasks.py"
+	>>> p = Path(d.name) / "tasks.py"
 	>>> _ = p.write_text('# /// script\n# dependencies = ["camas"]\n# ///\nfrom camas import Task\n')
 	>>> len(pep723_run_cli_warning(p))
 	1
@@ -77,6 +77,7 @@ def pep723_run_cli_warning(source: Path | None) -> tuple[str, ...]:
 	()
 	>>> pep723_run_cli_warning(Path("pyproject.toml"))
 	()
+	>>> d.cleanup()
 	"""
 	if source is None or source.suffix.lower() != ".py":
 		return ()
