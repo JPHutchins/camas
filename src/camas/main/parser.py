@@ -65,7 +65,7 @@ def effects_help(config: Config, *, github: bool, line_output: bool = False) -> 
 	default = active if active == other else f"{active}; {other} {where}"
 	return (
 		"tuple of Effect instances; pass with no value to list available Effects "
-		f"(default: {default})"
+		f"(default: {_literal(default)})"
 	)
 
 
@@ -90,7 +90,15 @@ def positional_help(
 		if bare.name is not None
 		else task_summary(bare, frozenset())
 	)
-	return f"{base}; with no argument, runs {label}"
+	return f"{base}; with no argument, runs {_literal(label)}"
+
+
+def _literal(help_text: str) -> str:
+	"""
+	>>> _literal("date +%d") % {}
+	'date +%d'
+	"""
+	return help_text.replace("%", "%%")
 
 
 def positive_jobs(raw: str) -> int:

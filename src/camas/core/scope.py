@@ -418,7 +418,7 @@ def resolve_default_leaf(task: Task) -> Task:
 
 
 class ScopeWarning(NamedTuple):
-	kind: Literal["inert_paths", "empty_full_run_callable"]
+	kind: Literal["inert_paths", "empty_full_run_callable", "raising_full_run_callable"]
 	task: str
 	message: str
 
@@ -451,28 +451,51 @@ def scope_warnings(node: TaskNode) -> tuple[ScopeWarning, ...]:
 				if task.paths is not None and PATHS_TOKEN not in task.cmd
 				else ()
 			)
-			empty_callable = (
-				(
-					ScopeWarning(
-						"empty_full_run_callable",
-						label,
-						f"task {label!r}'s paths callable returns () on a full run, so its "
-						f"{PATHS_TOKEN} would be stripped entirely — a tool reading stdin on no "
-						"args may hang or misbehave; return a default for the empty change set, "
-						"e.g. by_suffix(suffixes, default=...)",
-					),
-				)
+			full_run = (
+				_full_run_warnings(label, task.paths)
 				if PATHS_TOKEN in task.cmd
 				and task.paths is not None
 				and not isinstance(task.paths, str)
-				and task.paths(()) == ()
 				else ()
 			)
-			return inert + empty_callable
+			return inert + full_run
 		case Group() as group:
 			return tuple(w for t in group.tasks for w in scope_warnings(t))
 		case _:
 			assert_never(node)
+
+
+def _full_run_warnings(label: str, paths: PathScope) -> tuple[ScopeWarning, ...]:
+	"""
+	>>> [w.kind for w in _full_run_warnings("lint", lambda c: (c[0],))]
+	['raising_full_run_callable']
+	"""
+	try:
+		parts: Final = paths(())
+	except Exception as e:
+		return (
+			ScopeWarning(
+				"raising_full_run_callable",
+				label,
+				f"task {label!r}'s paths callable raises {e!r} on the empty tuple that a full run "
+				"passes to it, so a full run fails; return a default for the empty change set, "
+				"e.g. by_suffix(suffixes, default=...)",
+			),
+		)
+	return (
+		(
+			ScopeWarning(
+				"empty_full_run_callable",
+				label,
+				f"task {label!r}'s paths callable returns () on a full run, so its "
+				f"{PATHS_TOKEN} would be stripped entirely — a tool reading stdin on no "
+				"args may hang or misbehave; return a default for the empty change set, "
+				"e.g. by_suffix(suffixes, default=...)",
+			),
+		)
+		if parts == ()
+		else ()
+	)
 
 
 def scope_warning_messages(nodes: Iterable[TaskNode]) -> tuple[str, ...]:

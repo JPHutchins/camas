@@ -8,7 +8,10 @@ from typing import TYPE_CHECKING
 
 import pytest
 
+from camas import Config, Task
+from camas.effect.status import Status
 from camas.main.parser import build_parser, parse_duration, resolve_jobs
+from camas.main.state import LoadOk
 
 if TYPE_CHECKING:
 	from collections.abc import Mapping
@@ -88,6 +91,17 @@ def test_build_parser_format_help_no_tasks_no_effects(monkeypatch: pytest.Monkey
 	assert "Available tasks" not in out
 	assert "Available Effects" not in out
 	assert "Try:" in out
+
+
+def test_help_shows_a_percent_from_the_config(monkeypatch: pytest.MonkeyPatch) -> None:
+	monkeypatch.setenv("COLUMNS", "1000")
+	monkeypatch.delenv("GITHUB_ACTIONS", raising=False)
+	config = Config(
+		default_task=Task("date +%d"), default_effects=(Status(started_fmt="0% {name}"),)
+	)
+	out = build_parser(LoadOk({}, None, {}, config)).format_help()
+	assert "with no argument, runs date +%d\n" in out
+	assert "(default: (Status(started_fmt='0% {name}'),);" in out
 
 
 def test_parse_duration_units() -> None:
