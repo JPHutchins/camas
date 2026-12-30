@@ -522,7 +522,9 @@ def tools(
 				scoped run of any task, pass paths=[…] (changed files, from the project's folder): each
 				{paths} command is narrowed to the files it covers, and it combines with under
 				(scope first, then budget). Compact failures-first summary by default; dry_run=true
-				previews the fully-resolved plan without executing. Omit task entirely to run the
+				previews the fully-resolved plan in `tree` without executing: lines after ┃ run in
+				parallel, those after ├─ and └─ in order or as a pipe, and env variables show
+				without their values. Omit task entirely to run the
 				project's configured default, or pass as_github=true to run what a bare `camas`
 				runs in CI, nested projects included. A non-zero result means a task failed — a
 				normal result, not a tool error.
@@ -793,8 +795,8 @@ async def execute(
 	above: Final = f"{headline(summary)}\n\n" if summary is not None else ""
 	args: Final = tuple(req.args)
 	if req.dry_run:
-		plan: Final = planned_for_agent(node, args)
-		return success(session, f"{above}{dry_run_text(plan)}", to_plan_response(plan, report))
+		plan: Final = to_plan_response(planned_for_agent(node, args), report)
+		return success(session, f"{above}{dry_run_text(plan)}", plan)
 	ran: Final = await run_for_agent(
 		node,
 		session.camas_dir,
@@ -1108,9 +1110,8 @@ def failure_lines(resp: wire.RunResponse) -> tuple[str, ...]:
 	return ("", "Failures:", *envelope_lines(resp.diagnostics)) if resp.diagnostics else ()
 
 
-def dry_run_text(node: TaskNode) -> str:
-	plan = "\n".join(render_tree_lines(node, show_cmd=True, color=False))
-	return f"Dry run — fully-resolved plan, nothing executed:\n{plan}"
+def dry_run_text(resp: wire.RunResponse) -> str:
+	return f"Dry run — fully-resolved plan, nothing executed:\n{resp.tree}"
 
 
 def check_text(resp: wire.CheckResponse) -> str:
@@ -1283,8 +1284,6 @@ def completion_lines(leaf: wire.LeafReport) -> tuple[str, ...]:
 			return (f"SKIP   {leaf.name}{blame}",)
 		case wire.Errored(returncode=rc, message=message):
 			return (f"ERROR  {leaf.name} (exit {rc}): {message}",)
-		case wire.Planned():
-			return (f"PLAN   {leaf.name}",)
 		case _:
 			assert_never(leaf.completion)
 

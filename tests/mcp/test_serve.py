@@ -22,6 +22,7 @@ from camas.main.compose.names import config_names
 from camas.main.state import ConfigNames, LoadErr, LoadOk
 from camas.mcp import run_dirs, serve, wire
 from camas.mcp.catalog import to_list_response
+from camas.mcp.result import to_plan_response
 from camas.mcp.serve import Compat, Session
 from camas.v0.completion import Errored, Finished, Skipped, Stopped
 from camas.v0.config import Claude
@@ -231,10 +232,7 @@ async def test_list_tool_description_names_the_way_to_every_command_of_a_task(
 		_session(tasks, None, tmp_path, rich=True), {"task": "check", "dry_run": True}
 	)
 	assert plan.structuredContent is not None
-	assert [leaf["command"] for leaf in plan.structuredContent["leaves"]] == [
-		"ruff check .",
-		"pytest",
-	]
+	assert plan.structuredContent["tree"] == "check ∥\n┃ lint: ruff check .\n┃ pytest"
 
 
 def test_no_tool_description_ships_indentation() -> None:
@@ -415,17 +413,40 @@ async def test_run_call_dry_run_structured_when_rich(tmp_path: Path) -> None:
 	assert result.structuredContent["returncode"] == 0
 	assert result.structuredContent["skipped"] == 0
 	assert result.structuredContent["planned"] == 1
-	assert result.structuredContent["leaves"][0]["name"] == "lint"
-	assert result.structuredContent["leaves"][0]["completion"]["type"] == "planned"
+	assert result.structuredContent["leaves"] == []
 
 
-async def test_run_call_dry_run_names_anonymous_leaf_by_command(tmp_path: Path) -> None:
-	node = Parallel(Task("echo anon", cwd="work"), name="grp")
+@pytest.mark.parametrize("budget", [{}, {"under": 5.0}])
+async def test_run_call_dry_run_answers_with_the_tree_and_only_the_names_of_env(
+	tmp_path: Path, budget: dict[str, float]
+) -> None:
+	node = Parallel(
+		Task("echo anon", cwd="work", env={"TOKEN": "s3cret"}),
+		Sequential("a", Pipe("b", "c"), name="steps"),
+		name="grp",
+	)
 	session = _session({"grp": node}, None, tmp_path, rich=True)
-	result = await serve.run_call(session, {"task": "grp", "dry_run": True})
-	assert result.structuredContent is not None
-	assert result.structuredContent["leaves"][0]["name"] == "echo anon"
-	assert result.structuredContent["leaves"][0]["cwd"] == "work"
+	result = await serve.run_call(session, {"task": "grp", "dry_run": True, **budget})
+	resp = wire.RunResponse.model_validate(result.structuredContent)
+	assert resp.tree is not None
+	assert resp.tree.splitlines() == [
+		"grp ∥",
+		"┃ echo anon  (cwd: work) TOKEN=...",
+		"┃ steps →",
+		"┃ ├─ a",
+		"┃ └─ b | c",
+		"┃   ├─ b",
+		"┃   └─ c",
+	]
+	assert (resp.planned, resp.leaves) == (4, ())
+	assert resp.tree in _text(result)
+	assert "s3cret" not in _text(result)
+
+
+async def test_run_call_has_no_tree_when_it_runs(tmp_path: Path) -> None:
+	session = _session({"lint": PASS}, None, tmp_path, rich=True)
+	result = await serve.run_call(session, {"task": "lint"})
+	assert wire.RunResponse.model_validate(result.structuredContent).tree is None
 
 
 async def test_run_call_dry_run_no_task_previews_default(tmp_path: Path) -> None:
@@ -485,7 +506,7 @@ async def test_run_call_paths_dry_run_previews_scoped(tmp_path: Path) -> None:
 	session = _session({"lint": node}, None, tmp_path, rich=True)
 	result = await serve.run_call(session, {"task": "lint", "paths": ["src/a.py"], "dry_run": True})
 	assert result.structuredContent is not None
-	assert "src/a.py" in result.structuredContent["leaves"][0]["command"]
+	assert "src/a.py" in result.structuredContent["tree"]
 
 
 async def test_run_call_paths_with_under_scopes_then_budgets(tmp_path: Path) -> None:
@@ -1084,8 +1105,8 @@ async def test_run_call_no_task_applies_matrix_overrides(tmp_path: Path) -> None
 	result = await serve.run_call(session, {"dry_run": True, "matrix_overrides": {"PY": ["3.13"]}})
 	assert result.isError is False
 	assert result.structuredContent is not None
-	assert len(result.structuredContent["leaves"]) == 1
-	assert "echo 3.13" in _text(result)
+	assert result.structuredContent["planned"] == 1
+	assert "echo 3.13" in result.structuredContent["tree"]
 
 
 async def test_run_call_no_task_unknown_axis_errors(tmp_path: Path) -> None:
@@ -1368,11 +1389,6 @@ def test_leaf_lines_covers_errored_status() -> None:
 	assert lines == ("ERROR  ghost (exit 127): no such file or directory: does-not-exist",)
 
 
-def test_leaf_lines_covers_planned_status() -> None:
-	leaf = wire.LeafReport(name="lint", command="ruff check .", completion=wire.Planned())
-	assert serve.leaf_lines(leaf, None) == ("PLAN   lint",)
-
-
 def test_run_text_covers_every_status() -> None:
 	resp = wire.RunResponse(
 		returncode=1,
@@ -1451,10 +1467,9 @@ def test_list_text_shows_help_and_expansion_together() -> None:
 
 
 def test_dry_run_text_shows_resolved_commands() -> None:
-	text = serve.dry_run_text(Parallel(Task("a"), Task("b"), name="p"))
+	text = serve.dry_run_text(to_plan_response(Parallel(Task("a"), Task("b"), name="p")))
 	assert "fully-resolved plan" in text
-	assert "a" in text
-	assert "b" in text
+	assert text.endswith("p ∥\n┃ a\n┃ b")
 
 
 def test_list_text_shows_timing_with_slowest_leaf() -> None:
@@ -2491,9 +2506,11 @@ async def test_run_call_dry_run_plans_an_agent_run_and_creates_no_file(
 	session = _session({"all": node}, None, tmp_path, rich=True)
 	result = await serve.run_call(session, {"task": "all", "dry_run": True, **budget})
 	resp = wire.RunResponse.model_validate(result.structuredContent)
-	assert _leaf_names(result) == ["producer", "converter", "t"]
-	assert resp.leaves[0].command.endswith(" --json")
-	assert resp.leaves[2].command == "pytest --junitxml {report}"
+	assert resp.tree is not None
+	producer, converter, path_leaf = (line for line in resp.tree.splitlines() if ": " in line)
+	assert producer.endswith(" --json")
+	assert "converter: " in converter
+	assert path_leaf.endswith("t: pytest --junitxml {report}")
 	assert "pytest --junitxml {report}" in _text(result)
 	assert resp.diagnostics is None
 	assert _files_under(tmp_path) == []
@@ -2515,7 +2532,7 @@ async def test_run_call_puts_agent_format_args_before_passthrough_args(tmp_path:
 	assert "['--format', 'json', '--', '-D']" in text
 	planned = await serve.run_call(session, {**arguments, "dry_run": True})
 	assert planned.structuredContent is not None
-	assert planned.structuredContent["leaves"][0]["command"].endswith("--format json -- -D")
+	assert planned.structuredContent["tree"].endswith("--format json -- -D")
 
 
 @pytest.mark.parametrize("limit", [8000, 60])

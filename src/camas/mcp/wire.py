@@ -50,23 +50,8 @@ class Errored(BaseModel):
 	message: str
 
 
-class Planned(BaseModel):
-	"""A leaf a `dry_run` resolved but did not execute — part of the plan a real run would
-	run. Distinct from `skipped` (a leaf a real run pruned), so an all-`planned` preview
-	reads as "these leaves would run", not as a green "nothing to do".
-	"""
-
-	type: Literal["planned"] = "planned"
-	returncode: int = 0
-	"""Always `0` — a planned leaf never ran; the field exists so a planned leaf is uniformly
-	a non-failure alongside the other never-ran outcomes."""
-
-
-Completion = Annotated[
-	Finished | Skipped | Stopped | Errored | Planned, Field(discriminator="type")
-]
-"""Tagged union of run outcomes: the four mirroring `camas.v0.completion.Completion` plus the
-dry-run-only `Planned` (a leaf previewed, never executed)."""
+Completion = Annotated[Finished | Skipped | Stopped | Errored, Field(discriminator="type")]
+"""Tagged union of run outcomes, mirroring `camas.v0.completion.Completion`."""
 
 
 class LeafReport(BaseModel):
@@ -156,6 +141,9 @@ class RunResponse(Answer):
 	"""Leaves previewed by a `dry_run` (would run, never executed); `0` for a real run."""
 	interrupt_count: int
 	leaves: tuple[LeafReport, ...]
+	"""Empty for a `dry_run`, whose leaves are in `tree`."""
+	tree: str | None = None
+	"""What a `dry_run` would run, with only the names of `env` variables; null for a real run."""
 	diagnostics: tuple[AgentEnvelope, ...] | None = None
 	"""The failures, in order. A failed pipe has an envelope under its own name and then one for each
 	earlier stage that failed, or only the latter when its last stage never ran. Empty when nothing

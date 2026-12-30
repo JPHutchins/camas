@@ -2557,7 +2557,9 @@ over-budget stages too); omit task to budget the project default. For an ad-hoc
 scoped run of any task, pass paths=[…] (changed files, from the project's folder): each
 {paths} command is narrowed to the files it covers, and it combines with under
 (scope first, then budget). Compact failures-first summary by default; dry_run=true
-previews the fully-resolved plan without executing. Omit task entirely to run the
+previews the fully-resolved plan in `tree` without executing: lines after ┃ run in
+parallel, those after ├─ and └─ in order or as a pipe, and env variables show
+without their values. Omit task entirely to run the
 project's configured default, or pass as_github=true to run what a bare `camas`
 runs in CI, nested projects included. A non-zero result means a task failed — a
 normal result, not a tool error.

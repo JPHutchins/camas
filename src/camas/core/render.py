@@ -270,12 +270,16 @@ def leaf_label(task: Task, show_cmd: bool, color: bool) -> str:
 	return base
 
 
-def render_tree_lines(task: TaskNode, show_cmd: bool = False, color: bool = False) -> list[str]:
+def render_tree_lines(
+	task: TaskNode, show_cmd: bool = False, color: bool = False, *, env_values: bool = True
+) -> list[str]:
 	"""
 	>>> render_tree_lines(Task("echo hi"))
 	['echo hi']
 	>>> render_tree_lines(Task("echo hi", name="greet"), show_cmd=True)
 	['greet: echo hi']
+	>>> render_tree_lines(Task("a", env={"TOKEN": "x"}), show_cmd=True, env_values=False)
+	['a  TOKEN=...']
 	"""
 	lines: list[str] = []
 	for row, env_new, cwd_new in walk_with_context(expand_matrix(task)):
@@ -284,7 +288,13 @@ def render_tree_lines(task: TaskNode, show_cmd: bool = False, color: bool = Fals
 		if show_cmd and cwd_new is not None:
 			meta.append(colored(f"(cwd: {cwd_new})", GREY, color))
 		if show_cmd and env_new:
-			meta.append(colored(" ".join(f"{k}={v}" for k, v in env_new.items()), GREY, color))
+			meta.append(
+				colored(
+					" ".join(f"{k}={v if env_values else '...'}" for k, v in env_new.items()),
+					GREY,
+					color,
+				)
+			)
 		meta_str = f"  {' '.join(meta)}" if meta else ""
 		match row:
 			case GroupHeader(label=label):

@@ -17,6 +17,7 @@ from ..core.completion import failed
 from ..core.gate import decision_of
 from ..core.leaf_log import explains_failure
 from ..core.matrix import expand_matrix
+from ..core.render import render_tree_lines
 from ..core.traversal import flatten_leaves
 from ..main.check import (
 	INSTALL_HINT,
@@ -124,24 +125,19 @@ def to_run_response(
 
 
 def to_plan_response(node: TaskNode, budget: wire.BudgetReport | None = None) -> wire.RunResponse:
-	leaves = tuple(
-		wire.LeafReport(
-			name=info.task.name if info.task.name is not None else command_of(info.task),
-			command=command_of(info.task),
-			cwd=str(info.task.cwd) if info.task.cwd is not None else None,
-			completion=wire.Planned(),
-		)
-		for info in flatten_leaves(expand_matrix(node))
-	)
 	return wire.RunResponse(
 		returncode=0,
 		elapsed=0.0,
 		passed=0,
 		failed=0,
 		skipped=0,
-		planned=len(leaves),
+		planned=len(flatten_leaves(expand_matrix(node))),
 		interrupt_count=0,
-		leaves=leaves,
+		leaves=(),
+		tree="\n".join(
+			line.replace("\n", "\\n")
+			for line in render_tree_lines(node, show_cmd=True, env_values=False)
+		),
 		budget=budget,
 	)
 
