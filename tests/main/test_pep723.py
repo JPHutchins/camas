@@ -15,6 +15,8 @@ from camas.main.pep723 import (
 	with_mcp_extra,
 )
 
+pytestmark = pytest.mark.fast
+
 PEP723_BLOCK = """# /// script
 # requires-python = ">=3.10"
 # dependencies = ["camas>=0.1.8", "pytest"]

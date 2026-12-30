@@ -9,6 +9,8 @@ from camas import Parallel, Sequential, Task
 from camas.core.matrix import matrix_axes, override_matrix, unfilled_required_axes
 from camas.main.argv import parse_matrix_kv
 
+pytestmark = pytest.mark.fast
+
 
 def test_matrix_axes_empty_for_task() -> None:
 	assert matrix_axes(Task("hi")) == {}

@@ -18,6 +18,8 @@ from ..repositories import write_files
 if TYPE_CHECKING:
 	from pathlib import Path
 
+pytestmark = pytest.mark.fast
+
 
 def _cmd(node: object) -> str | tuple[str, ...]:
 	assert isinstance(node, Task)

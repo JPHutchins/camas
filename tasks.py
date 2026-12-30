@@ -27,6 +27,12 @@ test = Task("uv run pytest --doctest-modules -v -m 'not slow'")
 coverage = Task(
 	"uv run pytest --doctest-modules -m 'not slow' --cov --cov-report=term-missing --cov-report=xml"
 )
+test_fast_core = Task("uv run pytest -m fast tests/core tests/effect")
+test_fast_main = Task("uv run pytest -m fast tests/main --ignore=tests/main/test_config_names.py")
+test_fast_doctest = Task(
+	"uv run pytest --doctest-modules src/camas/core src/camas/effect src/camas/main src/camas/v0"
+)
+test_fast = test_fast_core | test_fast_main | test_fast_doctest
 
 nix = Task("nix flake check --all-systems --print-build-logs")
 
@@ -39,7 +45,7 @@ release = Command(
 
 all = Sequential(fix, actionlint | typecheck | coverage | readme_test)
 check = format_check | lint | actionlint | typecheck | test | readme_check | readme_test
-gate = (check - test) | coverage
+gate = (check - test) | test_fast | coverage
 
 matrix = Sequential(
 	Task("uv sync"),

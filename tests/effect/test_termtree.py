@@ -34,6 +34,8 @@ from camas.v0.task_event import (
 if TYPE_CHECKING:
 	from camas.v0.effect import Effect
 
+pytestmark = pytest.mark.fast
+
 TS = datetime(2026, 5, 21, 14, 30, 0)
 
 ANSI_ESCAPE_PATTERN = re.compile(r"\x1b\[[0-9;?]*[a-zA-Z]")

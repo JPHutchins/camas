@@ -8,6 +8,8 @@ import pytest
 from camas.core.render import visual_width
 from camas.effect.termtree import truncate_middle
 
+pytestmark = pytest.mark.fast
+
 
 @pytest.mark.parametrize(
 	("text", "max_width", "expected"),

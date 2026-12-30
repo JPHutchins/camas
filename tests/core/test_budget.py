@@ -5,10 +5,14 @@ from __future__ import annotations
 
 from pathlib import Path
 
+import pytest
+
 from camas import Clean, Parallel, Pipe, Sequential, Task
 from camas.core.budget import Fits, OverBudget, Untimed, classify, plan_under, summarize
 from camas.core.task import task_label
 from camas.core.timings import CacheKey, Observed, TaskTiming
+
+pytestmark = pytest.mark.fast
 
 
 def test_classify_fits_over_and_untimed() -> None:

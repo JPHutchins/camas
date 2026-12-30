@@ -22,6 +22,8 @@ if TYPE_CHECKING:
 
 	from camas.v0.effect import Effect
 
+pytestmark = pytest.mark.fast
+
 pytest.importorskip("msgspec")
 
 TS = datetime(2026, 5, 21, 14, 30, 0)

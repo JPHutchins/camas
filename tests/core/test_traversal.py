@@ -10,6 +10,8 @@ from camas.core.leaf_state import ChainLink
 from camas.core.render import print_tree
 from camas.core.traversal import flatten_leaves, reporting_units
 
+pytestmark = pytest.mark.fast
+
 
 def test_single_cmd() -> None:
 	leaves = flatten_leaves(Task("echo hi"))

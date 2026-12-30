@@ -10,6 +10,8 @@ import pytest
 from camas import Parallel, Sequential, Task
 from camas.main.argv import apply_passthrough, split_passthrough
 
+pytestmark = pytest.mark.fast
+
 
 def test_split_passthrough_no_separator() -> None:
 	split = split_passthrough(["a", "b"])

@@ -12,6 +12,8 @@ from camas import AgentFormat, Parallel, Pipe, Sequential, Task
 from camas.main.expression import parse_expression, to_expression
 from camas.v0.task import Group
 
+pytestmark = pytest.mark.fast
+
 
 def test_to_expression_marks_callable_paths() -> None:
 	"""A callable scope has no source, so it renders as a non-parseable marker (preview only)."""

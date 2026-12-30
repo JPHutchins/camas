@@ -7,6 +7,8 @@ import asyncio
 from datetime import datetime
 from typing import TYPE_CHECKING, TypeVar
 
+import pytest
+
 from camas import Parallel, Sequential, Task
 from camas.effect.summary import Fixed, Summary
 from camas.v0.completion import INTERRUPT_RC, Finished, Skipped, Stopped
@@ -16,9 +18,9 @@ from camas.v0.task_event import CompletedEvent, StartedEvent, TaskEvent
 if TYPE_CHECKING:
 	from collections.abc import Callable
 
-	import pytest
-
 	from camas.v0.effect import Effect
+
+pytestmark = pytest.mark.fast
 
 TS = datetime(2026, 5, 21, 14, 30, 0)
 

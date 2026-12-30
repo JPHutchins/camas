@@ -5,11 +5,15 @@ from __future__ import annotations
 
 from datetime import datetime
 
+import pytest
+
 from camas import Task
 from camas.core.leaf_state import KILL_PRESSES, next_state, to_interrupting
 from camas.v0.completion import Finished, Skipped, Stopped
 from camas.v0.leaf_state import Completed, Interrupting, Running, Waiting
 from camas.v0.task_event import CompletedEvent, OutputEvent, StartedEvent
+
+pytestmark = pytest.mark.fast
 
 T = Task("echo hi")
 T0 = datetime(2026, 1, 1, 12, 0, 0)
