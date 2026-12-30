@@ -123,6 +123,34 @@ def test_a_command_shows_its_nested_tasks_as_a_task_does(expand: bool, expected:
 	assert resp.commands[0].command_preview == expected
 
 
+@pytest.mark.parametrize(
+	("command", "expected"),
+	[
+		(
+			Command(Command(Task("upload"), cwd="web", env={"A": "1"}), Task("b"), name="ship"),
+			'Sequential(Task("upload", env={\'A\': ...}, cwd="web"), Task("b"), name="ship")',
+		),
+		(
+			Command(Command("a", "b", cwd="web"), "c"),
+			'Sequential(Sequential(Task("a"), Task("b"), cwd="web"), Task("c"))',
+		),
+		(
+			Command("probe-rs run", cwd="fw", env={"TOKEN": "hunter2"}),
+			"Task(\"probe-rs run\", env={'TOKEN': ...}, cwd=\"fw\")",
+		),
+		(
+			Command(Task("make", name="build"), "upload", cwd="fw"),
+			'Sequential(build, Task("upload"), cwd="fw")',
+		),
+	],
+	ids=["one task", "a group", "its own", "a task with an entry"],
+)
+def test_a_command_shows_where_its_steps_run(command: Command, expected: str) -> None:
+	tasks: dict[str, TaskNode] = {"build": Task("make", name="build")}
+	(shown,) = to_list_response(tasks, commands={"ship": command}).commands
+	assert shown.command_preview == expected
+
+
 @pytest.mark.parametrize("node_type", [Parallel, Sequential, Pipe])
 def test_only_expand_shows_the_values_of_env(
 	node_type: type[Parallel | Pipe | Sequential],

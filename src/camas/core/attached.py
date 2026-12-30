@@ -106,13 +106,13 @@ def _root(command: Command, seen: dict[int, TaskNode]) -> TaskNode:
 
 
 def command_shape(command: Command) -> TaskNode:
-	"""A Command's tasks as one node, inner Commands lowered without their `env=` or `cwd=`.
+	"""A Command's tasks as one node, with each `env=` and `cwd=` on the node it was written for.
 
 	>>> from camas.v0.command import Command
 	>>> command_shape(Command(Command("probe-rs run", cwd="fw"))) == command_shape(Command("probe-rs run", cwd="fw"))
 	True
 	>>> command_shape(Command(Command("a", "b", name="build", env={"K": "v"}), "c")) == Sequential(
-	...     Sequential("a", "b", name="build"), "c"
+	...     Sequential("a", "b", name="build", env={"K": "v"}), "c"
 	... )
 	True
 	"""
@@ -121,8 +121,28 @@ def command_shape(command: Command) -> TaskNode:
 
 def _shape(command: Command, seen: dict[int, TaskNode]) -> TaskNode:
 	if id(command) not in seen:
-		seen[id(command)] = lowered(command, partial(_shape, seen=seen))
+		seen[id(command)] = placed(lowered(command, partial(_shape, seen=seen)), command)
 	return seen[id(command)]
+
+
+def placed(node: TaskNode, command: Command) -> TaskNode:
+	"""
+	>>> from camas.v0.command import Command
+	>>> own = Task("a", env={"K": "own"}, cwd="b")
+	>>> placed(own, Command("a", env={"K": "v", "L": "w"}, cwd="c")) == Task(
+	...     "a", env={"K": "own", "L": "w"}, cwd="b"
+	... )
+	True
+	"""
+	env: Final = {**command.env, **node.env}
+	cwd: Final = node.cwd if node.cwd is not None else command.cwd
+	match node:
+		case Task():
+			return dataclasses.replace(node, env=env, cwd=cwd)
+		case Sequential() | Parallel() | Pipe():
+			return rebuilt(node, *node.tasks, env=env, cwd=cwd)
+		case _:
+			assert_never(node)
 
 
 def lowered(command: Command, inner: Callable[[Command], TaskNode]) -> TaskNode:
