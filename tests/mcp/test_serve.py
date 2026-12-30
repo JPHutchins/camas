@@ -235,6 +235,31 @@ async def test_list_tool_description_names_the_way_to_every_command_of_a_task(
 	assert plan.structuredContent["tree"] == "check ∥\n┃ lint: ruff check .\n┃ pytest"
 
 
+@pytest.mark.parametrize(
+	("tool", "hint"),
+	[
+		("camas_list", "Run what `commands` lists with camas_command, never camas_run"),
+		("camas_list", "a CI step is just `camas`"),
+		("camas_list", "Pass expand_matrix=true"),
+		("camas_run", "lines after ┃ run in parallel, those after ├─ and └─ in order"),
+		("camas_check", "no tasks file, which camas_init scaffolds"),
+		("camas_docs", "read its v0/ submodules for exact signatures"),
+		("camas_docs", "validate your work with camas_check"),
+		(
+			"camas_gate",
+			"When a check fails, `rerun` has the arguments that gate the same scope again",
+		),
+		("camas_init", "Then read camas_docs, validate edits with camas_check"),
+		("camas_init", "see the tasks with camas_list"),
+		("camas_github_matrix", "consume the whole object with fromJSON(...)"),
+		("camas_github_matrix", "`camas <task> --github-matrix=<shape>`"),
+	],
+)
+def test_a_hint_that_never_changes_is_in_the_description_of_its_tool(tool: str, hint: str) -> None:
+	(described,) = (each for each in serve.tools((), Compat()) if each.name == tool)
+	assert hint in " ".join((described.description or "").split())
+
+
 def test_no_tool_description_ships_indentation() -> None:
 	"""No tool description ships a tab or an indented line: mixed indentation silently defeats
 	the ``textwrap.dedent`` the descriptions rely on."""
@@ -311,7 +336,6 @@ def test_list_call_default_collapses_matrix(tmp_path: Path) -> None:
 	assert "test {PY}" in text
 	assert "[PY=3.13]" not in text
 	assert "(matrix: PY=3.13/3.14)" in text
-	assert "expand_matrix=true" in text
 
 
 def test_list_call_expand_matrix_inlines_leaves(tmp_path: Path) -> None:
@@ -1445,7 +1469,7 @@ def test_list_text_renders_matrix_and_no_markers() -> None:
 		),
 		default=None,
 	)
-	text = serve.list_text(resp, expand_matrix=False)
+	text = serve.list_text(resp)
 	assert "default" not in text
 	assert "(matrix: PY=3.13/3.14)" in text
 
@@ -1461,7 +1485,7 @@ def test_list_text_shows_help_and_expansion_together() -> None:
 		),
 		default=None,
 	)
-	text = serve.list_text(resp, expand_matrix=False)
+	text = serve.list_text(resp)
 	assert "Lint sources" in text
 	assert 'Task("ruff check .", name="lint")' in text
 
@@ -1486,7 +1510,7 @@ def test_list_text_shows_timing_with_slowest_leaf() -> None:
 		),
 		default=None,
 	)
-	assert "[~32.00s, slowest test 31.90s, n=2]" in serve.list_text(resp, expand_matrix=False)
+	assert "[~32.00s, slowest test 31.90s, n=2]" in serve.list_text(resp)
 
 
 def test_list_text_omits_slowest_when_it_is_the_task_itself() -> None:
@@ -1503,7 +1527,7 @@ def test_list_text_omits_slowest_when_it_is_the_task_itself() -> None:
 		),
 		default=None,
 	)
-	line = serve.list_text(resp, expand_matrix=False)
+	line = serve.list_text(resp)
 	assert "[~0.20s, n=1]" in line
 	assert "slowest" not in line
 
@@ -2180,7 +2204,6 @@ def test_github_matrix_call_reports_the_shape_and_job_command(tmp_path: Path) ->
 	assert result.structuredContent is not None
 	assert result.structuredContent["shape"] == "axes"
 	assert result.structuredContent["job_command"] == "camas <task> --PY ${{ matrix.PY }}"
-	assert "--github-matrix=axes" in _text(result)
 
 
 def test_github_matrix_call_emits_variants_as_include(tmp_path: Path) -> None:
@@ -2200,7 +2223,6 @@ def test_github_matrix_call_emits_variants_as_include(tmp_path: Path) -> None:
 		]
 	}
 	assert "--target ${{ matrix.target }}" in result.structuredContent["job_command"]
-	assert "no per-axis arrays" in _text(result)
 
 
 def test_github_matrix_call_emits_one_job_per_child(tmp_path: Path) -> None:

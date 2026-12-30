@@ -168,7 +168,7 @@ def test_camas_list_reports_commands_apart_from_tasks(tmp_path: Path) -> None:
 	)
 	result = serve.list_call(session, {})
 	text = _text(result)
-	assert "Commands (side-effectful; run with camas_command, never camas_run):" in text
+	assert "Commands:" in text
 	assert "  flash  Flash the board" in text
 	assert "probe-rs reset" not in text
 	assert "Commands" not in _text(serve.list_call(_session({}, tmp_path), {}))

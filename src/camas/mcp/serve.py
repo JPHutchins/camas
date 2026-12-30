@@ -483,7 +483,8 @@ def tools(
 				working) and the github default — the exact task this project's CI runs,
 				declared via Config(github_task=...) (camas is the single definition shared by
 				local and CI), so running it locally before you commit or push reproduces
-				CI. A nested project in a task can run other tasks here than in CI or in a no-task
+				CI. A bare `camas` runs it under GitHub Actions, so a CI step is just `camas`.
+				A nested project in a task can run other tasks here than in CI or in a no-task
 				camas_run; `warnings` tells when the CI task isn't exactly what CI runs.
 				github_default is null when the project declares no github_task (camas never infers
 				it from CI workflow files). run_default names the task a no-task camas_run resolves
@@ -491,6 +492,7 @@ def tools(
 				null when no variable holds its task. Tasks whose leaves have been timed also carry
 				an estimated duration and their slowest leaf, so you can pick a quick task for the
 				inner loop and the thorough one before committing.
+				Run what `commands` lists with camas_command, never camas_run.
 				To see every command of one task, call camas_run(task=..., dry_run=true).
 				Use this first to discover valid task names for camas_run; it is the source of
 				truth. Read-only; runs nothing.
@@ -543,10 +545,10 @@ def tools(
 				mypy) over it. Call this right after you write or edit tasks.py to confirm it
 				loads and type-checks before running anything — the tight authoring loop.
 				Returns a structured verdict (ok / load error / type error / no checker
-				available / no tasks file) carrying the exact diagnostics to fix. A broken file
-				is a normal result, not a tool error. On success the task catalog is refreshed,
-				so a newly-added task becomes runnable via camas_run without restarting the
-				server.
+				available / no tasks file, which camas_init scaffolds) carrying the exact
+				diagnostics to fix. A broken file is a normal result, not a tool error. On
+				success the task catalog is refreshed, so a newly-added task becomes runnable via
+				camas_run without restarting the server.
 			""").strip(),
 			input_schema=NO_ARGS_SCHEMA,
 			output_model=wire.CheckResponse,
@@ -563,7 +565,7 @@ def tools(
 				/ Config API, matrix expansion, per-leaf cwd and env, and custom output Effects,
 				with worked examples and the full API reference. Read the sections you need
 				before writing tasks.py, then validate your work with camas_check. The cited
-				source path is the API source of truth — read it for exact signatures.
+				source path is the API source of truth — read its v0/ submodules for exact signatures.
 			""").strip(),
 			input_schema=NO_ARGS_SCHEMA,
 			output_model=wire.DocsResponse,
@@ -582,7 +584,8 @@ def tools(
 				'green' (decision 'continue') when the checks pass, or 'needs_reasoning' (decision
 				'block') when a check still fails — then diagnostics carries the failing leaves and pipes. Pass
 				paths=[…] (the changed files) to scope; omit to gate the whole check node, which also
-				runs the fix over the whole tree. under=<seconds>
+				runs the fix over the whole tree. When a check fails, `rerun` has the arguments that
+				gate the same scope again. under=<seconds>
 				time-boxes the checks: leaves measured to exceed it are skipped (except the over-budget
 				stages of a pipe kept whole for its untimed siblings), untimed leaves run.
 			""").strip(),
@@ -625,8 +628,8 @@ def tools(
 				.camas/ run-log and timing directory beside it, and returns the path plus the file's
 				content so you can edit from there. Refuses to overwrite an existing tasks.py
 				(returns status 'exists', file untouched). The tasks it creates are immediately
-				runnable via camas_run — no restart. Then read camas_docs and validate edits with
-				camas_check.
+				runnable via camas_run — no restart. Then read camas_docs, validate edits with
+				camas_check, and see the tasks with camas_list.
 			""").strip(),
 			input_schema=wire.InitRequest.model_json_schema(),
 			output_model=wire.InitResponse,
@@ -644,8 +647,10 @@ def tools(
 				emits one job per child of a Parallel ({"task": [...]}, run as
 				`camas ${{ matrix.task }}`) — the common CI shape with no version matrix at all.
 				Omit shape to derive it; the response echoes the shape that was emitted plus a
-				job_command template, and pinning that shape in the workflow makes a later tasks.py
-				refactor fail loudly instead of silently reshaping the matrix. Pass task=<name>;
+				job_command template. In the workflow, consume the whole object with fromJSON(...),
+				or one axis at a time unless the shape is 'variants'. Pinning the shape there
+				(`camas <task> --github-matrix=<shape>`) makes a later tasks.py refactor fail
+				loudly instead of silently reshaping the matrix. Pass task=<name>;
 				omit to use the project default. Pin axes with matrix_overrides (like camas_run),
 				e.g. {"PY": ["3.13"]} — a variants= key filters to the bundles binding it. Every
 				emission is verified against the real run-set: each job must run exactly its own
@@ -686,7 +691,7 @@ def list_call(session: Session, arguments: dict[str, Any]) -> types.CallToolResu
 				expand=req.expand_matrix,
 				commands=commands,
 			)
-			return success(session, list_text(resp, expand_matrix=req.expand_matrix), resp)
+			return success(session, list_text(resp), resp)
 		case _:
 			assert_never(session.project)
 
@@ -1039,16 +1044,12 @@ def log_links(
 	)
 
 
-def list_text(resp: wire.ListResponse, *, expand_matrix: bool) -> str:
-	lines = [f"{len(resp.tasks)} task(s) defined. Call camas_run with one of these names."]
+def list_text(resp: wire.ListResponse) -> str:
+	lines = [f"{len(resp.tasks)} task(s) defined."]
 	if resp.default is not None:
 		lines.append(f"default (developer's task): {resp.default}")
 	if resp.github_default is not None and not resp.warnings:
-		lines.append(
-			f"github default (exactly what CI runs; run before committing/pushing): "
-			f"{resp.github_default}. A bare `camas` runs it under GitHub Actions, so a CI "
-			f"step is just `camas` — naming the task there is redundant."
-		)
+		lines.append(f"github default (exactly what CI runs): {resp.github_default}")
 	lines.extend(resp.warnings)
 	if resp.run_default is not None and resp.run_default != resp.default:
 		lines.append(f"no-task camas_run runs: {resp.run_default}")
@@ -1067,14 +1068,8 @@ def list_text(resp: wire.ListResponse, *, expand_matrix: bool) -> str:
 		lines.append(f"      {t.command_preview}")
 	if resp.commands:
 		lines.append("")
-		lines.append("Commands (side-effectful; run with camas_command, never camas_run):")
+		lines.append("Commands:")
 		lines.extend(map(command_line, resp.commands))
-	if not expand_matrix and any(t.matrix_axes for t in resp.tasks):
-		lines.append("")
-		lines.append(
-			"Matrix previews collapsed to templates; call camas_list with expand_matrix=true "
-			"for the fully-expanded per-leaf tree."
-		)
 	return "\n".join(lines)
 
 
@@ -1138,10 +1133,7 @@ def check_text(resp: wire.CheckResponse) -> str:
 				f"checker is available.\n{resp.diagnostics}"
 			)
 		case "no_tasks":
-			verdict = (
-				"camas_check: no tasks.py or [tool.camas.tasks] found in this project. "
-				"Call camas_init to scaffold a commented starter, or camas_docs to author one."
-			)
+			verdict = "camas_check: no tasks.py or [tool.camas.tasks] found in this project."
 		case _:
 			assert_never(resp.status)
 	version_note = (
@@ -1169,27 +1161,16 @@ def loaded_counts(resp: wire.CheckResponse) -> str:
 def docs_text(resp: wire.DocsResponse) -> str:
 	return (
 		"camas authoring guide. The API source of truth is the installed camas package at:\n"
-		f"  {resp.source}\n"
-		"Read its v0/ submodules for exact Task/Sequential/Parallel/Pipe/Config signatures; "
-		"validate your tasks.py with camas_check."
-		f"\n\n{resp.tutorial}"
+		f"  {resp.source}\n\n{resp.tutorial}"
 	)
 
 
 def init_text(resp: wire.InitResponse) -> str:
 	match resp.status:
 		case "created":
-			return (
-				f"Scaffolded a starter tasks.py at:\n  {resp.path}\n"
-				"Replace its placeholder commands with your real ones (see camas_docs), then "
-				"validate with camas_check and list with camas_list. The scaffolded file:\n\n"
-				f"{resp.content}"
-			)
+			return f"Scaffolded a starter tasks.py at:\n  {resp.path}\n\n{resp.content}"
 		case "exists":
-			return (
-				f"A tasks.py already exists at:\n  {resp.path}\nLeft untouched. "
-				"Use camas_list to see its tasks, or camas_docs + camas_check to edit it."
-			)
+			return f"A tasks.py already exists at:\n  {resp.path}\nLeft untouched."
 		case _:
 			assert_never(resp.status)
 
@@ -1496,22 +1477,12 @@ def resolve_github_matrix_node(
 def github_matrix_text(resp: wire.GithubMatrixResponse) -> str:
 	compact = format_matrix_json(resp.matrix, pretty=False)
 	pretty = format_matrix_json(resp.matrix, pretty=True)
-	consume = (
-		"Consume the whole object with fromJSON(...) — an include: list has no per-axis arrays "
-		"to read individually."
-		if resp.shape == "variants"
-		else "Consume the whole object with fromJSON(...), or one axis at a time, e.g. "
-		f"fromJSON(needs.discover.outputs.matrix).{next(iter(resp.matrix))}."
-	)
 	return (
 		f"camas_github_matrix {resp.task!r}: GitHub Actions strategy.matrix "
 		f"(shape={resp.shape})\n\n"
 		f"{pretty}\n\n"
 		f"Compact (for $GITHUB_OUTPUT): {compact}\n"
-		f"Job command: {resp.job_command}\n"
-		f"{consume}\n"
-		f"Pin the shape to keep it stable: camas <task> --github-matrix={resp.shape} "
-		f"(or shape={resp.shape!r} here)."
+		f"Job command: {resp.job_command}"
 	)
 
 
