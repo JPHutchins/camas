@@ -3,13 +3,15 @@
 
 from __future__ import annotations
 
+from pathlib import PurePosixPath
 from typing import TYPE_CHECKING
 
 import pytest
 
-from camas import Claude, Command, Config, Parallel, Pipe, Sequential, Task
+from camas import Claude, Command, Config, Parallel, Pipe, Sequential, Task, by_suffix
 from camas.core.timings import CacheKey, TaskTiming
 from camas.main.compose.names import config_names
+from camas.main.compose.rebase import rebase_tree
 from camas.main.expression import parse_expression, to_expression
 from camas.main.state import ConfigNames
 from camas.mcp.catalog import to_list_response
@@ -65,6 +67,35 @@ def test_a_nested_task_with_its_own_entry_is_shown_by_name() -> None:
 		"check": 'Parallel(lint, Task("pytest"), name="check")',
 		"all": 'Sequential(Parallel(lint, Task("sync")), check, name="all")',
 	}
+
+
+def test_a_nested_projects_groups_show_their_tasks_by_name() -> None:
+	lint, test = Task("lint .", name="lint"), Task("test .", name="test")
+	rust = Task("cargo test", name="rust", cwd="rust")
+	fast = Parallel(lint, test, name="fast")
+	nodes: tuple[TaskNode, ...] = (lint, test, rust, fast, Sequential(fast, rust, name="check"))
+	web = (rebase_tree(node, PurePosixPath("web"), "web", is_root=True) for node in nodes)
+	assert _previews({str(node.name): node for node in web}) == {
+		"web.lint": 'Task("lint .", name="web.lint", cwd="web")',
+		"web.test": 'Task("test .", name="web.test", cwd="web")',
+		"web.rust": 'Task("cargo test", name="web.rust", cwd="web/rust")',
+		"web.fast": 'Parallel(web.lint, web.test, name="web.fast", cwd="web")',
+		"web.check": 'Sequential(web.fast, web.rust, name="web.check", cwd="web")',
+	}
+
+
+@pytest.mark.parametrize("folders", [("web",), ("web", "apps")], ids=["nested", "nested twice"])
+def test_a_nested_projects_tasks_with_functions_show_by_name(folders: tuple[str, ...]) -> None:
+	lint = Task("lint {paths}", name="lint", paths=by_suffix((".py",)))
+	test = Task("test", name="test", when=lambda changed: "a.py" in changed)
+	nodes: tuple[TaskNode, ...] = (lint, test, Parallel(lint, test, name="check"))
+	for folder in folders:
+		nodes = tuple(
+			rebase_tree(node, PurePosixPath(folder), folder, is_root=True) for node in nodes
+		)
+	above = ".".join(reversed(folders))
+	shown = _previews({str(node.name): node for node in nodes})[f"{above}.check"]
+	assert shown.startswith(f"Parallel({above}.lint, {above}.test, ")
 
 
 @pytest.mark.parametrize(

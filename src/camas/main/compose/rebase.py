@@ -4,6 +4,7 @@
 from __future__ import annotations
 
 import sys
+from dataclasses import dataclass, field
 from os.path import normpath
 from pathlib import Path, PurePosixPath
 from typing import TYPE_CHECKING, Final, cast
@@ -119,37 +120,41 @@ def rebase_paths(
 		case str():
 			return rebase_part(paths, rel, cwd)
 		case _:
-			return wrap_pathscope(paths, rel, cwd)
+			return RebasedPaths(paths, rel, cwd)  # zuban: ignore[return-value] # misses __call__
 
 
-def wrap_pathscope(inner: PathScope, rel: PurePosixPath, cwd: Path | None = None) -> PathScope:
+@dataclass(frozen=True)
+class RebasedPaths:
 	"""
-	>>> scoped = wrap_pathscope(lambda c: c or (".",), PurePosixPath("api"))
+	>>> scoped = RebasedPaths(lambda c: c or (".",), PurePosixPath("api"))
 	>>> scoped(())
 	('api',)
 	>>> scoped(("api/src/a.py", "other/b.py"))
 	('api/src/a.py',)
 	>>> scoped(("other/b.py",))
 	()
-	>>> wrap_pathscope(lambda c: ("./x/", "../y", "/z", *c), PurePosixPath("api"))(("api/a",))
+	>>> RebasedPaths(lambda c: ("./x/", "../y", "/z", *c), PurePosixPath("api"))(("api/a",))
 	('api/x', 'api/../y', '/z', 'api/a')
-	>>> options = wrap_pathscope(lambda c: ("--only", *c), PurePosixPath("api"))
+	>>> options = RebasedPaths(lambda c: ("--only", *c), PurePosixPath("api"))
 	>>> options(("api/app/c.py", "api/-a.py")), options(())
 	(('--only', 'api/app/c.py', 'api/-a.py'), ('--only',))
 	"""
 
-	def scoped(changed: tuple[str, ...]) -> tuple[str, ...]:
-		inside: Final = _inside(changed, rel)
+	inner: PathScope = field(hash=False)
+	rel: PurePosixPath
+	cwd: Path | None = None
+
+	def __call__(self, changed: tuple[str, ...]) -> tuple[str, ...]:
+		inside = _inside(changed, self.rel)
 		return (
 			tuple(
-				inside.get(part) or (part if part.startswith("-") else rebase_part(part, rel, cwd))
-				for part in inner(tuple(inside))
+				inside.get(part)
+				or (part if part.startswith("-") else rebase_part(part, self.rel, self.cwd))
+				for part in self.inner(tuple(inside))
 			)
 			if inside or not changed
 			else ()
 		)
-
-	return scoped
 
 
 def rebase_when(
@@ -176,23 +181,25 @@ def rebase_when(
 				for w in when
 			)
 		case _:
-			return wrap_when(when, rel)
+			return RebasedWhen(when, rel)  # zuban: ignore[return-value] # misses __call__
 
 
-def wrap_when(inner: WhenPredicate, rel: PurePosixPath) -> WhenPredicate:
+@dataclass(frozen=True)
+class RebasedWhen:
 	"""
-	>>> wrapped = wrap_when(lambda c: "x" in c, PurePosixPath("api"))
+	>>> wrapped = RebasedWhen(lambda c: "x" in c, PurePosixPath("api"))
 	>>> wrapped(("api/x", "other/y"))
 	True
 	>>> wrapped(("other/y",))
 	False
 	"""
 
-	def predicate(changed: tuple[str, ...]) -> bool:
-		inside: Final = tuple(_inside(changed, rel))
-		return bool(inside) and inner(inside)
+	inner: WhenPredicate = field(hash=False)
+	rel: PurePosixPath
 
-	return predicate
+	def __call__(self, changed: tuple[str, ...]) -> bool:
+		inside = tuple(_inside(changed, self.rel))
+		return bool(inside) and self.inner(inside)
 
 
 def rebase_tree(
@@ -219,12 +226,12 @@ def rebase_tree(
 	...     PurePosixPath("services/api"),
 	...     "api",
 	...     is_root=True,
-	... ) == Sequential(Task("cargo build", name="api.c"), cwd=Path("services/api"), name="api.ci")
+	... ) == Sequential(Task("cargo build", "api.c", cwd="services/api"), cwd="services/api", name="api.ci")
 	True
 	"""
 	start: Final = node.cwd if node.cwd is not None else cwd_above
 	scope: Final = node.paths if node.paths is not None else paths_above
-	inherits: Final = node.cwd is not None and (isinstance(node, Group) or takes_paths(node))
+	inherits: Final = start != cwd_above and (isinstance(node, Group) or takes_paths(node))
 	paths: Final = rebase_paths(scope if inherits else node.paths, rel, start)
 	match node:
 		case Task(
@@ -241,7 +248,7 @@ def rebase_tree(
 				cmd=cmd,
 				name=qualify(name, namespace),
 				env=env,
-				cwd=rebase_cwd(cwd, rel, is_root=is_root),
+				cwd=rebase_cwd(cwd, rel, is_root=is_root and start is None),
 				help=help,
 				mutates=mutates,
 				paths=paths,
@@ -253,12 +260,12 @@ def rebase_tree(
 				group,
 				*(
 					rebase_tree(
-						child, rel, namespace, is_root=False, cwd_above=start, paths_above=scope
+						child, rel, namespace, is_root=is_root, cwd_above=start, paths_above=scope
 					)
 					for child in group.tasks
 				),
 				name=qualify(group.name, namespace),
-				cwd=rebase_cwd(group.cwd, rel, is_root=is_root),
+				cwd=rebase_cwd(group.cwd, rel, is_root=is_root and start is None),
 				paths=paths,
 				when=rebase_when(group.when, rel),
 			)
