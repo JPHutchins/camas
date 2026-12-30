@@ -144,15 +144,60 @@ def test_a_nested_project_with_a_task_that_starts_in_the_root(
 
 
 @pytest.mark.parametrize(
-	"task",
+	("task", "commands"),
 	[
-		Task("t {paths}", paths="tools/.."),
-		Task("make", when="tools/.."),
-		Task("make", cwd="web", when="tools/.."),
+		(Task("t {paths}", paths="tools/../web"), ["t web/b.py"]),
+		(Task("make", when="tools/../web"), ["make"]),
+		(Task("make", when=("docs", "tools/../web")), ["make"]),
+		(Task("make", cwd="tools", when="tools/.."), ["make"]),
+		(Task("make", when="web/../tools"), []),
 	],
 )
-def test_paths_and_when_count_as_they_are_written(project: Path, task: Task) -> None:
-	assert _commands(project, task, "web/b.py") == []
+def test_paths_and_when_lead_through_a_parent_folder(
+	project: Path, task: Task, commands: list[str]
+) -> None:
+	assert _commands(project, task, "web/b.py") == commands
+
+
+@needs_links
+@pytest.mark.parametrize(
+	("task", "commands"),
+	[
+		(Task("t {paths}", paths="inside"), ["t web/deep/c.py"]),
+		(Task("t {paths}", paths="deeplink"), ["t web/deep/c.py"]),
+		(Task("make", when="deeplink"), ["make"]),
+		(Task("make", when=("docs", "inside")), ["make"]),
+		(Task("make", when="outside"), []),
+	],
+)
+def test_paths_and_when_lead_through_a_link(linked: Path, task: Task, commands: list[str]) -> None:
+	assert _commands(linked, task, "web/deep/c.py") == commands
+
+
+@needs_links
+@pytest.mark.parametrize("when", ["web/dangling", "inside/dangling"])
+def test_a_when_that_names_a_link_without_a_target(linked: Path, when: str) -> None:
+	(linked / "web/dangling").symlink_to("nowhere")
+	assert _commands(linked, Task("make", when=when), "web/dangling") == ["make"]
+
+
+@needs_links
+def test_a_link_in_a_changed_folder_counts_as_it_is_written(project: Path) -> None:
+	(project / "web/link.py").symlink_to("../a.py")
+	task = Task("t {paths}", paths="web/link.py")
+	assert _commands(project, task, "web") == ["t web/link.py"]
+	assert _commands(project, task, "a.py") == ["t a.py"]
+	assert _commands(project, task, "a.py", "web") == ["t web/link.py"]
+	assert _commands(project, Task("make", when="web/link.py"), "web") == ["make"]
+
+
+@needs_links
+@pytest.mark.parametrize("paths", ["inside", "tools/../web"])
+def test_fixers_clash_where_paths_leads(linked: Path, paths: str) -> None:
+	fixer = Task("fix {paths}", name="fix", mutates=True, paths=PYTHON)
+	other = Task("lint {paths}", name="lint", paths=paths)
+	(warning,) = mutation_warnings((Parallel(fixer, other),), linked)
+	assert "both cover 'web/b.py'" in warning
 
 
 @pytest.mark.parametrize(("cwd", "scope"), [("tools/..", 4), ("tools/../web", 2)])

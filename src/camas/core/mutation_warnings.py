@@ -17,7 +17,7 @@ else:  # pragma: no cover
 
 from ..v0.task import Group, Sequential, Task
 from .changed import Folder, files_in, files_within, folders_narrowed_to, names_of, real, within
-from .folder_scope import project_cwd
+from .folder_scope import project_cwd, project_path
 from .matrix import node_bindings, substitute_cwd, substitute_in_str
 from .scope import takes_paths
 from .task import task_label
@@ -54,7 +54,7 @@ def overlap_messages(
 ) -> tuple[str, ...]:
 	if not concurrent or root is None:
 		return ()
-	project: Final = Folder(".", files_in(root, "."))
+	project: Final = Folder(".", files_in(root, "."), real(root))
 	files: Final = {
 		key: files_of(located(scoped, root), project)
 		for key, scoped in {
@@ -126,7 +126,7 @@ def files_of(scoped: ScopedTask, project: Folder) -> frozenset[str]:
 		return frozenset()
 	names: Final = names_of(folders_narrowed_to(scoped.cwd, (project,)))
 	if isinstance(scoped.paths, str):
-		return frozenset(files_within(names, scoped.paths))
+		return frozenset(files_within(names, project_path(scoped.paths, project.root)))
 	try:
 		parts: Final = frozenset(scoped.paths(names) if names else ())
 	except Exception:

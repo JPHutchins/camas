@@ -17,9 +17,11 @@ from .changed import (
 	ancestors,
 	files_within,
 	folders_narrowed_to,
+	located,
 	names_of,
 	path_of,
-	real,
+	root_of,
+	touches,
 	within,
 )
 
@@ -106,11 +108,9 @@ def in_the_project(task: Task, changed: tuple[ChangedPath, ...]) -> Task:
 	>>> cwd(root / "web", None) == root / "web", cwd(root.parent, root) == root.parent
 	(True, True)
 	"""
-	root: Final = next(
-		(c.root for c in changed if not isinstance(c, str) and c.root is not None), None
-	)
+	root: Final = root_of(changed)
 	cwd: Final = None if root is None else project_cwd(task.cwd, root)
-	return (
+	started: Final = (
 		task
 		if cwd is None or task.cwd is None or cwd == task.cwd
 		else dataclasses.replace(
@@ -118,6 +118,13 @@ def in_the_project(task: Task, changed: tuple[ChangedPath, ...]) -> Task:
 			cwd=cwd,
 			when=cwd.as_posix() if task.when in (None, task.cwd.as_posix()) else task.when,
 		)
+	)
+	if not isinstance(task.paths, str):
+		return started
+	places: Final = (task.paths, project_path(task.paths, root))
+	return dataclasses.replace(
+		started,
+		paths=next((p for p in places if any(touches(c, p) for c in changed)), task.paths),
 	)
 
 
@@ -128,13 +135,17 @@ def project_cwd(cwd: Path | None, root_without_links: Path) -> Path | None:
 	>>> project_cwd(Path("web/.."), root) == Path(), project_cwd(Path("../x"), root) == Path("../x")
 	(True, True)
 	"""
-	if cwd is None:
-		return None
-	started_in: Final = real(root_without_links / cwd)
+	return None if cwd is None else Path(project_path(cwd.as_posix(), root_without_links))
+
+
+def project_path(path: str, root_without_links: Path | None) -> str:
+	if root_without_links is None:
+		return path
+	found: Final = located(root_without_links / path)
 	return (
-		started_in.relative_to(root_without_links)
-		if started_in.is_relative_to(root_without_links)
-		else cwd
+		found.relative_to(root_without_links).as_posix()
+		if found.is_relative_to(root_without_links)
+		else path
 	)
 
 

@@ -15,13 +15,24 @@ else:  # pragma: no cover
 	from typing_extensions import assert_never
 
 from ..v0.task import Group, Pipe, Task, rebuilt
-from .changed import Deleted, Folder, folders_narrowed_to, label_of, names_of, path_of, within
+from .changed import (
+	Deleted,
+	Folder,
+	folders_narrowed_to,
+	label_of,
+	names_of,
+	path_of,
+	root_of,
+	touches,
+	within,
+)
 from .folder_scope import (
 	as_in_a_full_run,
 	files_in_scope,
 	in_the_project,
 	narrowed_where_kept,
 	outermost,
+	project_path,
 )
 from .task import task_label
 from .traversal import flatten_leaves
@@ -68,22 +79,16 @@ def _when_matches(
 	"""
 	match when:
 		case str():
-			return any(_touches(c, when) for c in changed)
+			prefixes: Final = (when, project_path(when, root_of(changed)))
+			return any(touches(c, prefix) for c in changed for prefix in prefixes)
 		case tuple():
-			return any(  # pyright: ignore[reportUnknownArgumentType, reportUnknownVariableType]
-				_touches(c, prefix)  # ty: ignore[invalid-argument-type]
-				for c in changed
+			return any(
+				_when_matches(prefix, changed)  # ty: ignore[invalid-argument-type]
 				for prefix in when
 			)
 		case _:
 			names: Final = names_of(changed)
 			return bool(names) and when(names)
-
-
-def _touches(changed: ChangedPath, prefix: str) -> bool:
-	return within(path_of(changed), prefix) or (
-		isinstance(changed, Folder) and within(prefix, changed.path)
-	)
 
 
 def _parts(
@@ -116,7 +121,7 @@ def _parts(
 	touched: Final = tuple(
 		(path_of(c) if within(path_of(c), scope) else scope, isinstance(c, Folder))
 		for c in changed
-		if not isinstance(c, Deleted) and _touches(c, scope)
+		if not isinstance(c, Deleted) and touches(c, scope)
 	)
 	return outermost(
 		(part for part, _ in touched),
@@ -212,9 +217,9 @@ def _reachable(task: Task, changed: tuple[ChangedPath, ...]) -> tuple[ChangedPat
 
 
 def files_kept(task: Task, changed: tuple[ChangedPath, ...]) -> frozenset[str]:
+	located: Final = in_the_project(task, changed)
 	return files_in_scope(
-		task.paths if task.paths is not None else ".",
-		_reachable(in_the_project(task, changed), changed),
+		located.paths if located.paths is not None else ".", _reachable(located, changed)
 	)
 
 
@@ -227,7 +232,7 @@ def _resolve_leaf(task: Task, changed: tuple[ChangedPath, ...]) -> Task | None:
 		return task
 	reachable: Final = _reachable(located, posix)
 	parts = (
-		_parts(task.paths if task.paths is not None else ".", reachable, located.cwd)
+		_parts(located.paths if located.paths is not None else ".", reachable, located.cwd)
 		if reachable or not changed
 		else ()
 	)

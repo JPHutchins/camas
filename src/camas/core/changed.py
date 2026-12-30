@@ -234,6 +234,10 @@ def names_of(changed: Iterable[ChangedPath]) -> tuple[str, ...]:
 	)
 
 
+def root_of(changed: Iterable[ChangedPath]) -> Path | None:
+	return next((c.root for c in changed if not isinstance(c, str) and c.root is not None), None)
+
+
 def label_of(changed: ChangedPath) -> str:
 	return f"{changed.path} (deleted)" if isinstance(changed, Deleted) else path_of(changed)
 
@@ -287,6 +291,12 @@ def files_within(files: tuple[str, ...], prefix: str) -> tuple[str, ...]:
 		files
 		if base == "."
 		else tuple(file for file in files if file == base or file.startswith(f"{base}/"))
+	)
+
+
+def touches(changed: ChangedPath, prefix: str) -> bool:
+	return within(path_of(changed), prefix) or (
+		isinstance(changed, Folder) and within(prefix, changed.path)
 	)
 
 
