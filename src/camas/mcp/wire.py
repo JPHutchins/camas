@@ -20,7 +20,7 @@ class Finished(BaseModel):
 	elapsed: float
 	output: list[str] = Field(default_factory=list)
 	"""Filled only by `verbosity` "full", and only for a leaf that didn't fail. `camas_command` keeps
-	the last lines; where it cuts, the first line here is its note, with the log if one was written."""
+	the last lines, after a note (with any log) where it cuts, or none in a long failing answer."""
 
 
 class Skipped(BaseModel):
@@ -39,7 +39,7 @@ class Stopped(BaseModel):
 	elapsed: float
 	output: list[str] = Field(default_factory=list)
 	"""Filled only by `verbosity` "full", and only for a leaf that didn't fail. `camas_command` keeps
-	the last lines; where it cuts, the first line here is its note, with the log if one was written."""
+	the last lines, after a note (with any log) where it cuts, or none in a long failing answer."""
 
 
 class Errored(BaseModel):
@@ -154,7 +154,7 @@ class RunResponse(BaseModel):
 	earlier stage that failed, or only the latter when its last stage never ran. Empty when nothing
 	failed; null for `verbosity` "summary" and for a `dry_run`."""
 	truncated: bool = False
-	"""True when any envelope in `diagnostics` is."""
+	"""True when any envelope in `diagnostics` is, or something was cut to keep the answer small."""
 	budget: BudgetReport | None = None
 	"""Present when the run was time-budgeted (`camas_run` with `under`)."""
 
@@ -325,9 +325,10 @@ class ListRequest(BaseModel):
 	expand_matrix: bool = Field(
 		default=False,
 		description=(
-			"Expand matrix tasks into their full per-axis command tree. Off by default: the "
-			"preview keeps the unexpanded template and the axes are reported under matrix_axes, "
-			"which is far smaller for a matrix over many values."
+			"Expand matrix tasks into their full per-axis command tree, and spell out nested "
+			"tasks and the values of env variables. Off by default: the preview keeps the "
+			"unexpanded template and the axes are reported under matrix_axes, which is far smaller "
+			"for a matrix over many values."
 		),
 	)
 
@@ -376,7 +377,7 @@ class RunRequest(BaseModel):
 	verbosity: Literal["summary", "failures", "full"] = Field(
 		default="failures",
 		description="summary: pass/fail only; failures: + diagnostics, plain output cut to its last "
-		"lines; full: plain output whole, and that of passing leaves too.",
+		"lines and the longest cut further; full: all plain output, also of passing leaves.",
 	)
 	jobs: int | None = Field(
 		default=None,
@@ -449,7 +450,8 @@ class CommandRequest(BaseModel):
 	verbosity: Literal["summary", "failures", "full"] = Field(
 		default="full",
 		description="summary: pass/fail only; failures: + diagnostics; full: + the output of passing "
-		"leaves. Every leaf's output is cut to its last lines; its log, if written, has all of it.",
+		"leaves, unless that makes a failing run's answer too long. Every leaf's output is cut to its "
+		"last lines; its log, if written, has all of it.",
 	)
 
 

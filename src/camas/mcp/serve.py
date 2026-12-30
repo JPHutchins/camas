@@ -476,8 +476,10 @@ def tools(
 				command expression, and any matrix axes it expands across (versions, targets,
 				toolchains, platforms — whatever the project declares). Matrix tasks show the
 				unexpanded template by default (their axis values are listed separately, which
-				keeps discovery compact); pass expand_matrix=true to inline every resolved leaf
-				recursively. Two tasks are flagged: the default (what the developer runs while
+				keeps discovery compact), a nested task shows as its name when the list has an
+				equal one under it, and env variables show without their values. Pass
+				expand_matrix=true to inline every resolved leaf recursively, env values included.
+				Two tasks are flagged: the default (what the developer runs while
 				working) and the github default — the exact task this project's CI runs,
 				declared via Config(github_task=...) (camas is the single definition shared by
 				local and CI), so running it locally before you commit or push reproduces
@@ -489,6 +491,7 @@ def tools(
 				null when no variable holds its task. Tasks whose leaves have been timed also carry
 				an estimated duration and their slowest leaf, so you can pick a quick task for the
 				inner loop and the thorough one before committing.
+				To see every command of one task, call camas_run(task=..., dry_run=true).
 				Use this first to discover valid task names for camas_run; it is the source of
 				truth. Read-only; runs nothing.
 			""").strip(),
@@ -955,15 +958,13 @@ async def execute_budgeted(
 		identities=observed.identities,
 	)
 	observed.record(ran.result)
-	resp = attach_budget(
-		to_run_response(
-			ran.node,
-			ran.result,
-			verbosity=req.verbosity,
-			report_paths=ran.report_paths,
-			logs=ran.logs,
-		),
-		report,
+	resp = to_run_response(
+		ran.node,
+		ran.result,
+		verbosity=req.verbosity,
+		report_paths=ran.report_paths,
+		logs=ran.logs,
+		budget=report,
 	)
 	tip = agent_format_tip(ran.node, ran.result, ran.report_paths, resp.diagnostics)
 	return success(

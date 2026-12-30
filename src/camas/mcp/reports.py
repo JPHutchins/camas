@@ -10,7 +10,7 @@ import re
 import sys
 import xml.etree.ElementTree as ET
 from itertools import accumulate
-from typing import TYPE_CHECKING, Final, Literal, NamedTuple, TypeAlias
+from typing import TYPE_CHECKING, Final, NamedTuple
 from urllib.parse import unquote, urlsplit
 from urllib.request import url2pathname
 
@@ -24,7 +24,7 @@ else:  # pragma: no cover
 if TYPE_CHECKING:
 	from collections.abc import Iterable, Iterator
 
-ReadableKind: TypeAlias = Literal["sarif", "junit"]
+	from ..v0.task import OutputKind
 
 ENTRY_CHARS: Final = 500
 MESSAGE_LINES: Final = 5
@@ -38,12 +38,14 @@ class Report(NamedTuple):
 	failures: tuple[str, ...]
 
 
-def read_report(kind: ReadableKind, text: str) -> Report | None:
+def read_report(kind: OutputKind, text: str) -> Report | None:
 	match kind:
 		case "sarif":
 			return read_sarif(text)
 		case "junit":
 			return read_junit(text)
+		case "rdjson" | "lsp" | "tap" | "raw":
+			return None
 		case _:
 			assert_never(kind)
 
