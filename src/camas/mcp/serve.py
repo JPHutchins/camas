@@ -824,10 +824,11 @@ async def execute(
 	return success(
 		session,
 		f"{above}{run_text(name, resp, ran.failure_logs)}",
-		resp
-		if req.task is not None
-		else resp.model_copy(update={"warnings": (f"No `task` was given, so this ran {name!r}.",)}),
-		hints=agent_format_tip(ran.node, ran.result, ran.report_paths, resp.diagnostics),
+		resp,
+		hints=(
+			*((f"No `task` was given, so this ran {name!r}.",) if req.task is None else ()),
+			*agent_format_tip(ran.node, ran.result, ran.report_paths, resp.diagnostics),
+		),
 		links=log_links(resp, ran.failure_logs),
 	)
 

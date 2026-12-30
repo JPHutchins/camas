@@ -97,7 +97,9 @@ async def test_a_run_without_a_task_names_the_one_it_picked(
 	tmp_path: Path, arguments: dict[str, Any]
 ) -> None:
 	result = await serve.call(_session(tmp_path), "camas_run", arguments)
-	assert _warnings(result) == ["No `task` was given, so this ran 'ok'."]
+	(warning,) = _warnings(result)
+	assert warning == "No `task` was given, so this ran 'ok'."
+	assert _text(result).endswith(warning)
 
 
 async def test_a_run_without_a_task_that_fails_has_both_warnings(tmp_path: Path) -> None:
