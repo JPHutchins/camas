@@ -368,6 +368,68 @@ async def test_camas_command_leaves_out_passing_output_before_it_cuts_a_failure(
 	assert all(bool(leaf["completion"]["output"]) is inline and leaf["log"] for leaf in leaves)
 
 
+@pytest.mark.parametrize(
+	("steps", "lines", "width", "kept"),
+	[(4, 48, 317, 16), (1, 50, 900, 24), (1, 1, 60_000, 0), (4, 48, 20, 48)],
+	ids=["long lines", "one step", "one huge line", "an answer that fits"],
+)
+async def test_a_passing_camas_command_keeps_the_last_lines_that_fit(
+	tmp_path: Path, steps: int, lines: int, width: int, kept: int
+) -> None:
+	script = f"import sys; sys.stdout.write(''.join(f'{{i:0{width}}}\\n' for i in range({lines})))"
+	command = Command(*((sys.executable, "-Sc", script) for _ in range(steps)))
+	session = Session(
+		LoadOk({}, tmp_path / "tasks.py", {}, commands={"ship": command}), tmp_path, Compat()
+	)
+	result = await serve.call(session, "camas_command", {"name": "ship"})
+	assert result.structuredContent is not None
+	assert _answer(result) <= ANSWER_CHARS
+	assert result.structuredContent["truncated"] is (kept < lines)
+	last = [f"{i:0{width}}" for i in range(lines - kept, lines)]
+	for leaf in result.structuredContent["leaves"]:
+		note = f"… earlier output truncated; full output: {leaf['log']}"
+		assert leaf["completion"]["output"] == ([note, *last] if kept < lines else last)
+
+
+async def test_one_long_line_leaves_the_output_of_the_other_steps(tmp_path: Path) -> None:
+	scripts = ("print('x' * 28_000)", "print('a', 'b', 'c', sep=chr(10))")
+	command = Command(*((sys.executable, "-Sc", script) for script in scripts))
+	session = Session(
+		LoadOk({}, tmp_path / "tasks.py", {}, commands={"ship": command}), tmp_path, Compat()
+	)
+	result = await serve.call(session, "camas_command", {"name": "ship"})
+	assert result.structuredContent is not None
+	assert _answer(result) <= ANSWER_CHARS
+	long, short = result.structuredContent["leaves"]
+	assert long["completion"]["output"] == [
+		f"… earlier output truncated; full output: {long['log']}"
+	]
+	assert short["completion"]["output"] == ["a", "b", "c"]
+
+
+def test_an_output_shorter_than_the_note_stays_whatever_the_answer_has() -> None:
+	steps = 400
+	node = Parallel(*(Task("true", name=f"step{i}") for i in range(steps)))
+	done = TaskResult("step", Finished(0, 0.0, (b"done\n",)))
+	resp = to_run_response(node, RunResult(0, (done,) * steps, 0.0), verbosity="full", full_tail=50)
+	assert all(
+		isinstance(leaf.completion, wire.Finished) and leaf.completion.output == ["done"]
+		for leaf in resp.leaves
+	)
+
+
+def test_many_steps_with_many_short_lines_stay_under_the_limit() -> None:
+	steps = 60
+	node = Parallel(*(Task("true", name=f"step{i}") for i in range(steps)))
+	done = TaskResult("step", Finished(0, 0.0, (b"line\n",) * 60))
+	logs = tuple(Path("/logs") / f"{i:090}.log" for i in range(steps))
+	resp = to_run_response(
+		node, RunResult(0, (done,) * steps, 0.0), verbosity="full", full_tail=50, logs=logs
+	)
+	assert _shown(resp, ()) <= ANSWER_CHARS
+	assert resp.truncated
+
+
 async def test_camas_run_with_full_verbosity_has_no_limit(tmp_path: Path) -> None:
 	result = await serve.call(
 		_session(tmp_path), "camas_run", {"task": "check", "verbosity": "full"}

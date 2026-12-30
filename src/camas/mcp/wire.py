@@ -20,7 +20,7 @@ class Finished(BaseModel):
 	elapsed: float
 	output: list[str] = Field(default_factory=list)
 	"""Filled only by `verbosity` "full", and only for a leaf that didn't fail. `camas_command` keeps
-	the last lines, after a note (with any log) where it cuts, or none in a long failing answer."""
+	the last lines that fit, after a note (with any log) where it cuts; none in a long failing answer."""
 
 
 class Skipped(BaseModel):
@@ -39,7 +39,7 @@ class Stopped(BaseModel):
 	elapsed: float
 	output: list[str] = Field(default_factory=list)
 	"""Filled only by `verbosity` "full", and only for a leaf that didn't fail. `camas_command` keeps
-	the last lines, after a note (with any log) where it cuts, or none in a long failing answer."""
+	the last lines that fit, after a note (with any log) where it cuts; none in a long failing answer."""
 
 
 class Errored(BaseModel):
@@ -439,8 +439,8 @@ class CommandRequest(BaseModel):
 	verbosity: Literal["summary", "failures", "full"] = Field(
 		default="full",
 		description="summary: pass/fail only; failures: + diagnostics; full: + the output of passing "
-		"leaves, unless that makes a failing run's answer too long. Every leaf's output is cut to its "
-		"last lines; its log, if written, has all of it.",
+		"leaves, unless that makes a failing run's answer too long. An output is cut to its last lines, "
+		"and the longest ones to fewer in a long answer; the leaf's log, if written, has all of it.",
 	)
 
 
