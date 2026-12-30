@@ -11,7 +11,8 @@ src/**/*.so
 src/**/*.c
 /result
 /result-*
-.claude/
+.claude/*
+!.claude/settings.json
 
 # Guard against tools that write to an unexpanded ~ in the repo root
 ~

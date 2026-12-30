@@ -1,0 +1,57 @@
+{
+  "hooks": {
+    "PreToolUse": [
+      {
+        "matcher": "mcp__camas__.*",
+        "hooks": [
+          {
+            "type": "mcp_tool",
+            "server": "camas",
+            "tool": "camas_hook",
+            "input": {
+              "event": "${hook_event_name}",
+              "cwd": "${cwd}",
+              "call": "${tool_use_id}"
+            }
+          }
+        ]
+      }
+    ],
+    "SubagentStop": [
+      {
+        "hooks": [
+          {
+            "type": "mcp_tool",
+            "server": "camas",
+            "tool": "camas_hook",
+            "input": {
+              "event": "${hook_event_name}",
+              "cwd": "${cwd}",
+              "agent": "${agent_id}",
+              "agent_type": "${agent_type}",
+              "transcript": "${agent_transcript_path}",
+              "blocked": "${stop_hook_active}",
+              "under": "5s"
+            }
+          }
+        ]
+      }
+    ],
+    "Stop": [
+      {
+        "hooks": [
+          {
+            "type": "command",
+            "command": "uv run camas mcp fix || exit 0"
+          },
+          {
+            "type": "command",
+            "command": "uv run camas mcp gate --under 5s --nudge --nudge-exit 3; [ $? -ne 3 ] || exit 2",
+            "async": true,
+            "asyncRewake": true
+          }
+        ]
+      }
+    ]
+  }
+}
