@@ -187,7 +187,7 @@ checked = Task(
 # cwd runs the leaf from that directory (accepts a bare str too, e.g. cwd="rust"); Path() —
 # the current directory — is used here only to keep this file's own placeholders working with
 # no real subproject around. A leaf with a cwd in the project but no when= falls back to gating on
-# that directory when scoped (the monorepo default); set when="." to opt back into always-run.
+# that directory when scoped (the monorepo default); when="." always runs one without {paths}.
 subproject = Task("python -c \"print('subproject build')\"", cwd=Path())
 
 # matrix= clones the subtree per axis value, interpolating {NAME} into cmd/env/cwd; env= is

@@ -18,9 +18,9 @@ from ..v0.task import Group, Pipe, Task, rebuilt
 from .changed import (
 	Deleted,
 	Folder,
-	folders_narrowed_to,
 	label_of,
 	names_of,
+	narrowed_to,
 	path_of,
 	root_of,
 	touches,
@@ -30,7 +30,6 @@ from .folder_scope import (
 	as_in_a_full_run,
 	files_in_scope,
 	in_the_project,
-	narrowed_where_kept,
 	outermost,
 	project_path,
 )
@@ -187,39 +186,21 @@ def _as_operands(
 	)
 
 
-def _cwd_around_the_scope(task: Task) -> Path | None:
-	"""
-	>>> from pathlib import Path
-	>>> _cwd_around_the_scope(Task("t {paths}", cwd="web", paths=".")) == Path("web")
-	True
-	>>> _cwd_around_the_scope(Task("t {paths}", cwd="tools", paths="src")) is None
-	True
-	"""
-	return (
-		None
-		if task.cwd is not None
-		and isinstance(task.paths, str)
-		and not within(task.paths, task.cwd.as_posix())
-		and not within(task.cwd.as_posix(), task.paths)
-		else task.cwd
-	)
-
-
 def _reachable(task: Task, changed: tuple[ChangedPath, ...]) -> tuple[ChangedPath, ...]:
 	return (
-		folders_narrowed_to(_cwd_around_the_scope(task), changed)
+		narrowed_to(task.cwd, changed)
 		if task.cwd is None
 		or task.paths is None
 		or isinstance(task.paths, str)
 		or task.when in (None, task.cwd.as_posix())
-		else narrowed_where_kept(task.paths, task.cwd, changed)
+		else changed
 	)
 
 
 def files_kept(task: Task, changed: tuple[ChangedPath, ...]) -> frozenset[str]:
 	located: Final = in_the_project(task, changed)
 	return files_in_scope(
-		located.paths if located.paths is not None else ".", _reachable(located, changed)
+		located.paths if located.paths is not None else ".", narrowed_to(located.cwd, changed)
 	)
 
 

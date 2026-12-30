@@ -242,35 +242,23 @@ def label_of(changed: ChangedPath) -> str:
 	return f"{changed.path} (deleted)" if isinstance(changed, Deleted) else path_of(changed)
 
 
-def folders_narrowed_to(
-	cwd: Path | None, changed: tuple[ChangedPath, ...]
-) -> tuple[ChangedPath, ...]:
+def narrowed_to(cwd: Path | None, changed: tuple[ChangedPath, ...]) -> tuple[ChangedPath, ...]:
 	"""
-	>>> folders_narrowed_to(Path("web"), (Folder("api", ("api/a",)), Folder("web/b", ("web/b/c",))))
+	>>> narrowed_to(Path("web"), (Folder("api", ("api/a",)), Folder("web/b", ("web/b/c",))))
 	(Folder(path='web/b', files=('web/b/c',), root=None),)
-	>>> folders_narrowed_to(Path("a/b"), (Folder("a", ("a/x", "a/b/y")), "z"))
-	(Folder(path='a/b', files=('a/b/y',), root=None), 'z')
+	>>> narrowed_to(Path("a/b"), (Folder("a", ("a/x", "a/b/y")), "a/z", "a/b/y"))
+	(Folder(path='a/b', files=('a/b/y',), root=None), 'a/b/y')
 	"""
 	if cwd is None or cwd.is_absolute():
 		return changed
 	inside: Final = cwd.as_posix()
-
-	def narrowed(entry: ChangedPath) -> tuple[ChangedPath, ...]:
-		match entry:
-			case Folder(path=path) if within(path, inside):
-				return (entry,)
-			case Folder(path=path, files=files, root=root):
-				return (
-					(Folder(inside, files_within(files, inside), root),)
-					if within(inside, path)
-					else ()
-				)
-			case str() | File() | Deleted():
-				return (entry,)
-			case _:
-				assert_never(entry)
-
-	return tuple(chain.from_iterable(map(narrowed, changed)))
+	return tuple(
+		Folder(inside, files_within(entry.files, inside), entry.root)
+		if isinstance(entry, Folder) and not within(entry.path, inside)
+		else entry
+		for entry in changed
+		if touches(entry, inside)
+	)
 
 
 def ancestors(path: str) -> Iterator[str]:

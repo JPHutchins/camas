@@ -21,7 +21,7 @@ from ..repositories import git, track_files, write_files
 if TYPE_CHECKING:
 	from pathlib import Path
 
-	from camas.v0.task import TaskNode
+	from camas.v0.task import PathScope, TaskNode
 
 
 @pytest.fixture
@@ -83,8 +83,8 @@ _PYTHON = Task("ruff {paths}", paths=by_suffix((".py",)))
 		pytest.param(
 			Task("t {paths}", cwd="web", paths="src", when="src"),
 			["src"],
-			["t src"],
-			id="folder-for-a-prefix-outside-the-cwd",
+			[],
+			id="folder-for-a-prefix-that-is-read-from-the-cwd",
 		),
 		pytest.param(_PYTHON, ["src"], ["ruff src"], id="folder-for-a-function"),
 		pytest.param(_PYTHON, ["web"], [], id="folder-without-a-file-of-the-function"),
@@ -130,7 +130,7 @@ _PYTHON = Task("ruff {paths}", paths=by_suffix((".py",)))
 		pytest.param(
 			Task("t {paths}", cwd="web", paths=by_suffix((".py",), default=("src",)), when="src"),
 			["src"],
-			["t src/a.py"],
+			[],
 			id="files-of-a-folder-outside-the-cwd",
 		),
 		pytest.param(
@@ -157,7 +157,7 @@ def test_a_folder_reaches_the_scopes_in_it_and_around_it(
 @pytest.mark.parametrize(
 	("folder", "when", "commands"),
 	[
-		("src", "src", ["ruff src/a.py"]),
+		("src", "src", []),
 		("src", None, []),
 		("web", "src", []),
 		("web", None, ["ruff ."]),
@@ -171,6 +171,100 @@ def test_a_cwd_that_has_a_folder_of_the_same_name(
 	cwd = project / "web" if absolute else "web"
 	task = Task("ruff {paths}", cwd=cwd, paths=by_suffix((".py",)), when=when)
 	assert _commands(project, task, folder) == commands
+
+
+@pytest.mark.parametrize("absolute", [False, True])
+@pytest.mark.parametrize("paths", [None, ".", "web", by_suffix((".ts", ".py"))])
+def test_a_task_gets_only_the_files_below_its_cwd(
+	project: Path, absolute: bool, paths: str | PathScope | None
+) -> None:
+	cwd = project / "web" if absolute else "web"
+	task = Task("t {paths}", cwd=cwd, paths=paths, when=".")
+	assert _commands(project, task, "web/app/c.ts", "src/a.py") == ["t app/c.ts"]
+	assert _commands(project, task, "web/app", "src") == ["t app"]
+	assert _commands(project, task, "src/a.py") == _commands(project, task, "src") == []
+
+
+def test_a_prefix_outside_the_cwd_is_read_from_the_cwd_as_in_a_full_run(project: Path) -> None:
+	write_files(project, "web/src/b.py")
+	task = Task("t {paths}", cwd="web", paths="src")
+	assert _commands(project, task) == ["t src"]
+	assert _commands(project, task, "web/src/b.py") == ["t src/b.py"]
+	assert _commands(project, task, "web") == ["t src"]
+	assert _commands(project, task, "web/d.md", "src/a.py") == []
+
+
+def _another_target(_changed: tuple[str, ...]) -> tuple[str, ...]:
+	return ("tests",)
+
+
+def _paths_from_the_cwd(changed: tuple[str, ...]) -> tuple[str, ...]:
+	return tuple(f"../{path}" for path in changed)
+
+
+def _derived_targets(changed: tuple[str, ...]) -> tuple[str, ...]:
+	return tuple(path if path.endswith(".py") else "web/tests" for path in changed)
+
+
+def _with_an_option(changed: tuple[str, ...]) -> tuple[str, ...]:
+	return ("--only", *changed)
+
+
+def _with_an_option_and_its_value(changed: tuple[str, ...]) -> tuple[str, ...]:
+	return ("--config", "x.toml", *changed)
+
+
+@pytest.mark.parametrize(
+	("paths", "outside", "both"),
+	[
+		pytest.param(_another_target, ["t tests"], ["t tests"], id="another-target"),
+		pytest.param(
+			_paths_from_the_cwd,
+			["t ../src/a.py"],
+			["t ../src/a.py ../web/d.md"],
+			id="paths-from-the-cwd",
+		),
+		pytest.param(_derived_targets, [], ["t tests"], id="a-target-for-the-file-in-the-cwd"),
+		pytest.param(_with_an_option, [], ["t --only d.md"], id="only-an-option-is-left"),
+		pytest.param(
+			_with_an_option_and_its_value,
+			[],
+			["t --config x.toml d.md"],
+			id="only-an-option-and-its-value-are-left",
+		),
+	],
+)
+def test_a_function_sees_what_changed_outside_the_cwd_with_a_when_of_its_own(
+	project: Path, paths: PathScope, outside: list[str], both: list[str]
+) -> None:
+	task = Task("t {paths}", cwd="web", paths=paths, when=".")
+	assert _commands(project, task, "src/a.py") == outside
+	assert _commands(project, task, "src/a.py", "web/d.md") == both
+
+
+@pytest.mark.parametrize("absolute", [False, True])
+@pytest.mark.parametrize("outside", ["src", "src/a.py"])
+def test_a_function_sees_only_what_is_below_the_cwd_without_a_when_of_its_own(
+	project: Path, absolute: bool, outside: str
+) -> None:
+	def folders(changed: tuple[str, ...]) -> tuple[str, ...]:
+		return tuple(dict.fromkeys(path.rpartition("/")[0] or "." for path in changed))
+
+	task = Task("t {paths}", cwd=project / "web" if absolute else "web", paths=folders)
+	assert _commands(project, task, "web/d.md", outside) == ["t ."]
+
+
+def test_a_changed_folder_without_a_file_below_the_cwd_runs_no_option_alone(project: Path) -> None:
+	(project / "web/empty").mkdir()
+	task = Task("t {paths}", cwd="web/empty", paths=_with_an_option, when=".")
+	assert _commands(project, task, "web") == []
+
+
+def test_only_the_files_below_the_cwd_count_for_the_timing(project: Path) -> None:
+	changed = to_changed(["web", "src"], project) or ()
+	for paths in (None, by_suffix((".ts", ".md", ".py"))):
+		task = Task("t {paths}", cwd="web", paths=paths, when=".")
+		assert files_kept(task, changed) == {"web/app/c.ts", "web/d.md"}
 
 
 def test_a_folder_of_a_subproject_without_files_is_no_full_run(project: Path) -> None:

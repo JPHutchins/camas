@@ -5,7 +5,6 @@
 
 from __future__ import annotations
 
-import posixpath
 import sys
 from itertools import chain, combinations, product
 from typing import TYPE_CHECKING, Final, NamedTuple
@@ -16,7 +15,7 @@ else:  # pragma: no cover
 	from typing_extensions import assert_never
 
 from ..v0.task import Group, Sequential, Task
-from .changed import Folder, files_in, files_within, folders_narrowed_to, names_of, real, within
+from .changed import Folder, files_in, files_within, names_of, narrowed_to, real, within
 from .folder_scope import project_cwd, project_path, seen_from
 from .matrix import node_bindings, substitute_cwd, substitute_in_str
 from .scope import takes_paths
@@ -35,7 +34,7 @@ def mutation_warnings(nodes: Iterable[TaskNode], root: Path | None) -> tuple[str
 	any_file: Final = (
 		any_file_message(task)
 		for task in found.tasks
-		if task.mutates and any(map(takes_any_file, (task, located(task, root))))
+		if task.mutates and takes_any_file(located(task, root))
 	)
 	return (*dict.fromkeys(any_file), *overlap_messages(found.concurrent, root))
 
@@ -108,7 +107,7 @@ def takes_any_file(scoped: ScopedTask) -> bool:
 	[True, True, False, False]
 	"""
 	return isinstance(scoped.paths, str) and within(
-		"." if scoped.cwd is None else posixpath.normpath(scoped.cwd.as_posix()), scoped.paths
+		"." if scoped.cwd is None else scoped.cwd.as_posix(), seen_from(scoped.cwd, scoped.paths)
 	)
 
 
@@ -124,7 +123,7 @@ def files_of(scoped: ScopedTask, project: Folder) -> frozenset[str]:
 	"""
 	if scoped.cwd is not None and scoped.cwd.is_absolute():
 		return frozenset()
-	names: Final = names_of(folders_narrowed_to(scoped.cwd, (project,)))
+	names: Final = names_of(narrowed_to(scoped.cwd, (project,)))
 	if isinstance(scoped.paths, str):
 		covered: Final = project_path(seen_from(scoped.cwd, scoped.paths), project.root)
 		return frozenset(files_within(names, covered))

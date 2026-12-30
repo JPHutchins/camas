@@ -6,7 +6,6 @@
 from __future__ import annotations
 
 import dataclasses
-from itertools import chain
 from pathlib import Path, PurePosixPath
 from typing import TYPE_CHECKING, Final
 
@@ -16,9 +15,9 @@ from .changed import (
 	Folder,
 	ancestors,
 	files_within,
-	folders_narrowed_to,
 	located,
 	names_of,
+	narrowed_to,
 	path_of,
 	root_of,
 	touches,
@@ -46,7 +45,7 @@ def as_in_a_full_run(
 	>>> as_in_a_full_run(python("src/b"), (src,), None)
 	('src/a.py', 'src/b/c.py')
 	"""
-	parts: Final = kept(paths, changed)
+	parts: Final = kept(paths, changed, cwd)
 	folders: Final = tuple(c for c in changed if isinstance(c, Folder))
 	if not folders or not frozenset(parts).issubset(names_of(changed)):
 		return parts
@@ -77,26 +76,6 @@ def files_in_scope(paths: str | PathScope, changed: tuple[ChangedPath, ...]) -> 
 	)
 
 
-def narrowed_where_kept(
-	paths: PathScope, cwd: Path, changed: tuple[ChangedPath, ...]
-) -> tuple[ChangedPath, ...]:
-	"""
-	>>> web = Folder("web", ("web/a.ts", "web/app/c.py"))
-	>>> typescript = lambda c: tuple(p for p in c if p.endswith(".ts"))
-	>>> narrowed_where_kept(typescript, Path("web/app"), (web,)) == (web,)
-	True
-	>>> narrowed_where_kept(lambda c: c, Path("web/app"), (web,))[0].path
-	'web/app'
-	"""
-	return tuple(
-		chain.from_iterable(
-			narrowed if narrowed and kept(paths, narrowed) else (entry,)
-			for entry in changed
-			for narrowed in (folders_narrowed_to(cwd, (entry,)),)
-		)
-	)
-
-
 def in_the_project(task: Task, changed: tuple[ChangedPath, ...]) -> Task:
 	"""
 	>>> from camas.v0.task import Task
@@ -121,10 +100,11 @@ def in_the_project(task: Task, changed: tuple[ChangedPath, ...]) -> Task:
 	)
 	if not isinstance(task.paths, str):
 		return started
-	places: Final = (task.paths, project_path(task.paths, root))
+	covered: Final = seen_from(cwd, task.paths)
+	places: Final = (covered, project_path(covered, root))
 	return dataclasses.replace(
 		started,
-		paths=next((p for p in places if any(touches(c, p) for c in changed)), task.paths),
+		paths=next((p for p in places if any(touches(c, p) for c in changed)), covered),
 	)
 
 
@@ -177,15 +157,25 @@ def outermost(
 	)
 
 
-def kept(paths: PathScope, changed: tuple[ChangedPath, ...]) -> tuple[str, ...]:
+def kept(
+	paths: PathScope, changed: tuple[ChangedPath, ...], cwd: Path | None = None
+) -> tuple[str, ...]:
 	"""
 	>>> kept(lambda c: c or (".",), (Folder("empty", ()),))
 	()
+	>>> kept(lambda c: ("--only", *c), ("web/a", "b"), Path("web"))
+	('--only', 'web/a')
 	"""
 	names: Final = names_of(changed)
 	deleted: Final = frozenset(c.path for c in changed if isinstance(c, Deleted))
+	inside: Final = names_of(narrowed_to(cwd, changed))
+	outside: Final = frozenset(names).difference(inside)
+	parts: Final = paths(names) if names or not changed else ()
+	dropped: Final = deleted | outside
 	return (
-		tuple(part for part in paths(names) if part not in deleted) if names or not changed else ()
+		tuple(part for part in parts if part not in dropped)
+		if inside or outside.isdisjoint(parts)
+		else ()
 	)
 
 

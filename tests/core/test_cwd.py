@@ -165,6 +165,7 @@ def test_paths_and_when_lead_through_a_parent_folder(
 	[
 		(Task("t {paths}", paths="inside"), ["t web/deep/c.py"]),
 		(Task("t {paths}", paths="deeplink"), ["t web/deep/c.py"]),
+		(Task("t {paths}", cwd="inside", paths="deep"), ["t deep/c.py"]),
 		(Task("make", when="deeplink"), ["make"]),
 		(Task("make", when=("docs", "inside")), ["make"]),
 		(Task("make", when="outside"), []),
@@ -172,6 +173,25 @@ def test_paths_and_when_lead_through_a_parent_folder(
 )
 def test_paths_and_when_lead_through_a_link(linked: Path, task: Task, commands: list[str]) -> None:
 	assert _commands(linked, task, "web/deep/c.py") == commands
+
+
+def test_a_scope_with_the_name_of_a_folder_around_the_cwd_is_read_from_the_cwd(
+	project: Path,
+) -> None:
+	write_files(project, "web/deep/web/d.py")
+	task = Task("t {paths}", cwd="web/deep", paths="web")
+	assert _commands(project, task) == ["t web"]
+	assert _commands(project, task, "web/deep/web/d.py") == ["t web/d.py"]
+	assert _commands(project, task, "web/deep/c.py") == []
+
+
+def test_a_value_with_the_name_of_a_folder_around_the_cwd_stays(project: Path) -> None:
+	def with_a_value(changed: tuple[str, ...]) -> tuple[str, ...]:
+		return ("-p", "web", *(changed or (".",)))
+
+	task = Task("t {paths}", cwd="web/deep", paths=with_a_value)
+	assert _commands(project, task) == ["t -p web ."]
+	assert _commands(project, task, "web/deep/c.py") == ["t -p web c.py"]
 
 
 @needs_links
@@ -192,6 +212,14 @@ def test_a_link_in_a_changed_folder_counts_as_it_is_written(project: Path) -> No
 
 
 @needs_links
+def test_a_link_in_the_root_is_no_folder_in_the_cwd(project: Path) -> None:
+	(project / "deep").symlink_to("tools")
+	task = Task("t {paths}", cwd="web", paths="deep")
+	assert _commands(project, task) == _commands(project, task, "web") == ["t deep"]
+	assert _commands(project, task, "web/deep/c.py") == ["t deep/c.py"]
+
+
+@needs_links
 @pytest.mark.parametrize("paths", ["inside", "tools/../web"])
 def test_fixers_clash_where_paths_leads(linked: Path, paths: str) -> None:
 	fixer = Task("fix {paths}", name="fix", mutates=True, paths=PYTHON)
@@ -207,6 +235,10 @@ def test_fixers_with_an_absolute_cwd_are_checked_in_a_nested_project(project: Pa
 	warnings = "\n".join(mutation_warnings((nested,), project))
 	assert "covers everything in its folder" in warnings
 	assert "both cover 'web/deep/c.py'" in warnings
+
+
+def test_a_relative_cwd_outside_the_project_gets_no_file(project: Path) -> None:
+	assert _commands(project, Task("t {paths}", cwd="../elsewhere", when="."), "a.py") == []
 
 
 @pytest.mark.parametrize(("cwd", "scope"), [("tools/..", 4), ("tools/../web", 2)])

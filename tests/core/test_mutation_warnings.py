@@ -49,6 +49,10 @@ OVERLAPPING: dict[str, tuple[TaskNode, str]] = {
 	"folder": (Parallel(FMT, Sequential("true", other(paths="web/app"))), "web/app/c.py"),
 	"cwd": (Parallel(FMT, Sequential(other(), cwd="web")), "web/app/c.py"),
 	"its-own-when": (Parallel(FMT, other(cwd="web", when="api", paths=PYTHON)), "web/app/c.py"),
+	"prefix-from-the-cwd": (
+		Parallel(FMT, other(cwd="web", paths="app")),
+		"web/app/c.py",
+	),
 	"one-cell": (
 		Parallel(FMT, other(paths="{D}"), matrix={"D": ("no", "web")}),
 		"web/app/c.py",
@@ -132,6 +136,8 @@ FIXERS: dict[str, tuple[TaskNode, bool]] = {
 	"axis-to-fill": (Parallel(BARE, matrix={"V": ()}), True),
 	"folder": (Sequential(BARE, paths="src"), False),
 	"cwd-out-of-the-folder": (Sequential(BARE, paths="src", cwd="src/../tests"), False),
+	"cwd-below-its-paths": (Sequential(BARE, paths="web", cwd="web/deep"), False),
+	"cwd-from-the-project": (Sequential(BARE, paths="web", cwd="web"), True),
 	"any-file-declared": (Sequential(BARE, paths=by_glob(("**/*",))), False),
 	"check": (Task("t {paths}", paths="."), False),
 	"no-paths-token": (Task("t .", mutates=True, paths="."), False),
