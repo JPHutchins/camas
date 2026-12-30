@@ -87,6 +87,7 @@ from .forward import (
 	answer_fresh,
 	fresh_tools,
 	missing_module,
+	own_command,
 	own_launch,
 	package_snapshot,
 	take_child_root,
@@ -1585,7 +1586,9 @@ def rerun_command(rerun: wire.GateRerun) -> str:
 	)
 	under = ("--under", str(rerun.under)) if rerun.under is not None else ()
 	jobs = ("--jobs", str(rerun.jobs)) if rerun.jobs is not None else ()
-	return shlex.join(("camas", "mcp", "gate", *task, "--root", rerun.root, *paths, *under, *jobs))
+	return shlex.join(
+		(*own_command(), "mcp", "gate", *task, "--root", rerun.root, *paths, *under, *jobs)
+	)
 
 
 class GateArgs(NamedTuple):

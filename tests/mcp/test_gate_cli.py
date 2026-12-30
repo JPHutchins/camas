@@ -10,9 +10,12 @@ import io
 import json
 import os
 import shlex
+import shutil
+import subprocess
 import sys
+import sysconfig
 import time
-from typing import TYPE_CHECKING
+from pathlib import Path
 
 import pytest
 
@@ -21,11 +24,10 @@ from camas.core.exclusive import exclusive
 from camas.core.hook_event import HookEvent, event_from_stdin
 from camas.core.timings import CacheKey, Observation
 from camas.mcp import serve, wire
+from camas.mcp.forward import own_command
 
 from ..repositories import track_files, write_files
-
-if TYPE_CHECKING:
-	from pathlib import Path
+from .checkouts import write_program
 
 
 @pytest.fixture(autouse=True)
@@ -97,23 +99,30 @@ def test_parse_gate_args_nudge_exit_and_root() -> None:
 	assert serve.parse_gate_args(["--nudge"]).nudge_exit == 2
 
 
+_REGATE = f"{shlex.join(own_command())} mcp gate"
+
+
+def _arguments(rerun: wire.GateRerun) -> list[str]:
+	return shlex.split(serve.rerun_command(rerun).removeprefix(_REGATE))
+
+
 def test_rerun_command() -> None:
 	rerun = wire.GateRerun(root="/a b", task="check", paths=("a.py", "b.py"), under=5.0, jobs=1)
 	assert serve.rerun_command(rerun) == (
-		"camas mcp gate check --root '/a b' --paths=a.py --paths=b.py --under 5.0 --jobs 1"
+		f"{_REGATE} check --root '/a b' --paths=a.py --paths=b.py --under 5.0 --jobs 1"
 	)
-	assert serve.rerun_command(wire.GateRerun(root="/a")) == "camas mcp gate --root /a"
+	assert serve.rerun_command(wire.GateRerun(root="/a")) == f"{_REGATE} --root /a"
 
 
 def test_rerun_command_widens_to_the_project_for_a_name_the_flag_would_split() -> None:
 	rerun = wire.GateRerun(root="/a", paths=("a,b.py", "c.py"))
-	assert serve.rerun_command(rerun) == "camas mcp gate --root /a"
+	assert serve.rerun_command(rerun) == f"{_REGATE} --root /a"
 
 
 @pytest.mark.parametrize("name", ["-a.py", "--under", "a b=c.py", "it's.py"])
 def test_the_gate_takes_any_name_from_the_rerun_command(name: str) -> None:
-	command = shlex.split(serve.rerun_command(wire.GateRerun(root="/a", paths=(name, "b.py"))))
-	assert serve.parse_gate_args(command[3:]).paths == (name, "b.py")
+	arguments = _arguments(wire.GateRerun(root="/a", paths=(name, "b.py")))
+	assert serve.parse_gate_args(arguments).paths == (name, "b.py")
 
 
 def test_the_rerun_command_gates_the_same_checkout_from_another_one(
@@ -128,10 +137,41 @@ def test_the_rerun_command_gates_the_same_checkout_from_another_one(
 	rerun = wire.GateResponse.model_validate_json(capsys.readouterr().out).rerun
 	assert rerun is not None
 	assert rerun.jobs == 1
-	command = shlex.split(serve.rerun_command(rerun))
-	assert command[:3] == ["camas", "mcp", "gate"]
-	assert serve.gate_cli(command[3:]) == 2
+	assert serve.gate_cli(_arguments(rerun)) == 2
 	assert wire.GateResponse.model_validate_json(capsys.readouterr().out).rerun == rerun
+
+
+def test_the_printed_command_starts_the_camas_that_printed_it(
+	tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+	program = shutil.which("camas", path=sysconfig.get_path("scripts"))
+	if program is None:  # pragma: no cover — only hermetic builds install it elsewhere
+		pytest.skip("needs the program of the environment that runs the tests")
+	red, elsewhere = tmp_path / "red", tmp_path / "elsewhere"
+	red.mkdir()
+	elsewhere.mkdir()
+	(red / "tasks.py").write_text(_TASKS.format(marker="FIXME"))
+	(red / "sample.py").write_text("FIXME")
+	write_program(tmp_path / "other", "camas")
+	monkeypatch.setenv("PATH", os.pathsep.join((str(tmp_path / "other"), os.environ["PATH"])))
+
+	def gated(command: str, cwd: Path) -> tuple[int, str]:
+		name, *arguments = shlex.split(command)
+		run = subprocess.run(
+			[str(shutil.which(name)), *arguments],
+			cwd=cwd,
+			stdin=subprocess.DEVNULL,
+			capture_output=True,
+			encoding="utf-8",
+			check=False,
+		)
+		return run.returncode, run.stderr.partition("Re-gate this scope: ")[2]
+
+	first = gated(shlex.join((program, "mcp", "gate", "--paths", "sample.py")), red)
+	printed = first[1].partition(" (read-only")[0]
+	assert first[0] == 2
+	assert Path(shlex.split(printed)[0]).stem == "camas"
+	assert gated(printed, elsewhere) == first
 
 
 def test_gate_cli_green(
@@ -179,7 +219,7 @@ def test_gate_cli_block_prints_residual_to_stderr(
 	assert serve.gate_cli(["--paths", "sample.py"]) == 2
 	captured = capsys.readouterr()
 	assert json.loads(captured.out)["decision"] == "block"
-	assert "Re-gate this scope: camas mcp gate" in captured.err
+	assert f"Re-gate this scope: {_REGATE}" in captured.err
 
 
 def test_gate_cli_unfilled_required_axis_blocks(

@@ -290,6 +290,13 @@ def own_launch(project: Path) -> Launch:
 	return Launch(sys.executable, tuple(sys.orig_argv[1:]), Path.cwd(), project)
 
 
+def own_command() -> tuple[str, ...]:
+	program: Final = Path(sys.argv[0])
+	if program.name.lower().removesuffix(".exe") == "camas":
+		return (program.absolute().as_posix(),)
+	return (Path(sys.executable).absolute().as_posix(), "-m", "camas")
+
+
 def take_child_root() -> Path | None:
 	"""
 	>>> os.environ[CHILD_ROOT_ENV] = os.environ["CAMAS_PROJECT_DIR"] = str(Path.cwd())
