@@ -104,6 +104,20 @@ def test_an_option_from_a_scope_function_stays_an_option_in_a_project(tmp_path: 
 	assert scoped.cmd == "echo --only c.py ./-d.py"
 
 
+def test_a_when_function_is_not_asked_when_nothing_in_its_project_changed(tmp_path: Path) -> None:
+	_write(tmp_path / "tasks.py", "from camas import Project\napi = Project('api')\n")
+	_write(
+		tmp_path / "api" / "tasks.py",
+		"from camas import Config, Task\n"
+		"own = Task('t', when=lambda c: not any(p.endswith('.md') for p in c))\n"
+		"_ = Config(default_task=own)\n",
+	)
+	own = load_scope(tmp_path / "tasks.py").tasks["api.own"]
+	assert scope_to_changed(own, ("docs/x.md",)) is None
+	assert scope_to_changed(own, ("api/x.md", "docs/x.py")) is None
+	assert scope_to_changed(own, ("api/b.py", "docs/x.md")) is own
+
+
 def test_gap_dir_named_by_import(tmp_path: Path) -> None:
 	_write(
 		tmp_path / "tasks.py",

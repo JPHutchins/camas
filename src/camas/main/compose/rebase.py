@@ -175,7 +175,8 @@ def wrap_when(inner: WhenPredicate, rel: PurePosixPath) -> WhenPredicate:
 	"""
 
 	def predicate(changed: tuple[str, ...]) -> bool:
-		return inner(tuple(_inside(changed, rel)))
+		inside: Final = tuple(_inside(changed, rel))
+		return bool(inside) and inner(inside)
 
 	return predicate
 
