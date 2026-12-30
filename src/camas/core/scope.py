@@ -45,6 +45,7 @@ if TYPE_CHECKING:
 
 
 PATHS_TOKEN: Final = "{paths}"
+NAMED_PATHS: Final = 10
 
 
 def coverage_message(paths: Iterable[ChangedPath]) -> str:
@@ -55,8 +56,15 @@ def coverage_message(paths: Iterable[ChangedPath]) -> str:
 	'No task leaf covers (no paths given) — nothing to run.'
 	>>> coverage_message((Deleted("gone.py"),))
 	'No task leaf covers gone.py (deleted) — nothing to run.'
+	>>> coverage_message(map(str, range(10)))
+	'No task leaf covers 0, 1, 2, 3, 4, 5, 6, 7, 8, 9 — nothing to run.'
+	>>> coverage_message(map(str, range(12)))
+	'No task leaf covers 0, 1, 2, 3, 4, 5, 6, 7, 8, 9 and 2 more — nothing to run.'
 	"""
-	return f"No task leaf covers {', '.join(map(label_of, paths)) or '(no paths given)'} — nothing to run."
+	labels: Final = tuple(map(label_of, paths))
+	named: Final = ", ".join(labels[:NAMED_PATHS]) or "(no paths given)"
+	more: Final = f" and {len(labels) - NAMED_PATHS} more" if len(labels) > NAMED_PATHS else ""
+	return f"No task leaf covers {named}{more} — nothing to run."
 
 
 def _when_matches(
