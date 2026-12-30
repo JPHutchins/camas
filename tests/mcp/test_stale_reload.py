@@ -457,6 +457,7 @@ def test_live_server_survives_a_cancelled_call_and_answers_the_next(tmp_path: Pa
 	next request. The cancelled id never gets a result — mcp 1.x still answers it with a
 	``Request cancelled`` error (python-sdk#2480, fixed in mcp 2), which this tolerates."""
 	pid_file = tmp_path / "leaf.pid"
+	pid_file.touch()
 	(tmp_path / "leaf.py").write_text(
 		"import os, pathlib, time\n"
 		"pathlib.Path('leaf.pid').write_text(str(os.getpid()))\n"
@@ -516,8 +517,9 @@ def test_live_server_survives_a_cancelled_call_and_answers_the_next(tmp_path: Pa
 			},
 		)
 		deadline = time.monotonic() + 15
-		while not pid_file.exists() and time.monotonic() < deadline:
+		while not pid_file.read_text() and time.monotonic() < deadline:
 			time.sleep(0.05)
+		assert pid_file.read_text(), "the leaf wrote no process id within 15 s"
 		leaf = int(pid_file.read_text())
 		_write(
 			server,

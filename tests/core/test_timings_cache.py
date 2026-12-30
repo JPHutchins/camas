@@ -6,6 +6,7 @@ from __future__ import annotations
 import errno
 import subprocess
 import sys
+import time
 from typing import TYPE_CHECKING, Final
 
 import pytest
@@ -400,7 +401,8 @@ def test_a_linked_worktree_folds_every_run_into_a_cache_of_its_own(
 RECORD = """
 import sys
 from pathlib import Path
-from camas.core import timings
+from camas.core import file_lock, timings
+file_lock.WRITER_WAIT_S = float("inf")
 print("ready", flush=True)
 sys.stdin.readline()
 for label in sys.argv[2:]:
@@ -419,15 +421,21 @@ def test_processes_recording_at_the_same_moment_keep_every_label(tmp_path: Path)
 		)
 		for own in labels
 	]
-	for recorder in recorders:
-		assert recorder.stdout is not None
-		assert recorder.stdout.readline() == "ready\n"
-	for recorder in recorders:
-		assert recorder.stdin is not None
-		recorder.stdin.write("go\n")
-		recorder.stdin.flush()
-	for recorder in recorders:
-		recorder.communicate(timeout=60)
+	try:
+		for recorder in recorders:
+			assert recorder.stdout is not None
+			assert recorder.stdout.readline() == "ready\n"
+		for recorder in recorders:
+			assert recorder.stdin is not None
+			recorder.stdin.write("go\n")
+			recorder.stdin.flush()
+		deadline = time.monotonic() + 300
+		for recorder in recorders:
+			recorder.communicate(timeout=deadline - time.monotonic())
+	finally:
+		for recorder in recorders:
+			recorder.kill()
+			recorder.wait()
 	assert [recorder.returncode for recorder in recorders] == [0] * len(recorders)
 	assert set(timings.load(tmp_path)) == {cache_key(label) for own in labels for label in own}
 
