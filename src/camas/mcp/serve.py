@@ -1312,7 +1312,7 @@ async def gate_for(
 		paths=tuple(map(path_of, changed or ())),
 		under=req.under,
 		only_scoped_fixes=req.only_scoped_fixes,
-		jobs=req.jobs,
+		jobs=jobs,
 	)
 	if changed is None:
 		nothing: Final = GateOutcome("green", None, None, None, coverage_message(req.paths))
@@ -1579,7 +1579,7 @@ def rerun_command(rerun: wire.GateRerun) -> str:
 	"""The whole project when `--paths` would split one of the names at its comma."""
 	task = (rerun.task,) if rerun.task is not None else ()
 	paths = (
-		tuple(arg for p in rerun.paths for arg in ("--paths", p))
+		tuple(f"--paths={p}" for p in rerun.paths)
 		if all(parse_paths(p) == (p,) for p in rerun.paths)
 		else ()
 	)
@@ -1776,7 +1776,7 @@ def run_gate_cli(
 		if args.paths or not isinstance(c, Deleted) or deleted_files(base.resolve() / c.path)
 	)
 	rerun = wire.GateRerun(
-		root=str(base.resolve()), task=args.task, paths=known, under=args.under, jobs=args.jobs
+		root=str(base.resolve()), task=args.task, paths=known, under=args.under, jobs=jobs
 	)
 	resp = to_gate_response(outcome, budget, rerun if known or not changed else None)
 	if args.nudge:

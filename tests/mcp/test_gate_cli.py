@@ -100,7 +100,7 @@ def test_parse_gate_args_nudge_exit_and_root() -> None:
 def test_rerun_command() -> None:
 	rerun = wire.GateRerun(root="/a b", task="check", paths=("a.py", "b.py"), under=5.0, jobs=1)
 	assert serve.rerun_command(rerun) == (
-		"camas mcp gate check --root '/a b' --paths a.py --paths b.py --under 5.0 --jobs 1"
+		"camas mcp gate check --root '/a b' --paths=a.py --paths=b.py --under 5.0 --jobs 1"
 	)
 	assert serve.rerun_command(wire.GateRerun(root="/a")) == "camas mcp gate --root /a"
 
@@ -108,6 +108,12 @@ def test_rerun_command() -> None:
 def test_rerun_command_widens_to_the_project_for_a_name_the_flag_would_split() -> None:
 	rerun = wire.GateRerun(root="/a", paths=("a,b.py", "c.py"))
 	assert serve.rerun_command(rerun) == "camas mcp gate --root /a"
+
+
+@pytest.mark.parametrize("name", ["-a.py", "--under", "a b=c.py", "it's.py"])
+def test_the_gate_takes_any_name_from_the_rerun_command(name: str) -> None:
+	command = shlex.split(serve.rerun_command(wire.GateRerun(root="/a", paths=(name, "b.py"))))
+	assert serve.parse_gate_args(command[3:]).paths == (name, "b.py")
 
 
 def test_the_rerun_command_gates_the_same_checkout_from_another_one(

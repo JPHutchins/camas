@@ -55,19 +55,21 @@ def to_changed(
 		ValueError: for a typed path that neither exists nor is known to git as deleted.
 
 	>>> import tempfile
-	>>> d = Path(tempfile.mkdtemp()); (d / "src").mkdir()
+	>>> tmp, other = tempfile.TemporaryDirectory(), tempfile.TemporaryDirectory()
+	>>> d = Path(tmp.name); (d / "src").mkdir()
 	>>> _ = (d / "src" / "a.py").write_text(""); _ = (d / "b.py").write_text("")
-	>>> found = to_changed([str(d / "src" / "a.py"), "b.py", tempfile.mkdtemp()], d)
+	>>> found = to_changed([str(d / "src" / "a.py"), "b.py", other.name], d)
 	>>> found == (File("src/a.py", d.resolve()), File("b.py", d.resolve()))
 	True
 	>>> to_changed(["src"], d) == (Folder("src", ("src/a.py",), d.resolve()),)
 	True
 	>>> to_changed([], d), to_changed(["b.py", "."], d), to_changed([".."], d)
 	((), (), ())
-	>>> to_changed(["", "  "], d), to_changed([tempfile.mkdtemp()], d)
+	>>> to_changed(["", "  "], d), to_changed([other.name], d)
 	(None, None)
 	>>> to_changed(["src", "."], d, source="event") is None
 	True
+	>>> tmp.cleanup(); other.cleanup()
 	"""
 	root: Final = base.resolve()
 	entries: Final = tuple(raw)
@@ -149,10 +151,12 @@ def listed(directory: Path, *args: str) -> tuple[str, ...]:
 def files_in(root: Path, folder: str) -> tuple[str, ...]:
 	"""
 	>>> import tempfile
-	>>> d = Path(tempfile.mkdtemp()); (d / "src").mkdir()
+	>>> tmp = tempfile.TemporaryDirectory()
+	>>> d = Path(tmp.name); (d / "src").mkdir()
 	>>> _ = (d / "src" / "a.py").write_text("")
 	>>> files_in(d, "src"), files_in(d, ".")
 	(('src/a.py',), ('src/a.py',))
+	>>> tmp.cleanup()
 	"""
 	printed: Final = git_output(
 		root / folder, "ls-files", "-z", "--cached", "--others", "--exclude-standard"

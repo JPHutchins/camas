@@ -163,6 +163,29 @@ def test_the_gate_command_takes_its_limit_from_the_environment(
 	assert (_marked(project, "ran"), _marked(project, "overlapped")) == ({"check"}, set())
 
 
+async def test_a_red_gate_tool_names_the_limit_from_the_environment(
+	tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+	monkeypatch.setenv("CAMAS_JOBS", "1")
+	(_create_project(tmp_path, window=0) / "leaf.py").write_text("raise SystemExit(1)")
+	async with serving(tmp_path) as agent:
+		result = await agent.call("camas_gate", {"paths": ["a.txt"]})
+	assert result.structuredContent is not None
+	assert result.structuredContent["rerun"]["jobs"] == 1
+	assert "--paths=a.txt --jobs 1 " in text(result)
+
+
+def test_a_red_gate_command_names_the_limit_from_the_environment(
+	tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+	monkeypatch.setenv("CAMAS_JOBS", "1")
+	(_create_project(tmp_path, window=0) / "leaf.py").write_text("raise SystemExit(1)")
+	assert serve.gate_cli(["--root", str(tmp_path), "--paths", "a.txt"]) == 2
+	printed = capsys.readouterr()
+	assert json.loads(printed.out)["rerun"]["jobs"] == 1
+	assert "--paths=a.txt --jobs 1 " in printed.err
+
+
 @pytest.mark.parametrize("paths", [(), ("--paths", "a.txt")])
 def test_the_fix_command_takes_its_limit_from_the_environment(
 	paths: tuple[str, ...],
