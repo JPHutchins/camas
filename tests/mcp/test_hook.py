@@ -228,7 +228,7 @@ async def test_a_check_whose_tool_is_missing_blocks_nobody(
 	async with serving(project) as agent:
 		assert await agent.stop(project, transcript=transcript) == {}
 	printed = capsys.readouterr().err
-	assert f"no gate in {project}: " in printed
+	assert f"could not gate {project}: " in printed
 	assert "missing (exit 127, raw)" in printed
 
 
@@ -390,7 +390,7 @@ async def test_an_unreadable_reply_does_not_trap_the_agent(
 	write_entry(project, {"command": sys.executable, "args": ["-c", _ANSWERS.format(verdict=None)]})
 	async with serving(project) as agent:
 		assert await agent.stop(linked) == {}
-	assert f"no gate in {linked}: 1 validation error" in capsys.readouterr().err
+	assert f"could not gate {linked}: 1 validation error" in capsys.readouterr().err
 
 
 async def test_a_reply_of_an_older_camas_still_blocks(

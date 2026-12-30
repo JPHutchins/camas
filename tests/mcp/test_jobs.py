@@ -140,7 +140,7 @@ async def test_a_bad_limit_does_not_block_a_stopping_subagent(
 	edits = write_transcript(project / "t.jsonl", project / "a.txt")
 	async with serving(project) as agent:
 		assert await agent.stop(project, transcript=edits) == {}
-	assert BAD in capsys.readouterr().err
+	assert f"camas mcp: could not gate {project}: {BAD}" in capsys.readouterr().err
 	assert _marked(project, "ran") == set()
 
 

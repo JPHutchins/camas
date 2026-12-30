@@ -257,11 +257,11 @@ async def residual_in(work: Work, under: float, gate: GateCall) -> str | None:
 			GateRequest(paths=list(work.files), under=under, only_scoped_fixes=bool(work.files)),
 		)
 		if result.isError:
-			print(f"camas mcp: no gate in {work.project}: {text_of(result)}", file=sys.stderr)
+			print(f"camas mcp: could not gate {work.project}: {text_of(result)}", file=sys.stderr)
 			return None
 		verdict: Final = GateResponse.model_validate(result.structuredContent)
 	except Exception as e:
-		print(f"camas mcp: no gate in {work.project}: {e!r}", file=sys.stderr)
+		print(f"camas mcp: could not gate {work.project}: {e!r}", file=sys.stderr)
 		return None
 	match verdict.decision:
 		case "continue":
@@ -269,7 +269,7 @@ async def residual_in(work: Work, under: float, gate: GateCall) -> str | None:
 		case "block":
 			residual: Final = "\n".join(residual_lines(verdict.diagnostics or ()))
 			if only_missing_tools(verdict.diagnostics or ()):
-				print(f"camas mcp: no gate in {work.project}: {residual}", file=sys.stderr)
+				print(f"camas mcp: could not gate {work.project}: {residual}", file=sys.stderr)
 				return None
 			return "\n\n".join(
 				(
