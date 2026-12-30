@@ -132,7 +132,7 @@ async def test_a_pipe_whose_last_stage_drops_out_is_decided_by_the_others(
 	[
 		(Task("t {paths}", cwd=".."), ["t a.py"]),
 		(Task("make", cwd=".."), ["make"]),
-		(Task("t {paths}", cwd="..", paths="."), []),
+		(Task("t {paths}", cwd="..", paths="."), ["t a.py"]),
 	],
 )
 def test_a_nested_project_with_a_task_that_starts_in_the_root(
@@ -198,6 +198,15 @@ def test_fixers_clash_where_paths_leads(linked: Path, paths: str) -> None:
 	other = Task("lint {paths}", name="lint", paths=paths)
 	(warning,) = mutation_warnings((Parallel(fixer, other),), linked)
 	assert "both cover 'web/b.py'" in warning
+
+
+def test_fixers_with_an_absolute_cwd_are_checked_in_a_nested_project(project: Path) -> None:
+	fixer = Task("fix {paths}", name="fix", mutates=True, cwd=project / "web/deep", paths=".")
+	other = Task("lint {paths}", name="lint", cwd="deep", paths=PYTHON)
+	nested = rebase_tree(Parallel(fixer, other), PurePosixPath("web"), "web", is_root=True)
+	warnings = "\n".join(mutation_warnings((nested,), project))
+	assert "covers everything in its folder" in warnings
+	assert "both cover 'web/deep/c.py'" in warnings
 
 
 @pytest.mark.parametrize(("cwd", "scope"), [("tools/..", 4), ("tools/../web", 2)])

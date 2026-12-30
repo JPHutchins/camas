@@ -149,6 +149,15 @@ def project_path(path: str, root_without_links: Path | None) -> str:
 	)
 
 
+def seen_from(cwd: Path | None, part: str) -> str:
+	"""What a task's `paths=` covers, from the project's folder.
+
+	>>> [seen_from(Path("web"), part) for part in (".", "web/app", "src")]
+	['web', 'web/app', 'web/src']
+	"""
+	return part if cwd is None or within(part, cwd.as_posix()) else (cwd / part).as_posix()
+
+
 def outermost(
 	parts: Iterable[str], folders: frozenset[str], changed: tuple[ChangedPath, ...]
 ) -> tuple[str, ...]:
@@ -186,19 +195,8 @@ def full_run_targets(parts: tuple[str, ...], cwd: Path | None) -> frozenset[str]
 	['.', 'src']
 	>>> sorted(full_run_targets((".", "src", "web/app"), Path("web")))
 	['web', 'web/app', 'web/src']
-	>>> full_run_targets((".",), Path.cwd())
-	frozenset()
 	"""
-	return (
-		frozenset(PurePosixPath(part).as_posix() for part in parts)
-		if cwd is None
-		else frozenset(
-			part if within(part, cwd.as_posix()) else (cwd / part).as_posix()
-			for part in (PurePosixPath(part).as_posix() for part in parts)
-		)
-		if not cwd.is_absolute()
-		else frozenset()
-	)
+	return frozenset(PurePosixPath(seen_from(cwd, part)).as_posix() for part in parts)
 
 
 def parts_of_the_full_run(

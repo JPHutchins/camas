@@ -17,7 +17,7 @@ else:  # pragma: no cover
 
 from ..v0.task import Group, Sequential, Task
 from .changed import Folder, files_in, files_within, folders_narrowed_to, names_of, real, within
-from .folder_scope import project_cwd, project_path
+from .folder_scope import project_cwd, project_path, seen_from
 from .matrix import node_bindings, substitute_cwd, substitute_in_str
 from .scope import takes_paths
 from .task import task_label
@@ -35,7 +35,7 @@ def mutation_warnings(nodes: Iterable[TaskNode], root: Path | None) -> tuple[str
 	any_file: Final = (
 		any_file_message(task)
 		for task in found.tasks
-		if task.mutates and takes_any_file(located(task, root))
+		if task.mutates and any(map(takes_any_file, (task, located(task, root))))
 	)
 	return (*dict.fromkeys(any_file), *overlap_messages(found.concurrent, root))
 
@@ -126,7 +126,8 @@ def files_of(scoped: ScopedTask, project: Folder) -> frozenset[str]:
 		return frozenset()
 	names: Final = names_of(folders_narrowed_to(scoped.cwd, (project,)))
 	if isinstance(scoped.paths, str):
-		return frozenset(files_within(names, project_path(scoped.paths, project.root)))
+		covered: Final = project_path(seen_from(scoped.cwd, scoped.paths), project.root)
+		return frozenset(files_within(names, covered))
 	try:
 		parts: Final = frozenset(scoped.paths(names) if names else ())
 	except Exception:
