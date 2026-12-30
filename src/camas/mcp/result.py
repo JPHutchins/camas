@@ -6,6 +6,7 @@ from __future__ import annotations
 import shlex
 import sys
 from functools import partial
+from itertools import accumulate
 from typing import TYPE_CHECKING, Literal
 
 if sys.version_info >= (3, 11):
@@ -68,6 +69,7 @@ def to_run_response(
 	*,
 	verbosity: Verbosity = "failures",
 	full_tail: int | None = None,
+	output_chars: int = sys.maxsize,
 	report_paths: tuple[Path | None, ...] = (),
 	logs: tuple[Path | None, ...] = (),
 	budget: wire.BudgetReport | None = None,
@@ -91,7 +93,7 @@ def to_run_response(
 				task,
 				tr,
 				log,
-				output=noted_lines(tr.completion, full_tail, log)
+				output=noted_lines(tr.completion, full_tail, truncation_note(log), output_chars)
 				if verbosity == "full" and not failed(tr)
 				else (),
 			)
@@ -112,9 +114,16 @@ def to_run_response(
 			if explains and leaf.log is not None
 		)
 	)
-	if verbosity == "full" and tail is not None and diagnostics and size > ANSWER_CHARS:
+	if verbosity == "full" and tail and output_chars and size > ANSWER_CHARS:
 		return to_run_response(
-			node, result, report_paths=report_paths, logs=logs, budget=budget
+			node,
+			result,
+			verbosity="failures" if diagnostics else "full",
+			full_tail=tail,
+			output_chars=min(output_chars, ANSWER_CHARS) * 3 // 4,
+			report_paths=report_paths,
+			logs=logs,
+			budget=budget,
 		).model_copy(update={"truncated": True})
 	longest = None if tail is None else longest_finding(diagnostics or (), size)
 	if longest is None:
@@ -278,9 +287,15 @@ def leaf_report(
 	)
 
 
-def noted_lines(completion: Completion, tail: int | None, log: Path | None) -> tuple[str, ...]:
+def noted_lines(completion: Completion, tail: int | None, note: str, chars: int) -> tuple[str, ...]:
 	lines = plain_lines(completion)
-	return lines if tail is None or len(lines) <= tail else (truncation_note(log), *lines[-tail:])
+	if tail is None or json_chars(lines) <= len(note):
+		return lines
+	kept = sum(
+		cost <= chars
+		for cost in accumulate(json_chars(line) + 3 for line in reversed(lines[-tail:]))
+	)
+	return lines if kept == len(lines) else (note, *lines[len(lines) - kept :])
 
 
 def to_wire(completion: Completion, output: tuple[str, ...]) -> wire.Completion:
@@ -300,7 +315,7 @@ def to_wire(completion: Completion, output: tuple[str, ...]) -> wire.Completion:
 def to_gate_response(
 	outcome: GateOutcome,
 	budget: wire.BudgetReport | None,
-	rerun: wire.GateRerun,
+	rerun: wire.GateRerun | None,
 	fix_note: str | None = None,
 ) -> wire.GateResponse:
 	envelopes = (
@@ -317,7 +332,7 @@ def to_gate_response(
 		budget=budget,
 		nothing_ran=outcome.nothing_ran,
 		fix_note=fix_note,
-		rerun=rerun,
+		rerun=rerun if outcome.residual_class == "needs_reasoning" else None,
 	)
 	longest = longest_finding(
 		response.diagnostics or (), WARNINGS_CHARS + json_chars(response.model_dump(mode="json"))

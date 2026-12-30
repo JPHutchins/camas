@@ -8,10 +8,13 @@ from typing import TYPE_CHECKING
 import pytest
 from mcp import types
 
-from camas import AgentFormat, Config, Parallel, Task
+from camas import AgentFormat, Config, Parallel, Pipe, Task
+from camas.core.completion import RunResult, TaskResult
 from camas.main.state import LoadOk
 from camas.mcp import serve
 from camas.mcp.serve import Compat, Session
+from camas.mcp.tip import agent_format_tip
+from camas.v0.completion import Finished, Stopped
 
 if TYPE_CHECKING:
 	from pathlib import Path
@@ -96,3 +99,59 @@ async def test_the_tip_goes_by_the_limits_of_a_task_not_that_of_the_answer(
 	assert result.structuredContent is not None
 	assert result.structuredContent["truncated"] is True
 	assert ("Tip:" in _text(result)) is expected
+
+
+PERHAPS_MEMORY = "perhaps because memory ran out. If so, a lower `jobs` may help parallel tasks."
+KILLED = f"Exit -9: SIGKILL ended a task, {PERHAPS_MEMORY}"
+EXIT_137 = f"Exit 137 usually means that SIGKILL ended a task, {PERHAPS_MEMORY}"
+
+
+@pytest.mark.parametrize(
+	("code", "other", "expected", "tip"),
+	[
+		(-9, 0, (KILLED,), False),
+		(137, 0, (EXIT_137,), False),
+		(137, 1, (EXIT_137,), True),
+		(9, 0, (), True),
+	],
+)
+def test_a_killed_task_is_told_from_one_without_an_agent_format(
+	code: int, other: int, expected: tuple[str, ...], tip: bool
+) -> None:
+	node = Parallel(Task("a", name="killed"), Task("b", name="other"))
+	leaves = (
+		TaskResult("killed", Finished(code, 0.1, ())),
+		TaskResult("other", Finished(other, 0.1, ())),
+	)
+	hints = agent_format_tip(node, RunResult(1, leaves, 0.1), (), None)
+	assert hints[: len(expected)] == expected
+	assert [hint.startswith("Tip: a failing leaf") for hint in hints[len(expected) :]] == [
+		True
+	] * tip
+
+
+@pytest.mark.parametrize(
+	("completion", "expected"), [(Finished(-9, 0.1, ()), (KILLED,)), (Stopped(-9, 0.1, ()), ())]
+)
+def test_tasks_killed_together_share_one_hint_and_stopped_ones_have_none(
+	completion: Finished | Stopped, expected: tuple[str, ...]
+) -> None:
+	node = Parallel(*(Task("t", name=name) for name in "ab"))
+	result = RunResult(1, tuple(TaskResult(name, completion) for name in "ab"), 0.1)
+	assert agent_format_tip(node, result, (), None) == expected
+
+
+def test_a_pipe_whose_first_stage_was_killed_gets_only_the_hint() -> None:
+	leaves = (TaskResult("a", Finished(-9, 0.1, ())), TaskResult("b", Finished(0, 0.1, ())))
+	assert agent_format_tip(Pipe("a", "b"), RunResult(-9, leaves, 0.1), (), None) == (KILLED,)
+
+
+@pytest.mark.parametrize("tool", ["camas_run", "camas_gate"])
+async def test_a_killed_task_is_explained_in_the_answer(tmp_path: Path, tool: str) -> None:
+	script = "[print(i) for i in range(60)]; raise SystemExit(137)"
+	killed = Task(("python", "-c", script), name="killed")
+	state = LoadOk(tasks={"killed": killed}, source=tmp_path / "tasks.py", scope_effects={})
+	result = await serve.call(Session(state, tmp_path, Compat()), tool, {"task": "killed"})
+	assert result.structuredContent is not None
+	assert result.structuredContent["warnings"] == [EXIT_137]
+	assert EXIT_137 in _text(result)

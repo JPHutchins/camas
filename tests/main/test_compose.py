@@ -311,6 +311,30 @@ def test_a_nested_task_without_paths_inherits_no_scope_that_check_warns_about(
 	assert scope_warnings(load_scope(tmp_path / "tasks.py").tasks["api.own"]) == ()
 
 
+def test_a_group_with_a_scope_keeps_it_to_itself_two_projects_deep() -> None:
+	lint = Task("lint {paths}", name="lint")
+	group = Parallel(lint, name="check", paths=lambda changed: changed)
+	inner = rebase_tree(group, PurePosixPath("web"), "web", is_root=True)
+	outer = rebase_tree(inner, PurePosixPath("apps"), "apps", is_root=True)
+	assert isinstance(outer, Parallel)
+	assert outer.tasks == (Task("lint {paths}", name="apps.web.lint", cwd="apps/web"),)
+	assert scope_warnings(outer) == ()
+
+
+class _UnhashableScope:
+	__hash__ = None  # type: ignore[assignment]
+
+	def __call__(self, changed: tuple[str, ...]) -> tuple[str, ...]:
+		return changed
+
+
+def test_a_nested_task_with_an_unhashable_scope_can_be_hashed() -> None:
+	lint = Task("lint {paths}", name="lint", paths=_UnhashableScope())
+	first, second = (rebase_tree(lint, PurePosixPath("web"), "web", is_root=True) for _ in "ab")
+	assert (first, hash(first)) == (second, hash(second))
+	assert [leaf.cmd for _, leaf in scoped_leaves(first, ("web/a.py",))] == ["lint a.py"]
+
+
 def test_gap_dir_named_by_import(tmp_path: Path) -> None:
 	_write(
 		tmp_path / "tasks.py",

@@ -876,27 +876,32 @@ def require_task(tasks: Mapping[str, TaskNode], name: str) -> TaskNode:
 	return tasks[name]
 
 
-def required_axes_message(names: tuple[str, ...]) -> str:
+def required_axes_message(names: tuple[str, ...], *, overridable: bool) -> str:
 	plural = len(names) > 1
 	overrides = ", ".join(f'"{n}": ["VALUE"]' for n in names)
+	remedy = (
+		f"supply matrix_overrides={{{overrides}}}"
+		if overridable
+		else f"give {'them' if plural else 'it'} a value in tasks.py"
+	)
 	return (
 		f"matrix {'axes' if plural else 'axis'} {', '.join(repr(n) for n in names)} "
-		f"{'are' if plural else 'is'} required but unset — supply matrix_overrides={{{overrides}}}"
+		f"{'are' if plural else 'is'} required but unset — {remedy}"
 	)
 
 
-def unsatisfiable_message(node: TaskNode) -> str | None:
+def unsatisfiable_message(node: TaskNode, *, overridable: bool = False) -> str | None:
 	required = unfilled_required_axes(node)
 	if required:
-		return required_axes_message(required)
+		return required_axes_message(required, overridable=overridable)
 	empty = empty_variant_labels(node)
 	if empty:
 		return format_empty_variants_error(empty)
 	return None
 
 
-def require_filled_axes(node: TaskNode) -> None:
-	blocked = unsatisfiable_message(node)
+def require_filled_axes(node: TaskNode, *, overridable: bool = False) -> None:
+	blocked = unsatisfiable_message(node, overridable=overridable)
 	if blocked is not None:
 		raise ValueError(blocked)
 
@@ -909,7 +914,7 @@ def resolve_run_node(
 		node = override_matrix(node, {k: tuple(v) for k, v in req.matrix_overrides.items()})
 	if req.args and not isinstance(node, Task):
 		raise ValueError(f"pass-through args (--) only apply to Task, got {type(node).__name__}")
-	require_filled_axes(node)
+	require_filled_axes(node, overridable=True)
 	return name, node
 
 
@@ -926,7 +931,7 @@ async def run_budget(
 		label, source = run_source(tasks, config, req)
 		if req.matrix_overrides:
 			source = override_matrix(source, {k: tuple(v) for k, v in req.matrix_overrides.items()})
-		require_filled_axes(source)
+		require_filled_axes(source, overridable=True)
 		changed = changed_in(session, ToolName.RUN, req.paths)
 		jobs = resolve_jobs(req.jobs)
 	except ValueError as e:
@@ -1302,11 +1307,12 @@ async def gate_for(
 	except ValueError as e:
 		return error_result(str(e))
 	rerun = wire.GateRerun(
-		root=str(base_for(session).resolve()),
+		root=str(session.base.resolve()),
 		task=req.task,
 		paths=tuple(map(path_of, changed or ())),
 		under=req.under,
 		only_scoped_fixes=req.only_scoped_fixes,
+		jobs=req.jobs,
 	)
 	if changed is None:
 		nothing: Final = GateOutcome("green", None, None, None, coverage_message(req.paths))
@@ -1500,7 +1506,7 @@ def gate_text(resp: wire.GateResponse) -> str:
 		lines.extend(["", resp.nothing_ran])
 	if resp.diagnostics is not None:
 		lines.extend(["", *residual_lines(resp.diagnostics)])
-	if resp.decision == "block":
+	if resp.rerun is not None:
 		lines.extend(
 			[
 				"",
@@ -1578,7 +1584,8 @@ def rerun_command(rerun: wire.GateRerun) -> str:
 		else ()
 	)
 	under = ("--under", str(rerun.under)) if rerun.under is not None else ()
-	return shlex.join(("camas", "mcp", "gate", *task, "--root", rerun.root, *paths, *under))
+	jobs = ("--jobs", str(rerun.jobs)) if rerun.jobs is not None else ()
+	return shlex.join(("camas", "mcp", "gate", *task, "--root", rerun.root, *paths, *under, *jobs))
 
 
 class GateArgs(NamedTuple):
@@ -1763,17 +1770,15 @@ def run_gate_cli(
 	)
 	record_gate(camas_dir, outcome)
 	budget = to_budget_report(outcome.budget) if outcome.budget is not None else None
-	rerun = wire.GateRerun(
-		root=str(base.resolve()),
-		task=args.task,
-		paths=tuple(
-			path_of(c)
-			for c in changed
-			if args.paths or not isinstance(c, Deleted) or deleted_files(base.resolve() / c.path)
-		),
-		under=args.under,
+	known = tuple(
+		path_of(c)
+		for c in changed
+		if args.paths or not isinstance(c, Deleted) or deleted_files(base.resolve() / c.path)
 	)
-	resp = to_gate_response(outcome, budget, rerun)
+	rerun = wire.GateRerun(
+		root=str(base.resolve()), task=args.task, paths=known, under=args.under, jobs=args.jobs
+	)
+	resp = to_gate_response(outcome, budget, rerun if known or not changed else None)
 	if args.nudge:
 		if resp.decision != "block" or not should_nudge(event):
 			return 0

@@ -98,9 +98,9 @@ def test_parse_gate_args_nudge_exit_and_root() -> None:
 
 
 def test_rerun_command() -> None:
-	rerun = wire.GateRerun(root="/a b", task="check", paths=("a.py", "b.py"), under=5.0)
+	rerun = wire.GateRerun(root="/a b", task="check", paths=("a.py", "b.py"), under=5.0, jobs=1)
 	assert serve.rerun_command(rerun) == (
-		"camas mcp gate check --root '/a b' --paths a.py --paths b.py --under 5.0"
+		"camas mcp gate check --root '/a b' --paths a.py --paths b.py --under 5.0 --jobs 1"
 	)
 	assert serve.rerun_command(wire.GateRerun(root="/a")) == "camas mcp gate --root /a"
 
@@ -118,8 +118,10 @@ def test_the_rerun_command_gates_the_same_checkout_from_another_one(
 		directory.mkdir()
 		_chdir_project(directory, monkeypatch, "FIXME")
 		(directory / "sample.py").write_text(content)
-	assert serve.gate_cli(["--root", str(red), "--paths", "sample.py"]) == 2
+	assert serve.gate_cli(["--root", str(red), "--paths", "sample.py", "--jobs", "1"]) == 2
 	rerun = wire.GateResponse.model_validate_json(capsys.readouterr().out).rerun
+	assert rerun is not None
+	assert rerun.jobs == 1
 	command = shlex.split(serve.rerun_command(rerun))
 	assert command[:3] == ["camas", "mcp", "gate"]
 	assert serve.gate_cli(command[3:]) == 2
@@ -135,7 +137,7 @@ def test_gate_cli_green(
 	out = json.loads(capsys.readouterr().out)
 	assert out["decision"] == "continue"
 	assert out["residual_class"] == "green"
-	assert out["rerun"]["paths"] == ["sample.py"]
+	assert out["rerun"] is None
 	assert "warnings" not in out
 
 
@@ -443,10 +445,10 @@ def test_gate_cli_reads_stdin_event(
 	tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
 ) -> None:
 	_chdir_project(tmp_path, monkeypatch, "FIXME")
-	(tmp_path / "sample.py").write_text("ok\n")
+	(tmp_path / "sample.py").write_text("FIXME\n")
 	event = json.dumps({"tool_calls": [{"tool_input": {"file_path": str(tmp_path / "sample.py")}}]})
 	monkeypatch.setattr("sys.stdin", io.StringIO(event))
-	assert serve.gate_cli([]) == 0
+	assert serve.gate_cli([]) == 2
 	assert json.loads(capsys.readouterr().out)["rerun"]["paths"] == ["sample.py"]
 
 
@@ -800,6 +802,19 @@ def test_the_rerun_of_a_hook_event_names_only_what_the_rerun_accepts(
 	monkeypatch.setattr("sys.stdin", io.StringIO(json.dumps(event)))
 	assert serve.gate_cli([]) == 2
 	assert json.loads(capsys.readouterr().out)["rerun"]["paths"] == ["known.py"]
+
+
+def test_an_event_whose_only_file_is_gone_and_unknown_to_git_has_no_rerun(
+	tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+	_chdir_project(tmp_path, monkeypatch, "FIXME")
+	(tmp_path / "sample.py").write_text("FIXME")
+	event = {"tool_calls": [{"tool_input": {"file_path": "a.py"}}]}
+	monkeypatch.setattr("sys.stdin", io.StringIO(json.dumps(event)))
+	assert serve.gate_cli([]) == 2
+	printed = capsys.readouterr()
+	assert json.loads(printed.out)["rerun"] is None
+	assert "Re-gate" not in printed.err
 
 
 def test_the_rerun_does_not_ask_git_again_about_typed_paths(

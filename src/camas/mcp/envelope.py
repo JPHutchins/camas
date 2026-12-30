@@ -24,7 +24,7 @@ from .limit import fitted, json_chars
 from .reports import read_report, short_list
 
 if TYPE_CHECKING:
-	from collections.abc import Callable, Sequence
+	from collections.abc import Callable, Mapping, Sequence
 	from pathlib import Path
 
 	from ..core.completion import RunResult, TaskResult
@@ -34,6 +34,10 @@ if TYPE_CHECKING:
 
 
 TAIL_LINES: Final = 50
+KILLED: Final[Mapping[int, str]] = {
+	-9: "Exit -9: SIGKILL ended a task",
+	137: "Exit 137 usually means that SIGKILL ended a task",
+}
 
 
 def agent_envelopes(
@@ -57,6 +61,7 @@ def has_failure_without_agent_format(node: TaskNode, result: RunResult) -> bool:
 		not failure.stdout_is_piped
 		and failure.stage.task.agent_format is None
 		and not isinstance(failure.stage.result.completion, Errored)
+		and failure.exit_code not in KILLED
 		for failure in failures(node, result)
 	)
 
@@ -70,6 +75,7 @@ def has_truncation_agent_format_can_change(
 	"""`envelopes` must be the run's `agent_envelopes`."""
 	return any(
 		envelope.truncated
+		and failure.exit_code not in KILLED
 		and (not failure.stdout_is_piped or envelope.log == str(failure.stage.report_path))
 		and envelope_of(failure, TAIL_LINES).truncated
 		and not lacks_promised_document(failure.stage)

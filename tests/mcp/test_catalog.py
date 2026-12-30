@@ -3,13 +3,15 @@
 
 from __future__ import annotations
 
+from pathlib import PurePosixPath
 from typing import TYPE_CHECKING
 
 import pytest
 
-from camas import Claude, Command, Config, Parallel, Pipe, Sequential, Task
+from camas import Claude, Command, Config, Parallel, Pipe, Sequential, Task, by_suffix
 from camas.core.timings import CacheKey, TaskTiming
 from camas.main.compose.names import config_names
+from camas.main.compose.rebase import rebase_tree
 from camas.main.expression import parse_expression, to_expression
 from camas.main.state import ConfigNames
 from camas.mcp.catalog import to_list_response
@@ -67,6 +69,35 @@ def test_a_nested_task_with_its_own_entry_is_shown_by_name() -> None:
 	}
 
 
+def test_a_nested_projects_groups_show_their_tasks_by_name() -> None:
+	lint, test = Task("lint .", name="lint"), Task("test .", name="test")
+	rust = Task("cargo test", name="rust", cwd="rust")
+	fast = Parallel(lint, test, name="fast")
+	nodes: tuple[TaskNode, ...] = (lint, test, rust, fast, Sequential(fast, rust, name="check"))
+	web = (rebase_tree(node, PurePosixPath("web"), "web", is_root=True) for node in nodes)
+	assert _previews({str(node.name): node for node in web}) == {
+		"web.lint": 'Task("lint .", name="web.lint", cwd="web")',
+		"web.test": 'Task("test .", name="web.test", cwd="web")',
+		"web.rust": 'Task("cargo test", name="web.rust", cwd="web/rust")',
+		"web.fast": 'Parallel(web.lint, web.test, name="web.fast", cwd="web")',
+		"web.check": 'Sequential(web.fast, web.rust, name="web.check", cwd="web")',
+	}
+
+
+@pytest.mark.parametrize("folders", [("web",), ("web", "apps")], ids=["nested", "nested twice"])
+def test_a_nested_projects_tasks_with_functions_show_by_name(folders: tuple[str, ...]) -> None:
+	lint = Task("lint {paths}", name="lint", paths=by_suffix((".py",)))
+	test = Task("test", name="test", when=lambda changed: "a.py" in changed)
+	nodes: tuple[TaskNode, ...] = (lint, test, Parallel(lint, test, name="check"))
+	for folder in folders:
+		nodes = tuple(
+			rebase_tree(node, PurePosixPath(folder), folder, is_root=True) for node in nodes
+		)
+	above = ".".join(reversed(folders))
+	shown = _previews({str(node.name): node for node in nodes})[f"{above}.check"]
+	assert shown.startswith(f"Parallel({above}.lint, {above}.test, ")
+
+
 @pytest.mark.parametrize(
 	"entries",
 	[
@@ -121,6 +152,34 @@ def test_a_command_shows_its_nested_tasks_as_a_task_does(expand: bool, expected:
 		expand=expand,
 	)
 	assert resp.commands[0].command_preview == expected
+
+
+@pytest.mark.parametrize(
+	("command", "expected"),
+	[
+		(
+			Command(Command(Task("upload"), cwd="web", env={"A": "1"}), Task("b"), name="ship"),
+			'Sequential(Task("upload", env={\'A\': ...}, cwd="web"), Task("b"), name="ship")',
+		),
+		(
+			Command(Command("a", "b", cwd="web"), "c"),
+			'Sequential(Sequential(Task("a"), Task("b"), cwd="web"), Task("c"))',
+		),
+		(
+			Command("probe-rs run", cwd="fw", env={"TOKEN": "hunter2"}),
+			'Task("probe-rs run", env={\'TOKEN\': ...}, cwd="fw")',
+		),
+		(
+			Command(Task("make", name="build"), "upload", cwd="fw"),
+			'Sequential(build, Task("upload"), cwd="fw")',
+		),
+	],
+	ids=["one task", "a group", "its own", "a task with an entry"],
+)
+def test_a_command_shows_where_its_steps_run(command: Command, expected: str) -> None:
+	tasks: dict[str, TaskNode] = {"build": Task("make", name="build")}
+	(shown,) = to_list_response(tasks, commands={"ship": command}).commands
+	assert shown.command_preview == expected
 
 
 @pytest.mark.parametrize("node_type", [Parallel, Sequential, Pipe])

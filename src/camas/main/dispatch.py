@@ -223,6 +223,11 @@ def _fix(
 	node = state.config.gate_fix()
 	if node is None:
 		return 0
+	try:
+		jobs: Final = resolve_jobs(None)
+	except ValueError as e:
+		print(f"camas mcp fix: {e}", file=sys.stderr)
+		return 2
 	base = state.source.parent if state.source is not None else start
 	if not paths and stdin is not None and not stdin:
 		return 0
@@ -249,11 +254,6 @@ def _fix(
 		return 0
 	if keying.node is None:
 		return 0
-	try:
-		jobs: Final = resolve_jobs(None)
-	except ValueError as e:
-		print(f"camas mcp fix: {e}", file=sys.stderr)
-		return 2
 	result = asyncio.run(
 		stop.cancelling(
 			run(

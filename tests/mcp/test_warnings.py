@@ -11,7 +11,7 @@ from typing import TYPE_CHECKING, Any, Final
 import pytest
 from mcp import types
 
-from camas import Command, Config, Parallel, Task
+from camas import Claude, Command, Config, Parallel, Task
 from camas.main.state import LoadOk
 from camas.mcp import serve
 from camas.mcp.forward import stale_notice, tool_error, with_notice
@@ -90,6 +90,30 @@ async def test_a_hint_is_in_the_text_and_in_the_warnings(
 	(warning,) = _warnings(result)
 	assert warning.startswith(expected)
 	assert _text(result).endswith(warning)
+
+
+@pytest.mark.parametrize(
+	("tool", "arguments", "remedy"),
+	[
+		("camas_run", {"task": "unfilled"}, 'supply matrix_overrides={"V": ["VALUE"]}'),
+		(
+			"camas_run",
+			{"task": "unfilled", "under": 5.0},
+			'supply matrix_overrides={"V": ["VALUE"]}',
+		),
+		("camas_gate", {"task": "unfilled"}, "give it a value in tasks.py"),
+		("camas_gate", {"task": "ok"}, "give it a value in tasks.py"),
+		("camas_fix", {}, "give it a value in tasks.py"),
+	],
+)
+async def test_an_axis_without_a_value_is_answered_with_what_the_tool_takes(
+	tmp_path: Path, tool: str, arguments: dict[str, Any], remedy: str
+) -> None:
+	config = Config(agent=Claude(fix=UNFILLED))
+	session = Session(LoadOk(TASKS, tmp_path / "tasks.py", {}, config), tmp_path, Compat())
+	text = _text(await serve.call(session, tool, arguments))
+	assert f"matrix axis 'V' is required but unset — {remedy}" in text
+	assert ("matrix_overrides" in text) is (tool == "camas_run")
 
 
 @pytest.mark.parametrize("arguments", [{}, {"under": 60}, {"as_github": True}])
