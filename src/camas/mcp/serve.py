@@ -71,7 +71,7 @@ from ..main.format import (
 )
 from ..main.github_matrix import format_matrix_json
 from ..main.init import create_starter_tasks_py, starter_text
-from ..main.parser import parse_duration, positive_jobs
+from ..main.parser import parse_duration, positive_jobs, resolve_jobs
 from ..main.pep723 import camas_requirement_from, version_specifier
 from ..main.state import EMPTY_STATE, LoadErr, LoadOk, TasksState
 from ..main.tasks import load_tasks
@@ -770,6 +770,7 @@ async def run_for(
 	try:
 		name, node = resolve_run_node(tasks, req, config)
 		changed = changed_in(session, ToolName.RUN, req.paths)
+		jobs = resolve_jobs(req.jobs)
 	except ValueError as e:
 		return error_result(str(e))
 	expanded = expand_matrix(node)
@@ -790,7 +791,7 @@ async def run_for(
 		session.camas_dir,
 		name,
 		args=args,
-		jobs=req.jobs,
+		jobs=jobs,
 		base=base_for(session),
 		leaf_color=leaf_color_of(config),
 		identities=observed.identities,
@@ -903,6 +904,7 @@ async def run_budget(
 			source = override_matrix(source, {k: tuple(v) for k, v in req.matrix_overrides.items()})
 		require_filled_axes(source)
 		changed = changed_in(session, ToolName.RUN, req.paths)
+		jobs = resolve_jobs(req.jobs)
 	except ValueError as e:
 		return error_result(str(e))
 	if changed is None:
@@ -925,7 +927,7 @@ async def run_budget(
 				session.compat,
 			)
 		case BudgetRun(keying=observed, summary=summary):
-			return await execute_budgeted(session, config, req, label, observed, summary)
+			return await execute_budgeted(session, config, req, label, observed, summary, jobs)
 		case _:
 			assert_never(outcome)
 
@@ -937,6 +939,7 @@ async def execute_budgeted(
 	label: str,
 	observed: timings.Observed,
 	summary: BudgetSummary,
+	jobs: int | None,
 ) -> types.CallToolResult:
 	run_node: Final = named_as_written(observed)
 	assert run_node is not None
@@ -952,7 +955,7 @@ async def execute_budgeted(
 		run_node,
 		session.camas_dir,
 		label,
-		jobs=req.jobs,
+		jobs=jobs,
 		base=base_for(session),
 		leaf_color=leaf_color_of(config),
 		identities=observed.identities,
@@ -1348,6 +1351,7 @@ async def gate_for(
 		node = gate_source(tasks, config, req.task)
 		require_filled_axes(node)
 		changed = changed_in(session, ToolName.GATE, req.paths)
+		jobs = resolve_jobs(req.jobs)
 	except ValueError as e:
 		return error_result(str(e))
 	rerun = wire.GateRerun(
@@ -1366,7 +1370,7 @@ async def gate_for(
 		fix,
 		changed,
 		camas_dir=session.camas_dir,
-		jobs=req.jobs,
+		jobs=jobs,
 		base=base_for(session),
 		leaf_color=leaf_color_of(config),
 		only_scoped_fixes=req.only_scoped_fixes,
@@ -1375,7 +1379,7 @@ async def gate_for(
 		node,
 		changed,
 		under=req.under,
-		jobs=req.jobs,
+		jobs=jobs,
 		base=base_for(session),
 		timings=timings.load(session.camas_dir),
 		leaf_color=leaf_color_of(config),
@@ -1423,6 +1427,7 @@ async def fix_for(
 			else None
 		)
 		changed = changed_in(session, ToolName.FIX, req.paths)
+		jobs = resolve_jobs(req.jobs)
 	except ValueError as e:
 		return error_result(str(e))
 	prepared: timings.Observed | None = None
@@ -1452,7 +1457,7 @@ async def fix_for(
 			node,
 			session.camas_dir,
 			req.task or (fix_node.name if fix_node else None) or "fix",
-			jobs=req.jobs,
+			jobs=jobs,
 			base=base_for(session),
 			leaf_color=leaf_color_of(config),
 			identities=prepared.identities,
@@ -1792,6 +1797,7 @@ def run_gate_cli(
 	try:
 		node = gate_source(tasks, config, args.task)
 		require_filled_axes(node)
+		jobs = resolve_jobs(args.jobs)
 	except ValueError as e:
 		print(f"camas mcp gate: {e}", file=sys.stderr)
 		return 0 if args.nudge else 2
@@ -1816,7 +1822,7 @@ def run_gate_cli(
 				node,
 				changed,
 				under=args.under,
-				jobs=args.jobs,
+				jobs=jobs,
 				base=base,
 				timings=timings.load(camas_dir),
 				leaf_color=leaf_color_of(config),
