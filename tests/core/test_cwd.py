@@ -143,6 +143,54 @@ def test_a_nested_project_with_a_task_that_starts_in_the_root(
 	assert _commands(project, nested, "a.py") == commands
 
 
+def _folders(changed: tuple[str, ...]) -> tuple[str, ...]:
+	return tuple(dict.fromkeys(path.rpartition("/")[0] for path in changed)) or (".",)
+
+
+def _with_a_value(changed: tuple[str, ...]) -> tuple[str, ...]:
+	return ("--level", "strict", *(changed or (".",)))
+
+
+@pytest.mark.parametrize(
+	("task", "file", "folder"),
+	[
+		(Task("t {paths}", cwd=".."), "t project/web/b.py", "t project/web"),
+		(Task("make", cwd=".."), "make", "make"),
+		(Task("t {paths}", cwd="..", paths="."), "t project/web/b.py", "t project/web"),
+		(Task("t {paths}", cwd="..", paths=PYTHON), "t project/web/b.py", "t project/web"),
+		(Task("t {paths}", cwd="..", paths="web"), "t project/web/b.py", "t project/web"),
+		(Task("t {paths}", cwd="..", paths=lambda _: (".",)), "t .", "t ."),
+		(
+			Task("t {paths}", cwd="..", paths=_folders),
+			"t project/web",
+			"t project/web project/web/deep",
+		),
+		(
+			Task("t {paths}", cwd="..", paths=_with_a_value),
+			"t --level strict project/web/b.py",
+			"t --level strict project/web/b.py project/web/deep/c.py",
+		),
+		(Task("t {paths}", cwd="..", paths="tools"), None, None),
+		(Task("t {paths}", cwd="..", paths="../elsewhere"), None, None),
+	],
+)
+def test_a_task_that_starts_above_its_project_runs_for_a_change_in_there(
+	project: Path, task: Task, file: str | None, folder: str | None
+) -> None:
+	assert _commands(project, task, "web/b.py") == ([] if file is None else [file])
+	assert _commands(project, task, "web") == ([] if folder is None else [folder])
+
+
+def test_a_file_that_looks_like_an_option_is_named_from_above_the_project(project: Path) -> None:
+	write_files(project, "-a.py")
+	assert _commands(project, Task("t {paths}", cwd=".."), "./-a.py") == ["t project/-a.py"]
+
+
+@pytest.mark.parametrize("cwd", ["..", "../.."])
+def test_fixers_clash_from_above_the_project(project: Path, cwd: str) -> None:
+	assert "both cover 'web/b.py'" in _warnings(project, cwd)
+
+
 @pytest.mark.parametrize(
 	("task", "commands"),
 	[

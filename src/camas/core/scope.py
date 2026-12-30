@@ -32,6 +32,7 @@ from .folder_scope import (
 	in_the_project,
 	outermost,
 	project_path,
+	seen_from_above,
 )
 from .task import task_label
 from .traversal import flatten_leaves
@@ -231,7 +232,7 @@ def _resolve_leaf(task: Task, changed: tuple[ChangedPath, ...]) -> Task | None:
 		cmd=_inject(
 			task.cmd,
 			_as_operands(
-				_rebase_to_cwd(parts, located.cwd),
+				seen_from_above(task.cwd, _rebase_to_cwd(parts, located.cwd), posix),
 				parts,
 				reachable,
 			),

@@ -23,6 +23,7 @@ from .changed import (
 	touches,
 	within,
 )
+from .project import exists
 
 if TYPE_CHECKING:
 	from collections.abc import Iterable
@@ -109,12 +110,17 @@ def in_the_project(task: Task, changed: tuple[ChangedPath, ...]) -> Task:
 
 
 def project_cwd(cwd: Path | None, root_without_links: Path) -> Path | None:
-	"""Where a command really starts, from the project's folder when it is in there.
+	"""The folder to compare changed paths with, for a command that starts in `cwd`.
 
 	>>> root = Path.cwd().resolve()
 	>>> project_cwd(Path("web/.."), root) == Path(), project_cwd(Path("../x"), root) == Path("../x")
 	(True, True)
+	>>> project_cwd(Path(".."), root) == project_cwd(Path("../.."), root) == Path()
+	True
 	"""
+	start: Final = located(root_without_links / (cwd or "."))
+	if cwd and not cwd.is_absolute() and root_without_links.is_relative_to(start):
+		return Path()
 	return None if cwd is None else Path(project_path(cwd.as_posix(), root_without_links))
 
 
@@ -136,6 +142,18 @@ def seen_from(cwd: Path | None, part: str) -> str:
 	['web', 'web/app', 'web/src']
 	"""
 	return part if cwd is None or within(part, cwd.as_posix()) else (cwd / part).as_posix()
+
+
+def seen_from_above(
+	cwd: Path | None, parts: tuple[str, ...], changed: tuple[ChangedPath, ...]
+) -> tuple[str, ...]:
+	root: Final = root_of(changed)
+	if cwd is None or root is None or project_cwd(cwd, root) != Path():
+		return parts
+	folder: Final = root.relative_to(located(root / cwd))
+	return tuple(
+		(folder / p).as_posix() if Path(p).parts and exists(root / p) else p for p in parts
+	)
 
 
 def outermost(
