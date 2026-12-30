@@ -202,7 +202,8 @@ def fix_cli(argv: list[str]) -> int:
 	with dying_of_signals() as stop:
 		try:
 			record_settling(marked)
-			return _fix(base, tuple(args.paths), event.changed, stop, dry_run=args.dry_run)
+			code = _fix(base, tuple(args.paths), event.changed, stop, dry_run=args.dry_run)
+			return code if event == NO_EVENT else 0
 		finally:
 			stop.hold()
 			record_settled(marked)
@@ -248,12 +249,17 @@ def _fix(
 		return 0
 	if keying.node is None:
 		return 0
+	try:
+		jobs: Final = resolve_jobs(None)
+	except ValueError as e:
+		print(f"camas mcp fix: {e}", file=sys.stderr)
+		return 2
 	result = asyncio.run(
 		stop.cancelling(
 			run(
 				keying.node,
 				effects=(),
-				jobs=None,
+				jobs=jobs,
 				interactive=False,
 				base=base,
 				leaf_color=state.config.leaf_color,

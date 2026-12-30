@@ -382,7 +382,7 @@ class RunRequest(BaseModel):
 	jobs: int | None = Field(
 		default=None,
 		ge=1,
-		description=f"Max concurrently running leaves ({JOBS_UNIT}); null = unbounded.",
+		description=f"Max concurrently running leaves ({JOBS_UNIT}); null = CAMAS_JOBS, else unbounded.",
 	)
 	matrix_overrides: dict[str, list[str]] = Field(
 		default_factory=dict,
@@ -504,7 +504,7 @@ class GateRequest(BaseModel):
 	jobs: int | None = Field(
 		default=None,
 		ge=1,
-		description=f"Max concurrently running leaves ({JOBS_UNIT}); null = unbounded.",
+		description=f"Max concurrently running leaves ({JOBS_UNIT}); null = CAMAS_JOBS, else unbounded.",
 	)
 
 
@@ -530,7 +530,7 @@ class FixRequest(BaseModel):
 	jobs: int | None = Field(
 		default=None,
 		ge=1,
-		description=f"Max concurrently running leaves ({JOBS_UNIT}); null = unbounded.",
+		description=f"Max concurrently running leaves ({JOBS_UNIT}); null = CAMAS_JOBS, else unbounded.",
 	)
 
 
