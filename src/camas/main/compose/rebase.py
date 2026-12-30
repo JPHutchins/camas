@@ -4,6 +4,7 @@
 from __future__ import annotations
 
 import sys
+from os.path import normpath
 from pathlib import Path, PurePosixPath
 from typing import TYPE_CHECKING, Final, cast
 
@@ -12,6 +13,8 @@ if sys.version_info >= (3, 11):
 else:  # pragma: no cover
 	from typing_extensions import assert_never
 
+from ...core.folder_scope import seen_from
+from ...core.scope import takes_paths
 from ...v0.command import Command, retasked
 from ...v0.task import Group, Task, rebuilt
 
@@ -66,7 +69,7 @@ def rebase_str_prefix(value: str, rel: PurePosixPath) -> str:
 	>>> rebase_str_prefix("src", PurePosixPath("services/api"))
 	'services/api/src'
 	"""
-	return (rel / value).as_posix()
+	return Path(rel, value).as_posix()
 
 
 def _inside(changed: tuple[str, ...], rel: PurePosixPath) -> dict[str, str]:
@@ -88,7 +91,18 @@ def _inside(changed: tuple[str, ...], rel: PurePosixPath) -> dict[str, str]:
 	)
 
 
-def rebase_paths(paths: str | PathScope | None, rel: PurePosixPath) -> str | PathScope | None:
+def rebase_part(part: str, rel: PurePosixPath, cwd: Path | None) -> str:
+	if cwd is not None and not Path(part).parts:
+		return part
+	above: Final = {*Path(normpath(cwd or ".")).parts} == {".."}
+	if above or cwd is None or cwd.is_absolute() or "{" in f"{cwd}{part}":
+		return rebase_str_prefix(part, rel)
+	return rebase_str_prefix(seen_from(cwd, part), rel)
+
+
+def rebase_paths(
+	paths: str | PathScope | None, rel: PurePosixPath, cwd: Path | None = None
+) -> str | PathScope | None:
 	"""
 	>>> rebase_paths(None, PurePosixPath("api")) is None
 	True
@@ -103,12 +117,12 @@ def rebase_paths(paths: str | PathScope | None, rel: PurePosixPath) -> str | Pat
 		case None:
 			return None
 		case str():
-			return rebase_str_prefix(paths, rel)
+			return rebase_part(paths, rel, cwd)
 		case _:
-			return wrap_pathscope(paths, rel)
+			return wrap_pathscope(paths, rel, cwd)
 
 
-def wrap_pathscope(inner: PathScope, rel: PurePosixPath) -> PathScope:
+def wrap_pathscope(inner: PathScope, rel: PurePosixPath, cwd: Path | None = None) -> PathScope:
 	"""
 	>>> scoped = wrap_pathscope(lambda c: c or (".",), PurePosixPath("api"))
 	>>> scoped(())
@@ -128,7 +142,7 @@ def wrap_pathscope(inner: PathScope, rel: PurePosixPath) -> PathScope:
 		inside: Final = _inside(changed, rel)
 		return (
 			tuple(
-				inside.get(part) or (part if part.startswith("-") else rebase_str_prefix(part, rel))
+				inside.get(part) or (part if part.startswith("-") else rebase_part(part, rel, cwd))
 				for part in inner(tuple(inside))
 			)
 			if inside or not changed
@@ -175,12 +189,21 @@ def wrap_when(inner: WhenPredicate, rel: PurePosixPath) -> WhenPredicate:
 	"""
 
 	def predicate(changed: tuple[str, ...]) -> bool:
-		return inner(tuple(_inside(changed, rel)))
+		inside: Final = tuple(_inside(changed, rel))
+		return bool(inside) and inner(inside)
 
 	return predicate
 
 
-def rebase_tree(node: TaskNode, rel: PurePosixPath, namespace: str, *, is_root: bool) -> TaskNode:
+def rebase_tree(
+	node: TaskNode,
+	rel: PurePosixPath,
+	namespace: str,
+	*,
+	is_root: bool,
+	cwd_above: Path | None = None,
+	paths_above: str | PathScope | None = None,
+) -> TaskNode:
 	"""
 	>>> rebase_tree(
 	...     Task("ruff {paths}", paths="."), PurePosixPath("services/api"), "api", is_root=True
@@ -199,6 +222,10 @@ def rebase_tree(node: TaskNode, rel: PurePosixPath, namespace: str, *, is_root: 
 	... ) == Sequential(Task("cargo build", name="api.c"), cwd=Path("services/api"), name="api.ci")
 	True
 	"""
+	start: Final = node.cwd if node.cwd is not None else cwd_above
+	scope: Final = node.paths if node.paths is not None else paths_above
+	inherits: Final = node.cwd is not None and (isinstance(node, Group) or takes_paths(node))
+	paths: Final = rebase_paths(scope if inherits else node.paths, rel, start)
 	match node:
 		case Task(
 			cmd=cmd,
@@ -207,7 +234,6 @@ def rebase_tree(node: TaskNode, rel: PurePosixPath, namespace: str, *, is_root: 
 			cwd=cwd,
 			help=help,
 			mutates=mutates,
-			paths=paths,
 			when=when,
 			agent_format=agent_format,
 		):
@@ -218,17 +244,22 @@ def rebase_tree(node: TaskNode, rel: PurePosixPath, namespace: str, *, is_root: 
 				cwd=rebase_cwd(cwd, rel, is_root=is_root),
 				help=help,
 				mutates=mutates,
-				paths=rebase_paths(paths, rel),
+				paths=paths,
 				when=rebase_when(when, rel),
 				agent_format=agent_format,
 			)
 		case Group() as group:
 			return rebuilt(
 				group,
-				*(rebase_tree(child, rel, namespace, is_root=False) for child in group.tasks),
+				*(
+					rebase_tree(
+						child, rel, namespace, is_root=False, cwd_above=start, paths_above=scope
+					)
+					for child in group.tasks
+				),
 				name=qualify(group.name, namespace),
 				cwd=rebase_cwd(group.cwd, rel, is_root=is_root),
-				paths=rebase_paths(group.paths, rel),
+				paths=paths,
 				when=rebase_when(group.when, rel),
 			)
 		case _:
@@ -268,7 +299,10 @@ def rebase_command(
 		tuple(
 			rebase_command(task, rel, namespace, is_root=False, memo=seen)
 			if isinstance(task, Command)
-			else cast("CommandTask", rebase_tree(task, rel, namespace, is_root=False))
+			else cast(
+				"CommandTask",
+				rebase_tree(task, rel, namespace, is_root=False, cwd_above=command.cwd),
+			)
 			for task in command.tasks
 		),
 		name=qualify(command.name, namespace),

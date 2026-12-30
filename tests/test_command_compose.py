@@ -431,3 +431,13 @@ def test_a_doubling_command_dag_is_built_loaded_checked_and_rebased_per_distinct
 	assert list(surfaced_params(rebased)) == ["x"]
 	assert command_shape(loaded).name == "deep"
 	assert isinstance(filled_command(loaded, {"x": "1"}).tasks[0], Command)
+
+
+def test_a_nested_task_of_a_command_with_a_cwd_covers_what_it_covers_in_its_project() -> None:
+	command = Command(Task("t {paths}", paths="src"), cwd="fw")
+	rebased = rebase_command(command, PurePosixPath("apps/x"), "x")
+	assert [
+		info.task.cmd
+		for one in (command, rebased)
+		for info in flatten_leaves(scoped_tasks(filled_command(one, {})))
+	] == ["t src", "t src"]

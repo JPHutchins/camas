@@ -3,19 +3,24 @@
 
 from __future__ import annotations
 
-from pathlib import Path
+from pathlib import Path, PurePosixPath, PureWindowsPath
 from typing import TYPE_CHECKING, cast
 
 import pytest
 
 from camas import Claude, Config, Parallel, Pipe, Project, Sequential, Task
-from camas.core.scope import scope_to_changed
+from camas.core.changed import to_changed
+from camas.core.matrix import expand_matrix
+from camas.core.scope import scope_to_changed, scope_warnings, scoped_leaves
 from camas.main.compose import load_py_tasks_state, load_scope, state_from_scope
+from camas.main.compose.rebase import rebase_str_prefix, rebase_tree
 from camas.main.state import LoadErr, LoadOk
 from camas.v0.ref import Ref
 
+from ..repositories import write_files
+
 if TYPE_CHECKING:
-	from camas.v0.task import TaskNode
+	from camas.v0.task import PathScope, TaskNode
 
 
 def _write(path: Path, content: str) -> Path:
@@ -102,6 +107,208 @@ def test_an_option_from_a_scope_function_stays_an_option_in_a_project(tmp_path: 
 	)
 	assert isinstance(scoped, Task)
 	assert scoped.cmd == "echo --only c.py ./-d.py"
+
+
+def test_a_when_function_is_not_asked_when_nothing_in_its_project_changed(tmp_path: Path) -> None:
+	_write(tmp_path / "tasks.py", "from camas import Project\napi = Project('api')\n")
+	_write(
+		tmp_path / "api" / "tasks.py",
+		"from camas import Config, Task\n"
+		"own = Task('t', when=lambda c: not any(p.endswith('.md') for p in c))\n"
+		"_ = Config(default_task=own)\n",
+	)
+	own = load_scope(tmp_path / "tasks.py").tasks["api.own"]
+	assert scope_to_changed(own, ("docs/x.md",)) is None
+	assert scope_to_changed(own, ("api/x.md", "docs/x.py")) is None
+	assert scope_to_changed(own, ("api/b.py", "docs/x.md")) is own
+
+
+@pytest.mark.parametrize(
+	("task", "full", "scoped"),
+	[
+		("Task('t {paths}', cwd='rust')", ["t ."], ["t src/q.py"]),
+		("Task('t {paths}', cwd='rust', paths='.')", ["t ."], ["t src/q.py"]),
+		("Task('t {paths}', cwd='rust', paths='rust/src')", ["t src"], ["t src/q.py"]),
+		("Task('t {paths}', cwd='rust', paths='src')", ["t src"], ["t src/q.py"]),
+		("Task('t {paths}', cwd='rust', paths=PY)", ["t ."], ["t src/q.py"]),
+		("Task('t {paths}', cwd='rust', paths=PY_SRC)", ["t src"], ["t src/q.py"]),
+		("Task('t {paths}', cwd='..', paths='.')", ["t ."], ["t api/rust/src/q.py"]),
+		("Parallel(Task('t {paths}', paths='src'), cwd='rust')", ["t src"], ["t src/q.py"]),
+		(
+			"Parallel(Task('t {paths}', cwd='rust'), Task('t {paths}', cwd='py'), paths='src')",
+			["t src", "t src"],
+			["t src/q.py"],
+		),
+		(
+			"Parallel(Parallel(Task('t {paths}'), cwd='rust'), paths=PY_SRC)",
+			["t src"],
+			["t src/q.py"],
+		),
+		(
+			"Parallel(Task('t {paths}', cwd='{D}', paths=PY), matrix={'D': ('rust', 'py')})",
+			["t .", "t ."],
+			["t src/q.py"],
+		),
+		(
+			"Parallel(Task('t {paths}', cwd='{D}', paths=PY_RUST), matrix={'D': ('rust',)})",
+			["t src"],
+			["t src/q.py"],
+		),
+		(
+			"Parallel(Task('t {paths}', cwd='{D}', paths='{D}/src'), matrix={'D': ('rust',)})",
+			["t src"],
+			["t src/q.py"],
+		),
+		(
+			"Parallel(Task('t {paths}', cwd='{D}'), paths='rust/src', matrix={'D': ('rust',)})",
+			["t src"],
+			["t src/q.py"],
+		),
+		(
+			"Parallel(Task('t {paths}', cwd='{D}', paths='.'), matrix={'D': ('rust', 'py')})",
+			["t .", "t ."],
+			["t src/q.py"],
+		),
+		(
+			"Parallel(Task('t {paths}', cwd='{D}', paths='./'), matrix={'D': ('rust',)})",
+			["t ./"],
+			["t src/q.py"],
+		),
+		("Task('t {paths}', cwd=HERE / 'rust', paths='.')", ["t ."], ["t src/q.py"]),
+		("Task('t {paths}', cwd=HERE / 'rust', paths='./')", ["t ./"], ["t src/q.py"]),
+		("Task('t {paths}', cwd=HERE / 'rust', paths=PY)", ["t ."], ["t src/q.py"]),
+	],
+)
+def test_a_nested_task_with_a_cwd_covers_the_same_from_the_root(
+	tmp_path: Path, task: str, full: list[str], scoped: list[str]
+) -> None:
+	write_files(tmp_path, "api/rust/src/q.py", "api/py/src/z.py")
+	_write(tmp_path / "tasks.py", "from camas import Project\napi = Project('api')\n")
+	_write(
+		tmp_path / "api" / "tasks.py",
+		"from pathlib import Path\n"
+		"from camas import Config, Parallel, Task, by_suffix\n"
+		"HERE = Path(__file__).parent\n"
+		"PY = by_suffix(('.py',))\n"
+		"PY_SRC = by_suffix(('.py',), default=('src',))\n"
+		"PY_RUST = by_suffix(('.py',), default=('rust/src',))\n"
+		f"own = {task}\n"
+		"_ = Config(default_task=own)\n",
+	)
+
+	def commands(project: Path, name: str, *paths: str) -> list[object]:
+		node = expand_matrix(load_scope(project / "tasks.py").tasks[name])
+		return [leaf.cmd for _, leaf in scoped_leaves(node, to_changed(paths, project) or ())]
+
+	assert commands(tmp_path / "api", "own") == commands(tmp_path, "api.own") == full
+	assert commands(tmp_path, "api.own", "api/rust/src/q.py") == scoped
+
+
+def _folders(changed: tuple[str, ...]) -> tuple[str, ...]:
+	return tuple(dict.fromkeys(path.rpartition("/")[0] for path in changed))
+
+
+@pytest.mark.parametrize(("paths", "command"), [("rust/src", "t src/q.py"), (_folders, "t src")])
+def test_a_nested_task_with_an_absolute_cwd_keeps_paths_from_its_project(
+	tmp_path: Path, paths: str | PathScope, command: str
+) -> None:
+	write_files(tmp_path, "api/rust/src/q.py")
+	project = tmp_path.resolve()
+	node = rebase_tree(
+		Task("t {paths}", cwd=project / "api/rust", paths=paths),
+		PurePosixPath("api"),
+		"api",
+		is_root=True,
+	)
+	changed = to_changed(("api/rust/src/q.py",), project) or ()
+	assert [leaf.cmd for _, leaf in scoped_leaves(node, changed)] == [command]
+
+
+def _folders_or_a_default(changed: tuple[str, ...]) -> tuple[str, ...]:
+	return _folders(changed) or ("rust/src",)
+
+
+@pytest.mark.parametrize(("cwd", "project"), [("..", "api"), ("../..", "libs/api")])
+@pytest.mark.parametrize(
+	("paths", "full", "scoped"),
+	[
+		("rust/src", "t {}/rust/src", "t {}/rust/src/q.py"),
+		(_folders_or_a_default, "t {}/rust/src", "t {}/rust/src"),
+		(".", "t .", "t {}/rust/src/q.py"),
+	],
+)
+def test_a_nested_task_with_a_cwd_above_its_project_keeps_paths_from_its_project(
+	tmp_path: Path, cwd: str, project: str, paths: str | PathScope, full: str, scoped: str
+) -> None:
+	write_files(tmp_path, f"{project}/rust/src/q.py")
+	node = rebase_tree(
+		Task("t {paths}", cwd=cwd, paths=paths), PurePosixPath(project), "api", is_root=True
+	)
+	for changed, command in (((), full), ((f"{project}/rust/src/q.py",), scoped)):
+		leaves = scoped_leaves(node, to_changed(changed, tmp_path) or ())
+		assert [leaf.cmd for _, leaf in leaves] == [command.format(project)]
+
+
+@pytest.mark.parametrize(
+	("cwd", "full", "scoped"),
+	[
+		("..", "t inner/rust/src", "t inner/rust/src/q.py"),
+		("../..", "t mid/inner/rust/src", "t mid/inner/rust/src/q.py"),
+	],
+)
+def test_a_project_in_a_project_keeps_paths_from_its_project(
+	tmp_path: Path, cwd: str, full: str, scoped: str
+) -> None:
+	write_files(tmp_path, "mid/inner/rust/src/q.py")
+	_write(tmp_path / "tasks.py", "from camas import Project\nmid = Project('mid')\n")
+	_write(
+		tmp_path / "mid/tasks.py",
+		"from camas import Config, Project\ninner = Project('inner')\n_ = Config(default_task=inner)\n",
+	)
+	_write(
+		tmp_path / "mid/inner/tasks.py",
+		"from camas import Config, Task\n"
+		f"own = Task('t {{paths}}', cwd={cwd!r}, paths='rust/src')\n"
+		"_ = Config(default_task=own)\n",
+	)
+	own = load_scope(tmp_path / "tasks.py").tasks["mid.inner.own"]
+	for changed, command in (((), full), (("mid/inner/rust/src/q.py",), scoped)):
+		leaves = scoped_leaves(own, to_changed(changed, tmp_path) or ())
+		assert [leaf.cmd for _, leaf in leaves] == [command]
+
+
+def test_a_path_with_a_drive_letter_gets_no_folder_in_front(
+	monkeypatch: pytest.MonkeyPatch,
+) -> None:
+	monkeypatch.setattr("camas.main.compose.rebase.Path", PureWindowsPath)
+	assert rebase_str_prefix("C:/x/web/deep", PurePosixPath("web")) == "C:/x/web/deep"
+	assert rebase_str_prefix("deep", PurePosixPath("web")) == "web/deep"
+
+
+def test_a_matrix_value_in_paths_starts_at_the_nested_project(tmp_path: Path) -> None:
+	node = rebase_tree(
+		Parallel(Task("t {paths}", cwd="rust", paths="{D}"), matrix={"D": ("rust/src",)}),
+		PurePosixPath("api"),
+		"api",
+		is_root=True,
+	)
+	write_files(tmp_path, "api/rust/src/q.py")
+	for paths, command in (((), "t src"), (("api/rust/src/q.py",), "t src/q.py")):
+		changed = to_changed(paths, tmp_path) or ()
+		assert [leaf.cmd for _, leaf in scoped_leaves(expand_matrix(node), changed)] == [command]
+
+
+def test_a_nested_task_without_paths_inherits_no_scope_that_check_warns_about(
+	tmp_path: Path,
+) -> None:
+	_write(tmp_path / "tasks.py", "from camas import Project\napi = Project('api')\n")
+	_write(
+		tmp_path / "api" / "tasks.py",
+		"from camas import Config, Parallel, Task\n"
+		"own = Parallel(Task('cargo build', cwd='rust'), paths='.')\n"
+		"_ = Config(default_task=own)\n",
+	)
+	assert scope_warnings(load_scope(tmp_path / "tasks.py").tasks["api.own"]) == ()
 
 
 def test_gap_dir_named_by_import(tmp_path: Path) -> None:

@@ -6,7 +6,6 @@
 from __future__ import annotations
 
 import dataclasses
-from itertools import chain
 from pathlib import Path, PurePosixPath
 from typing import TYPE_CHECKING, Final
 
@@ -16,10 +15,12 @@ from .changed import (
 	Folder,
 	ancestors,
 	files_within,
-	folders_narrowed_to,
+	located,
 	names_of,
+	narrowed_to,
 	path_of,
-	real,
+	root_of,
+	touches,
 	within,
 )
 
@@ -44,7 +45,7 @@ def as_in_a_full_run(
 	>>> as_in_a_full_run(python("src/b"), (src,), None)
 	('src/a.py', 'src/b/c.py')
 	"""
-	parts: Final = kept(paths, changed)
+	parts: Final = kept(paths, changed, cwd)
 	folders: Final = tuple(c for c in changed if isinstance(c, Folder))
 	if not folders or not frozenset(parts).issubset(names_of(changed)):
 		return parts
@@ -75,26 +76,6 @@ def files_in_scope(paths: str | PathScope, changed: tuple[ChangedPath, ...]) -> 
 	)
 
 
-def narrowed_where_kept(
-	paths: PathScope, cwd: Path, changed: tuple[ChangedPath, ...]
-) -> tuple[ChangedPath, ...]:
-	"""
-	>>> web = Folder("web", ("web/a.ts", "web/app/c.py"))
-	>>> typescript = lambda c: tuple(p for p in c if p.endswith(".ts"))
-	>>> narrowed_where_kept(typescript, Path("web/app"), (web,)) == (web,)
-	True
-	>>> narrowed_where_kept(lambda c: c, Path("web/app"), (web,))[0].path
-	'web/app'
-	"""
-	return tuple(
-		chain.from_iterable(
-			narrowed if narrowed and kept(paths, narrowed) else (entry,)
-			for entry in changed
-			for narrowed in (folders_narrowed_to(cwd, (entry,)),)
-		)
-	)
-
-
 def in_the_project(task: Task, changed: tuple[ChangedPath, ...]) -> Task:
 	"""
 	>>> from camas.v0.task import Task
@@ -106,11 +87,9 @@ def in_the_project(task: Task, changed: tuple[ChangedPath, ...]) -> Task:
 	>>> cwd(root / "web", None) == root / "web", cwd(root.parent, root) == root.parent
 	(True, True)
 	"""
-	root: Final = next(
-		(c.root for c in changed if not isinstance(c, str) and c.root is not None), None
-	)
+	root: Final = root_of(changed)
 	cwd: Final = None if root is None else project_cwd(task.cwd, root)
-	return (
+	started: Final = (
 		task
 		if cwd is None or task.cwd is None or cwd == task.cwd
 		else dataclasses.replace(
@@ -118,6 +97,14 @@ def in_the_project(task: Task, changed: tuple[ChangedPath, ...]) -> Task:
 			cwd=cwd,
 			when=cwd.as_posix() if task.when in (None, task.cwd.as_posix()) else task.when,
 		)
+	)
+	if not isinstance(task.paths, str):
+		return started
+	covered: Final = seen_from(cwd, task.paths)
+	places: Final = (covered, project_path(covered, root))
+	return dataclasses.replace(
+		started,
+		paths=next((p for p in places if any(touches(c, p) for c in changed)), covered),
 	)
 
 
@@ -128,14 +115,27 @@ def project_cwd(cwd: Path | None, root_without_links: Path) -> Path | None:
 	>>> project_cwd(Path("web/.."), root) == Path(), project_cwd(Path("../x"), root) == Path("../x")
 	(True, True)
 	"""
-	if cwd is None:
-		return None
-	started_in: Final = real(root_without_links / cwd)
+	return None if cwd is None else Path(project_path(cwd.as_posix(), root_without_links))
+
+
+def project_path(path: str, root_without_links: Path | None) -> str:
+	if root_without_links is None:
+		return path
+	found: Final = located(root_without_links / path)
 	return (
-		started_in.relative_to(root_without_links)
-		if started_in.is_relative_to(root_without_links)
-		else cwd
+		found.relative_to(root_without_links).as_posix()
+		if found.is_relative_to(root_without_links)
+		else path
 	)
+
+
+def seen_from(cwd: Path | None, part: str) -> str:
+	"""What a task's `paths=` covers, from the project's folder.
+
+	>>> [seen_from(Path("web"), part) for part in (".", "web/app", "src")]
+	['web', 'web/app', 'web/src']
+	"""
+	return part if cwd is None or within(part, cwd.as_posix()) else (cwd / part).as_posix()
 
 
 def outermost(
@@ -157,15 +157,25 @@ def outermost(
 	)
 
 
-def kept(paths: PathScope, changed: tuple[ChangedPath, ...]) -> tuple[str, ...]:
+def kept(
+	paths: PathScope, changed: tuple[ChangedPath, ...], cwd: Path | None = None
+) -> tuple[str, ...]:
 	"""
 	>>> kept(lambda c: c or (".",), (Folder("empty", ()),))
 	()
+	>>> kept(lambda c: ("--only", *c), ("web/a", "b"), Path("web"))
+	('--only', 'web/a')
 	"""
 	names: Final = names_of(changed)
 	deleted: Final = frozenset(c.path for c in changed if isinstance(c, Deleted))
+	inside: Final = names_of(narrowed_to(cwd, changed))
+	outside: Final = frozenset(names).difference(inside)
+	parts: Final = paths(names) if names or not changed else ()
+	dropped: Final = deleted | outside
 	return (
-		tuple(part for part in paths(names) if part not in deleted) if names or not changed else ()
+		tuple(part for part in parts if part not in dropped)
+		if inside or outside.isdisjoint(parts)
+		else ()
 	)
 
 
@@ -175,19 +185,8 @@ def full_run_targets(parts: tuple[str, ...], cwd: Path | None) -> frozenset[str]
 	['.', 'src']
 	>>> sorted(full_run_targets((".", "src", "web/app"), Path("web")))
 	['web', 'web/app', 'web/src']
-	>>> full_run_targets((".",), Path.cwd())
-	frozenset()
 	"""
-	return (
-		frozenset(PurePosixPath(part).as_posix() for part in parts)
-		if cwd is None
-		else frozenset(
-			part if within(part, cwd.as_posix()) else (cwd / part).as_posix()
-			for part in (PurePosixPath(part).as_posix() for part in parts)
-		)
-		if not cwd.is_absolute()
-		else frozenset()
-	)
+	return frozenset(PurePosixPath(seen_from(cwd, part)).as_posix() for part in parts)
 
 
 def parts_of_the_full_run(
