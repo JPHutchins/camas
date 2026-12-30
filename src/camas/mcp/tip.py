@@ -6,7 +6,12 @@ from __future__ import annotations
 from typing import TYPE_CHECKING
 
 from ..core.completion import failed
-from .envelope import has_failure_without_agent_format, has_truncation_agent_format_can_change
+from ..v0.completion import Finished
+from .envelope import (
+	KILLED,
+	has_failure_without_agent_format,
+	has_truncation_agent_format_can_change,
+)
 
 if TYPE_CHECKING:
 	from pathlib import Path
@@ -22,10 +27,21 @@ def agent_format_tip(
 	report_paths: tuple[Path | None, ...],
 	diagnostics: tuple[AgentEnvelope, ...] | None,
 ) -> tuple[str, ...]:
-	return improve_loop_nudge(
+	return killed_hints(result) + improve_loop_nudge(
 		any_truncated=diagnostics is not None
 		and has_truncation_agent_format_can_change(node, result, report_paths, diagnostics),
 		any_failing_without_agent_format=has_failure_without_agent_format(node, result),
+	)
+
+
+def killed_hints(result: RunResult) -> tuple[str, ...]:
+	return tuple(
+		f"{seen}, perhaps because memory ran out. If so, a lower `jobs` may help parallel tasks."
+		for code, seen in KILLED.items()
+		if any(
+			isinstance(done := leaf.completion, Finished) and done.returncode == code
+			for leaf in result.results
+		)
 	)
 
 
