@@ -210,6 +210,25 @@ def test_own_launch_repeats_this_process(tmp_path: Path) -> None:
 	)
 
 
+@pytest.mark.parametrize(
+	"program", ["/env/bin/camas", "bin/camas", "bin/camas.exe", "bin/camas.EXE"]
+)
+def test_own_command_names_the_program(monkeypatch: pytest.MonkeyPatch, program: str) -> None:
+	monkeypatch.setattr(sys, "argv", [str(Path(program)), "mcp"])
+	assert forward.own_command() == ((Path.cwd() / program).as_posix(),)
+
+
+@pytest.mark.parametrize("script", ["/site/camas/__main__.py", "tasks.py", "camas.py", "-c"])
+def test_own_command_starts_the_package(monkeypatch: pytest.MonkeyPatch, script: str) -> None:
+	monkeypatch.setattr(sys, "argv", [str(Path(script)), "mcp"])
+	monkeypatch.setattr(sys, "executable", str(Path("env/bin/python")))
+	assert forward.own_command() == (
+		(Path.cwd() / "env/bin/python").as_posix(),
+		"-m",
+		"camas",
+	)
+
+
 def test_package_snapshot_tracks_content_not_metadata(package: Path) -> None:
 	"""Content identity: a same-size edit whose mtime is restored still changes the snapshot,
 	so a metadata-only comparison cannot mask it."""

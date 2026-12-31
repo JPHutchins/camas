@@ -7,6 +7,7 @@ from __future__ import annotations
 
 import asyncio
 import os
+import shlex
 import shutil
 import subprocess
 import sys
@@ -39,8 +40,9 @@ def _decision(result: types.CallToolResult) -> object:
 
 
 async def test_a_call_acts_on_the_checkout_its_caller_works_in(
-	project: Path, tmp_path: Path
+	project: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
+	monkeypatch.setattr(sys, "argv", ["camas", "mcp"])
 	red = add_worktree(project, project / ".claude" / "worktrees" / "red")
 	green = add_worktree(project, tmp_path / "green")
 	(red / "a.txt").write_text("BAD ugly")
@@ -61,6 +63,11 @@ async def test_a_call_acts_on_the_checkout_its_caller_works_in(
 	assert text(in_green).endswith(f"Checkout: {green}")
 	assert "Checkout:" not in text(in_main)
 	assert "Checkout:" not in text(unannounced)
+	for command, result in (
+		((Path(sys.executable).as_posix(), "-m", "camas"), in_red),
+		(((Path.cwd() / "camas").as_posix(),), in_main),
+	):
+		assert f"Re-gate this scope: {shlex.join(command)} mcp gate" in text(result)
 
 
 async def test_an_explicit_root_wins_over_the_callers_checkout(
