@@ -12,6 +12,7 @@ from __future__ import annotations
 
 import json
 import os
+import re
 import shlex
 import subprocess
 import sys
@@ -136,7 +137,7 @@ def test_a_worktree_subagent_with_a_residual_is_held_back(
 	monkeypatch: pytest.MonkeyPatch,
 	run_headless: Callable[..., CompletedProcess[str]],
 ) -> None:
-	hook_log, _ = _setup_project(
+	hook_log, check_log = _setup_project(
 		tmp_path,
 		monkeypatch,
 		tools="Write",
@@ -153,7 +154,17 @@ def test_a_worktree_subagent_with_a_residual_is_held_back(
 	assert proc.returncode == 0, proc.stderr
 
 	held = [stop for stop in _hook_inputs(hook_log) if stop.stop_hook_active]
-	assert held, f"SubagentStop never blocked the subagent: {hook_log.read_text()}"
+	wrote = {str(marker.parent) for marker in worktrees_dir(tmp_path).glob("*/marker.txt")}
+	checked = check_log.read_text(encoding="utf-8").splitlines()
+	servers = Path.home() / ".cache/claude-cli-nodejs" / re.sub("[^a-zA-Z0-9]", "-", str(tmp_path))
+	logs = (*(stop.agent_transcript_path for stop in _hook_inputs(hook_log)), *servers.glob("*/*"))
+	logged = "\n".join(log.read_text("utf-8", "replace") for log in logs if log and log.is_file())
+	event = r'(?m)^(?!\{"type":"api-).*?("(?:type":"(?:text|tool_|hook_)|error"|debug").{0,400})'
+	seen = f"{wrote=}\n{checked=}\n{hook_log.read_text()}\n{logs=}"
+	facts = "\n".join((seen, proc.stdout[-2000:], proc.stderr[-2000:], *re.findall(event, logged)))
+	assert held or wrote, f"the subagent left no marker.txt in its worktree\n{facts}"
+	assert held or wrote & {*checked}, f"marker.txt was written, but no check ran there\n{facts}"
+	assert held, f"the check was red, but no SubagentStop says it was held back\n{facts}"
 	transcript = held[-1].agent_transcript_path
 	assert transcript is not None
 	delivered = transcript.read_text(encoding="utf-8")
