@@ -441,3 +441,16 @@ def test_a_nested_task_of_a_command_with_a_cwd_covers_what_it_covers_in_its_proj
 		for one in (command, rebased)
 		for info in flatten_leaves(scoped_tasks(filled_command(one, {})))
 	] == ["t src", "t src"]
+
+
+def test_an_inner_command_takes_its_paths_from_the_cwd_of_each_command_around_it() -> None:
+	lint = Command(Task("t {paths}", paths="src"))
+	commands = (
+		Command(lint, cwd="rust"),
+		Command(Command(lint), cwd="rust"),
+		Command(lint),
+		Command(Command(lint, cwd="rust"), lint, Command(lint, cwd="py")),
+	)
+	for command in commands:
+		rebased = rebase_command(command, PurePosixPath("api"), "api")
+		assert _argvs_of(command_node(rebased, (), {})) == _argvs_of(command_node(command, (), {}))

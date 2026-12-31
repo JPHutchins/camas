@@ -279,7 +279,8 @@ def rebase_command(
 	namespace: str,
 	*,
 	is_root: bool = True,
-	memo: dict[tuple[int, PurePosixPath, str], Command] | None = None,
+	cwd_above: Path | None = None,
+	memo: dict[tuple[int, Path | None], Command] | None = None,
 ) -> Command:
 	"""
 	>>> from camas.v0.command import Command
@@ -297,18 +298,19 @@ def rebase_command(
 	>>> twice.tasks[0] is twice.tasks[1]
 	True
 	"""
-	seen: Final[dict[tuple[int, PurePosixPath, str], Command]] = {} if memo is None else memo
-	key: Final = (id(command), rel, namespace)
+	start: Final = command.cwd if command.cwd is not None else cwd_above
+	seen: Final[dict[tuple[int, Path | None], Command]] = {} if memo is None else memo
+	key: Final = (id(command), cwd_above)
 	if not is_root and key in seen:
 		return seen[key]
 	rebased: Final = retasked(
 		command,
 		tuple(
-			rebase_command(task, rel, namespace, is_root=False, memo=seen)
+			rebase_command(task, rel, namespace, is_root=False, cwd_above=start, memo=seen)
 			if isinstance(task, Command)
 			else cast(
 				"CommandTask",
-				rebase_tree(task, rel, namespace, is_root=False, cwd_above=command.cwd),
+				rebase_tree(task, rel, namespace, is_root=False, cwd_above=start),
 			)
 			for task in command.tasks
 		),
